@@ -158,6 +158,7 @@ export interface YeastCell {
   r: number;
   key: string;
   age: number;
+  hp: number;
   mode: YeastMode;
   movedThisTurn: boolean;
   digestCounter: number;
@@ -411,9 +412,13 @@ export const CONFIG = {
   yeastLife: 8,
   yeastMaxAlive: 2,
   yeastMove: 2,
+  yeastOutRange: 2,
+  yeastOutAge: 2,
+  yeastHp: 2,
   yeastFlourSugar: 2,
   yeastDigestTurns: 2,
   yeastLeechDiscount: 1,
+  yeastLeechFactor: 0.5,
 
   // Rival AI yeast constants
   aiYeastMinSugar: 8,
@@ -1506,6 +1511,97 @@ export function hasColonyStarter(
   return findColonyStarterHex(hexes, colony) !== null;
 }
 
+export function isYeastOutsideTerritory(
+  hexes: Map<string, HexTile>,
+  cell: Pick<YeastCell, 'key' | 'owner'>
+): boolean {
+  const standingHex = hexes.get(cell.key);
+  return !standingHex || standingHex.owner !== cell.owner;
+}
+
+export function getYeastTurnsLeft(
+  hexes: Map<string, HexTile>,
+  cell: Pick<YeastCell, 'key' | 'owner' | 'age'>
+): number {
+  const remainingAge = Math.max(1, CONFIG.yeastLife - cell.age);
+  const ageRate = isYeastOutsideTerritory(hexes, cell) ? CONFIG.yeastOutAge : 1;
+  return Math.max(1, Math.ceil(remainingAge / ageRate));
+}
+
+export function countColonyAntibioticSourcesInRange(
+  hexes: Map<string, HexTile>,
+  shooterColony: ColonyId,
+  shooterTraits: readonly TraitId[],
+  coord: AxialCoord
+): number {
+  const range = shooterTraits.includes('antibiotic_halo')
+    ? CONFIG.antibioticHaloRange
+    : CONFIG.baseBrushRange;
+  let count = 0;
+  for (const hex of hexes.values()) {
+    if (hex.owner !== shooterColony) continue;
+    if (!hex.isCapital && hex.district !== 'brush') continue;
+    if (hexDistance(hex, coord) <= range) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export function isHexInColonyAntibioticRange(
+  state: Pick<GameState, 'hexes' | 'playerTraits' | 'rival'>,
+  shooterColony: ColonyId,
+  coord: AxialCoord
+): boolean {
+  const traits =
+    shooterColony === 'player' ? state.playerTraits : state.rival.traits;
+  return (
+    countColonyAntibioticSourcesInRange(state.hexes, shooterColony, traits, coord) > 0
+  );
+}
+
+export function getYeastDigestTargetHex(
+  hexes: Map<string, HexTile>,
+  cell: Pick<YeastCell, 'q' | 'r' | 'mode'>,
+  ignoreBurnt: boolean = false
+): HexTile | null {
+  if (cell.mode !== 'digest') return null;
+  const candidates: HexTile[] = [];
+  for (const dir of HEX_DIRECTIONS) {
+    const nb = hexes.get(hexKey(cell.q + dir.q, cell.r + dir.r));
+    if (nb && isDigestibleTerrainForYeast(nb, ignoreBurnt)) {
+      candidates.push(nb);
+    }
+  }
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => (a.q !== b.q ? a.q - b.q : a.r - b.r));
+  return candidates[0];
+}
+
+export function pruneOutOfContactYeastCells(
+  yeastCells: readonly YeastCell[],
+  hexes: Map<string, HexTile>
+): {
+  nextYeastCells: YeastCell[];
+  playerLostContact: boolean;
+  rivalLostContact: boolean;
+} {
+  const nextYeastCells: YeastCell[] = [];
+  let playerLostContact = false;
+  let rivalLostContact = false;
+
+  for (const cell of yeastCells) {
+    if (!isColonyWithinDistance(hexes, cell, cell.owner, CONFIG.yeastOutRange)) {
+      if (cell.owner === 'player') playerLostContact = true;
+      else rivalLostContact = true;
+      continue;
+    }
+    nextYeastCells.push(cell);
+  }
+
+  return { nextYeastCells, playerLostContact, rivalLostContact };
+}
+
 export function hasAdjacentColonyLeech(
   yeastCells: readonly YeastCell[],
   colony: ColonyId,
@@ -1515,7 +1611,7 @@ export function hasAdjacentColonyLeech(
     if (
       cell.owner === colony &&
       cell.mode === 'leech' &&
-      hexDistance(cell, coord) === 1
+      hexDistance(cell, coord) <= 1
     ) {
       return true;
     }
@@ -1859,10 +1955,13 @@ export function getYeastReachableHexKeys(
       const nKey = hexKey(nq, nr);
       if (visited.has(nKey)) continue;
       const neighbor = state.hexes.get(nKey);
-      if (!neighbor || neighbor.owner !== cell.owner) continue;
+      if (!neighbor || neighbor.terrain === 'crust') continue;
 
       visited.add(nKey);
-      if (!occupiedByOther.has(nKey)) {
+      if (
+        !occupiedByOther.has(nKey) &&
+        isColonyWithinDistance(state.hexes, neighbor, cell.owner, CONFIG.yeastOutRange)
+      ) {
         result.add(nKey);
       }
       queue.push({ q: nq, r: nr, dist: cur.dist + 1 });
@@ -1905,16 +2004,11 @@ export function calculateTurnIncomeForColony(
   for (const hex of hexes.values()) {
     if (hex.owner !== colony) continue;
 
-    // Capital's own bonus always applies, even if adjacent to an enemy Leech cell
+    // Capital's own bonus always applies, even if leeched
     if (hex.isCapital && hex.capitalOf === colony) {
       sugar += CONFIG.capitalBonus.sugar;
       moisture += CONFIG.capitalBonus.moisture;
       spores += CONFIG.capitalBonus.spores;
-    }
-
-    // Enemy hexes next to a Leech cell produce no terrain yield, district yield, or flour yeast bonus
-    if (isHexLeechedByEnemy(yeastCells, colony, hex)) {
-      continue;
     }
 
     const terrainYield = getTerrainYieldForColony(
@@ -1923,23 +2017,35 @@ export function calculateTurnIncomeForColony(
       traits,
       mold
     );
-    sugar += terrainYield.sugar;
-    moisture += terrainYield.moisture;
-    spores += terrainYield.spores;
+    let hexSugar = terrainYield.sugar;
+    let hexMoisture = terrainYield.moisture;
+    let hexSpores = terrainYield.spores;
 
     if (hex.district) {
       const distYield = getDistrictYield(hex.district, hex.terrain, traits);
-      sugar += distYield.sugar;
-      moisture += distYield.moisture;
-      spores += distYield.spores;
+      hexSugar += distYield.sugar;
+      hexMoisture += distYield.moisture;
+      hexSpores += distYield.spores;
     }
 
-    // DIGEST mode yeast cell standing on Flour Dunes gives +2 Sugar
-    if (hex.terrain === 'flour_dunes') {
-      const cell = getYeastAtKey(yeastCells, hex.key);
-      if (cell && cell.owner === colony && cell.mode === 'digest') {
-        sugar += CONFIG.yeastFlourSugar;
-      }
+    // Enemy hexes affected by a Leech cell produce HALF their normal output (rounded down per resource)
+    if (isHexLeechedByEnemy(yeastCells, colony, hex)) {
+      hexSugar = Math.floor(hexSugar * CONFIG.yeastLeechFactor);
+      hexMoisture = Math.floor(hexMoisture * CONFIG.yeastLeechFactor);
+      hexSpores = Math.floor(hexSpores * CONFIG.yeastLeechFactor);
+    }
+
+    sugar += hexSugar;
+    moisture += hexMoisture;
+    spores += hexSpores;
+  }
+
+  // DIGEST mode yeast cell standing on any Flour Dunes hex gives +2 Sugar (works anywhere it stands)
+  for (const cell of yeastCells) {
+    if (cell.owner !== colony || cell.mode !== 'digest') continue;
+    const standingHex = hexes.get(cell.key);
+    if (standingHex && standingHex.terrain === 'flour_dunes') {
+      sugar += CONFIG.yeastFlourSugar;
     }
   }
 
@@ -2132,7 +2238,11 @@ function findBfsNextStepTowardAnyColony(
 
 /**
  * Processes start-of-turn Yeast Cell lifecycle for a colony:
- * - Ages each owned cell by 1; cells reaching age >= CONFIG.yeastLife (8) die of old age.
+ * - Removes any owned cell more than CONFIG.yeastOutRange (2) steps from its owner's territory.
+ * - Every enemy Brush and enemy Capital within antibiotic range (1, or 2 with Antibiotic Halo)
+ *   deals 1 damage to each owned cell; cells at 0 HP die.
+ * - Ages each owned cell by 1 inside territory or CONFIG.yeastOutAge (2) outside; cells reaching
+ *   age >= CONFIG.yeastLife (8) die of old age.
  * - Resets movedThisTurn to false on surviving owned cells.
  * - For surviving owned cells in DIGEST mode standing next to inner Crust or unowned Burnt Lands,
  *   increments digestCounter; every CONFIG.yeastDigestTurns (2) turns converts one neighbour to unowned Crumb.
@@ -2140,13 +2250,19 @@ function findBfsNextStepTowardAnyColony(
 function processColonyYeastStartOfTurn(
   yeastCells: readonly YeastCell[],
   hexes: Map<string, HexTile>,
-  colony: ColonyId
+  colony: ColonyId,
+  enemyTraits: readonly TraitId[]
 ): {
   nextYeastCells: YeastCell[];
+  anyLostContact: boolean;
+  anyKilledByAntibiotics: boolean;
   anyDiedOfOldAge: boolean;
   anyDigestedObstacle: boolean;
 } {
   const nextYeastCells: YeastCell[] = [];
+  const enemyColony: ColonyId = colony === 'player' ? 'rival' : 'player';
+  let anyLostContact = false;
+  let anyKilledByAntibiotics = false;
   let anyDiedOfOldAge = false;
   let anyDigestedObstacle = false;
 
@@ -2157,7 +2273,30 @@ function processColonyYeastStartOfTurn(
     }
 
     const cell: YeastCell = { ...raw };
-    cell.age += 1;
+
+    if (!isColonyWithinDistance(hexes, cell, colony, CONFIG.yeastOutRange)) {
+      anyLostContact = true;
+      continue;
+    }
+
+    const hits = countColonyAntibioticSourcesInRange(
+      hexes,
+      enemyColony,
+      enemyTraits,
+      cell
+    );
+    if (hits > 0) {
+      cell.hp -= hits * CONFIG.brushDamage;
+      if (cell.hp <= 0) {
+        anyKilledByAntibiotics = true;
+        continue;
+      }
+    }
+
+    const ageStep = isYeastOutsideTerritory(hexes, cell)
+      ? CONFIG.yeastOutAge
+      : 1;
+    cell.age += ageStep;
     if (cell.age >= CONFIG.yeastLife) {
       anyDiedOfOldAge = true;
       continue;
@@ -2166,18 +2305,10 @@ function processColonyYeastStartOfTurn(
     cell.movedThisTurn = false;
 
     if (cell.mode === 'digest') {
-      const candidates: HexTile[] = [];
-      for (const dir of HEX_DIRECTIONS) {
-        const nb = hexes.get(hexKey(cell.q + dir.q, cell.r + dir.r));
-        if (nb && isDigestibleTerrainForYeast(nb, false)) {
-          candidates.push(nb);
-        }
-      }
-      if (candidates.length > 0) {
+      const target = getYeastDigestTargetHex(hexes, cell, false);
+      if (target) {
         cell.digestCounter += 1;
         if (cell.digestCounter >= CONFIG.yeastDigestTurns) {
-          candidates.sort((a, b) => (a.q !== b.q ? a.q - b.q : a.r - b.r));
-          const target = candidates[0];
           target.terrain = 'crumb';
           setHexOwner(target, null);
           target.district = null;
@@ -2192,15 +2323,21 @@ function processColonyYeastStartOfTurn(
     nextYeastCells.push(cell);
   }
 
-  return { nextYeastCells, anyDiedOfOldAge, anyDigestedObstacle };
+  return {
+    nextYeastCells,
+    anyLostContact,
+    anyKilledByAntibiotics,
+    anyDiedOfOldAge,
+    anyDigestedObstacle,
+  };
 }
 
 /**
  * Executes the start-of-turn sequence for the player:
- * 0. Age & digest tick for player's yeast cells
+ * 0. Contact, antibiotic damage, age & digest tick for player's yeast cells
  * 1. Income (+ Capital bonus + Districts + Traits + Yeast Flour / Enemy Leech)
  * 2. Upkeep: Moisture -= ceil(ownedHexCount / 5)
- * 3. Drought: if Moisture < 0 -> set 0, drought turn, lose farthest owned hex (and its district & yeast cell) if owned > 7
+ * 3. Drought: if Moisture < 0 -> set 0, drought turn, lose farthest owned hex (and its district & own yeast cell) if owned > 7
  * 4. Cap Moisture at 30
  */
 export function applyStartOfTurn(state: GameState): GameState {
@@ -2209,7 +2346,8 @@ export function applyStartOfTurn(state: GameState): GameState {
   const yeastTick = processColonyYeastStartOfTurn(
     state.yeastCells,
     nextHexes,
-    'player'
+    'player',
+    state.rival.traits
   );
   let nextYeastCells = yeastTick.nextYeastCells;
 
@@ -2234,7 +2372,11 @@ export function applyStartOfTurn(state: GameState): GameState {
   let lastEvent = state.lastEvent;
   let lostCountDelta = 0;
 
-  if (yeastTick.anyDiedOfOldAge) {
+  if (yeastTick.anyKilledByAntibiotics) {
+    lastEvent = 'Your yeast cell was killed by antibiotics';
+  } else if (yeastTick.anyLostContact) {
+    lastEvent = 'Yeast cell lost contact and died';
+  } else if (yeastTick.anyDiedOfOldAge) {
     lastEvent = 'Yeast cell died of old age';
   } else if (yeastTick.anyDigestedObstacle && !lastEvent) {
     lastEvent = 'Yeast digested terrain into Crumb';
@@ -2254,10 +2396,16 @@ export function applyStartOfTurn(state: GameState): GameState {
         if (lostHex) {
           setHexOwner(lostHex, null);
           lostHex.district = null;
-          nextYeastCells = nextYeastCells.filter((c) => c.key !== lostKey);
+          nextYeastCells = nextYeastCells.filter(
+            (c) => !(c.key === lostKey && c.owner === 'player')
+          );
+          const pruned = pruneOutOfContactYeastCells(nextYeastCells, nextHexes);
+          nextYeastCells = pruned.nextYeastCells;
           lastDroughtLostKey = lostKey;
           lostCountDelta = 1;
-          if (!lastEvent) {
+          if (pruned.playerLostContact) {
+            lastEvent = 'Yeast cell lost contact and died';
+          } else if (!lastEvent) {
             lastEvent = 'Drought withered an outer hex';
           }
         }
@@ -2296,7 +2444,8 @@ export function applyRivalStartOfTurn(state: GameState): GameState {
   const yeastTick = processColonyYeastStartOfTurn(
     state.yeastCells,
     nextHexes,
-    'rival'
+    'rival',
+    state.playerTraits
   );
   let nextYeastCells = yeastTick.nextYeastCells;
 
@@ -2334,7 +2483,13 @@ export function applyRivalStartOfTurn(state: GameState): GameState {
         if (lostHex) {
           setHexOwner(lostHex, null);
           lostHex.district = null;
-          nextYeastCells = nextYeastCells.filter((c) => c.key !== lostKey);
+          nextYeastCells = nextYeastCells.filter(
+            (c) => !(c.key === lostKey && c.owner === 'rival')
+          );
+          nextYeastCells = pruneOutOfContactYeastCells(
+            nextYeastCells,
+            nextHexes
+          ).nextYeastCells;
           lastDroughtLostKey = lostKey;
           lostCountDelta = 1;
         }
@@ -2618,10 +2773,16 @@ export function conquerHexForColony(
   setHexOwner(nextTarget, attacker);
   nextTarget.district = null;
 
-  // Any yeast cell standing on the conquered hex dies
-  const nextYeastCells = state.yeastCells
-    .filter((c) => c.key !== key)
+  // Only the defender's own yeast cell standing on the lost hex dies; enemy cells standing on it survive.
+  // Also prune any yeast cell that is now > yeastOutRange steps from its owner's territory.
+  const survivingOnTile = state.yeastCells
+    .filter((c) => !(c.key === key && c.owner === defender))
     .map((c) => ({ ...c }));
+  const prunedAfterConquest = pruneOutOfContactYeastCells(
+    survivingOnTile,
+    nextHexes
+  );
+  const nextYeastCells = prunedAfterConquest.nextYeastCells;
 
   const nextNests = state.nests.map((n) => ({ ...n }));
   syncNestAwakeStates(nextNests, nextHexes);
@@ -2692,7 +2853,9 @@ export function conquerHexForColony(
     yeastCells: nextYeastCells,
     lastEvent: capturedEnemyCapital
       ? `${rivalName} captured your Capital`
-      : `${rivalName} conquered a hex`,
+      : prunedAfterConquest.playerLostContact
+        ? 'Yeast cell lost contact and died'
+        : `${rivalName} conquered a hex`,
   };
 }
 
@@ -2782,6 +2945,7 @@ export function raiseYeastForColony(
     r: hex.r,
     key: hex.key,
     age: 0,
+    hp: CONFIG.yeastHp,
     mode: 'digest',
     movedThisTurn: false,
     digestCounter: 0,
@@ -3133,7 +3297,15 @@ export function runBacteriaPhase(state: GameState): GameState {
       const victimOwner = eatTarget.owner;
       setHexOwner(eatTarget, null);
       eatTarget.district = null;
-      nextYeastCells = nextYeastCells.filter((c) => c.key !== eatTarget.key);
+      // Only the eaten hex's own colony loses its yeast cell standing there; enemy cells survive unless out of contact
+      nextYeastCells = nextYeastCells.filter(
+        (c) => !(c.key === eatTarget.key && c.owner === victimOwner)
+      );
+      const prunedAfterEat = pruneOutOfContactYeastCells(
+        nextYeastCells,
+        nextHexes
+      );
+      nextYeastCells = prunedAfterEat.nextYeastCells;
 
       if (victimOwner === 'player') playerHexesLostTotal += 1;
       else if (victimOwner === 'rival') rivalHexesLostTotal += 1;
@@ -3171,16 +3343,19 @@ export function runBacteriaPhase(state: GameState): GameState {
             ? 'A swarm consumed your Capital'
             : `A swarm consumed ${rivalName}'s Capital`;
         break;
+      } else if (prunedAfterEat.playerLostContact) {
+        priorityEvent = 'Yeast cell lost contact and died';
       } else if (killedByMycotoxin) {
         priorityEvent =
           victimOwner === 'player'
             ? `Mycotoxin killed an eating swarm +${CONFIG.swarmDestroyReward} Spores`
             : `${rivalName} Mycotoxin killed a swarm`;
       } else {
+        const rivalArticle = /^[aeiou]/i.test(rivalName) ? 'an' : 'a';
         priorityEvent =
           victimOwner === 'player'
             ? 'A swarm ate your hex'
-            : `A swarm ate a ${rivalName} hex`;
+            : `A swarm ate ${rivalArticle} ${rivalName} hex`;
       }
     } else {
       const nextStep = findBfsNextStepTowardAnyColony(
@@ -3447,29 +3622,41 @@ export function formatYieldParts(
   let moisture = capitalMatch ? CONFIG.capitalBonus.moisture : 0;
   let spores = capitalMatch ? CONFIG.capitalBonus.spores : 0;
 
-  if (!leeched) {
-    const baseYield = getTerrainYieldForColony(
-      effectiveColony,
-      hex.terrain,
-      effectiveTraits,
-      effectiveMold
-    );
-    sugar += baseYield.sugar;
-    moisture += baseYield.moisture;
-    spores += baseYield.spores;
+  const baseYield = getTerrainYieldForColony(
+    effectiveColony,
+    hex.terrain,
+    effectiveTraits,
+    effectiveMold
+  );
+  let hexSugar = baseYield.sugar;
+  let hexMoisture = baseYield.moisture;
+  let hexSpores = baseYield.spores;
 
-    if (hex.district) {
-      const dy = getDistrictYield(hex.district, hex.terrain, effectiveTraits);
-      sugar += dy.sugar;
-      moisture += dy.moisture;
-      spores += dy.spores;
-    }
+  if (hex.district) {
+    const dy = getDistrictYield(hex.district, hex.terrain, effectiveTraits);
+    hexSugar += dy.sugar;
+    hexMoisture += dy.moisture;
+    hexSpores += dy.spores;
+  }
 
-    if (hex.owner !== null && hex.terrain === 'flour_dunes') {
-      const cell = getYeastAtKey(yeastCells, hex.key);
-      if (cell && cell.owner === hex.owner && cell.mode === 'digest') {
-        sugar += CONFIG.yeastFlourSugar;
-      }
+  if (leeched) {
+    hexSugar = Math.floor(hexSugar * CONFIG.yeastLeechFactor);
+    hexMoisture = Math.floor(hexMoisture * CONFIG.yeastLeechFactor);
+    hexSpores = Math.floor(hexSpores * CONFIG.yeastLeechFactor);
+  }
+
+  sugar += hexSugar;
+  moisture += hexMoisture;
+  spores += hexSpores;
+
+  if (hex.terrain === 'flour_dunes') {
+    const cell = getYeastAtKey(yeastCells, hex.key);
+    if (
+      cell &&
+      cell.mode === 'digest' &&
+      (hex.owner === null || cell.owner === hex.owner)
+    ) {
+      sugar += CONFIG.yeastFlourSugar;
     }
   }
 

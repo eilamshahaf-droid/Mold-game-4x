@@ -76,6 +76,7 @@ import {
   getTraitStatusInfo,
   getYeastAtKey,
   getYeastReachableHexKeys,
+  getYeastTurnsLeft,
   hasAnyAffordableTrait,
   hasColonyStarter,
   hasFireWaker,
@@ -83,7 +84,9 @@ import {
   hexKey,
   isAdjacentToColony,
   isHabitableForColony,
+  isHexInColonyAntibioticRange,
   isHexLeechedByEnemy,
+  isYeastOutsideTerritory,
   moveYeastCell,
   raiseYeast,
   resolveRivalMold,
@@ -115,6 +118,8 @@ interface TutorialMatchState {
   swarmId: string | null;
   swarmCoord: AxialCoord | null;
   frontlineCoord: AxialCoord | null;
+  yeastCoord: AxialCoord | null;
+  yeastDangerCoord: AxialCoord | null;
 }
 
 function createInitialTutorialState(): TutorialMatchState {
@@ -130,6 +135,8 @@ function createInitialTutorialState(): TutorialMatchState {
     swarmId: null,
     swarmCoord: null,
     frontlineCoord: null,
+    yeastCoord: null,
+    yeastDangerCoord: null,
   };
 }
 
@@ -373,6 +380,7 @@ export default function App() {
   const buildGridRef = useRef<HTMLDivElement | null>(null);
   const endTurnBtnRef = useRef<HTMLButtonElement | null>(null);
   const evolveBtnRef = useRef<HTMLButtonElement | null>(null);
+  const yeastModeBtnsRef = useRef<HTMLDivElement | null>(null);
   const lastFocusedTipRef = useRef<TutorialTipId | null>(null);
 
   // Persist start screen choices whenever they change
@@ -1000,13 +1008,15 @@ export default function App() {
       );
       if (selectedHex.isCapital) {
         return leeched
-          ? `${parts.join(', ')} · Leeched (Capital bonus only) · Acts as Brush (${rivalBrushDmg} dmg/turn)`
+          ? `${parts.join(', ')} · Leeched (½) · Acts as Brush (${rivalBrushDmg} dmg/turn)`
           : `${parts.join(', ')} · Acts as Brush (${rivalBrushDmg} dmg/turn)`;
       }
       if (selectedHex.district) {
         const distDef = getDistrictDefinition(selectedHex.district);
         const baseText = leeched
-          ? 'Leeched · Produces nothing'
+          ? parts.length > 0
+            ? `${parts.join(', ')} · Leeched (½)`
+            : 'Leeched (½) · No yield'
           : parts.length > 0
             ? parts.join(', ')
             : 'No yield';
@@ -1015,7 +1025,11 @@ export default function App() {
         }
         return `${baseText} · ${distDef.name}`;
       }
-      if (leeched) return 'Leeched · Produces nothing';
+      if (leeched) {
+        return parts.length > 0
+          ? `${parts.join(', ')} · Leeched (½)`
+          : 'Leeched (½) · No yield';
+      }
       return parts.length > 0 ? parts.join(', ') : 'No yield';
     }
     const habitableForPlayer = isHabitableForColony(
@@ -1065,13 +1079,15 @@ export default function App() {
     );
     if (selectedHex.isCapital) {
       return playerLeeched
-        ? `${parts.join(', ')} · Leeched (Capital bonus only) · Acts as Brush (${playerBrushDmg} dmg/turn)`
+        ? `${parts.join(', ')} · Leeched (½) · Acts as Brush (${playerBrushDmg} dmg/turn)`
         : `${parts.join(', ')} · Acts as Brush (${playerBrushDmg} dmg/turn)`;
     }
     if (selectedHex.district) {
       const distDef = getDistrictDefinition(selectedHex.district);
       const baseText = playerLeeched
-        ? 'Leeched · Produces nothing'
+        ? parts.length > 0
+          ? `${parts.join(', ')} · Leeched (½)`
+          : 'Leeched (½) · No yield'
         : parts.length > 0
           ? parts.join(', ')
           : 'No yield';
@@ -1084,7 +1100,9 @@ export default function App() {
       return `${baseText} · ${distDef.name}`;
     }
     if (playerLeeched) {
-      return 'Leeched · Produces nothing';
+      return parts.length > 0
+        ? `${parts.join(', ')} · Leeched (½)`
+        : 'Leeched (½) · No yield';
     }
     if (selectedHex.terrain === 'flour_dunes') {
       return parts.length > 0
@@ -1296,6 +1314,42 @@ export default function App() {
         return showNow(10);
       }
 
+      // Tip 11: First time player reaches 15 hexes (Starter unlock)
+      if (ownedCount >= CONFIG.yeastUnlockHexes && !next.shownTips.includes(11)) {
+        return showNow(11);
+      }
+
+      // Tip 12: First time player raises a yeast cell
+      const firstPlayerYeast = gameState.yeastCells.find(
+        (c) => c.owner === 'player'
+      );
+      if (firstPlayerYeast && !next.shownTips.includes(12)) {
+        return showNow(12, {
+          yeastCoord: { q: firstPlayerYeast.q, r: firstPlayerYeast.r },
+        });
+      }
+
+      // Tip 13: First time player opens the yeast mode buttons (selects their own yeast cell)
+      if (
+        selectedYeast &&
+        selectedYeast.owner === 'player' &&
+        !next.shownTips.includes(13)
+      ) {
+        return showNow(13);
+      }
+
+      // Tip 14: First time a player yeast cell enters rival antibiotic range
+      const endangeredYeast = gameState.yeastCells.find(
+        (c) =>
+          c.owner === 'player' &&
+          isHexInColonyAntibioticRange(gameState, 'rival', c)
+      );
+      if (endangeredYeast && !next.shownTips.includes(14)) {
+        return showNow(14, {
+          yeastDangerCoord: { q: endangeredYeast.q, r: endangeredYeast.r },
+        });
+      }
+
       return changed ? next : prev;
     });
   }, [
@@ -1311,6 +1365,8 @@ export default function App() {
     turnIncome.moisture,
     nextUpkeep,
     hasAffordableTrait,
+    ownedCount,
+    selectedYeast,
   ]);
 
   // Gently pan to off-screen map targets when Tip 7 (swarm) or Tip 9 (front line) opens
@@ -1531,6 +1587,60 @@ export default function App() {
           domXFraction: CONFIG.dominationFraction,
           preferredSide: 'bottom',
         };
+      case 11:
+        if (selectedCanBuild) {
+          return {
+            kind: 'dom',
+            domRef: buildGridRef,
+            preferredSide: 'top',
+          };
+        }
+        return {
+          kind: 'map',
+          mapCoord:
+            findBestBuildableCoord(gameState) ?? gameState.playerCapitalCoord,
+          preferredSide: 'top',
+        };
+      case 12: {
+        const liveCell = gameState.yeastCells.find((c) => c.owner === 'player');
+        return {
+          kind: 'map',
+          mapCoord: liveCell
+            ? { q: liveCell.q, r: liveCell.r }
+            : tutorial.yeastCoord ?? gameState.playerCapitalCoord,
+          preferredSide: 'top',
+        };
+      }
+      case 13:
+        if (selectedYeast && selectedYeast.owner === 'player') {
+          return {
+            kind: 'dom',
+            domRef: yeastModeBtnsRef,
+            preferredSide: 'top',
+          };
+        }
+        return {
+          kind: 'map',
+          mapCoord:
+            gameState.yeastCells.find((c) => c.owner === 'player') ??
+            tutorial.yeastCoord ??
+            gameState.playerCapitalCoord,
+          preferredSide: 'top',
+        };
+      case 14: {
+        const endangeredCell = gameState.yeastCells.find(
+          (c) =>
+            c.owner === 'player' &&
+            isHexInColonyAntibioticRange(gameState, 'rival', c)
+        );
+        return {
+          kind: 'map',
+          mapCoord: endangeredCell
+            ? { q: endangeredCell.q, r: endangeredCell.r }
+            : tutorial.yeastDangerCoord ?? gameState.playerCapitalCoord,
+          preferredSide: 'top',
+        };
+      }
     }
   }, [
     visibleTutorialTip,
@@ -1538,9 +1648,12 @@ export default function App() {
     claimableKeys,
     selectedCanClaim,
     selectedCanBuild,
+    selectedYeast,
     tutorial.swarmId,
     tutorial.swarmCoord,
     tutorial.frontlineCoord,
+    tutorial.yeastCoord,
+    tutorial.yeastDangerCoord,
   ]);
 
   const playerSharePct =
@@ -2087,106 +2200,135 @@ export default function App() {
                 </div>
 
                 {/* Yeast Cell info & DIGEST / LEECH controls */}
-                {selectedYeast && (
-                  <div className="flex flex-col gap-2 border-t border-white/10 pt-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span
-                          className="relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full font-mono text-[11px] font-extrabold text-[#1b1710]"
-                          style={{
-                            backgroundColor: CONFIG.colors.yeastFill,
-                            boxShadow: `0 0 0 2px ${
-                              selectedYeast.owner === 'player'
-                                ? playerMoldDef.color
-                                : rivalMoldDef.color
-                            }${
-                              selectedYeast.mode === 'leech'
-                                ? `, 0 0 0 3.5px ${CONFIG.colors.yeastLeechRing}`
-                                : ''
-                            }`,
-                          }}
-                          aria-hidden="true"
-                        >
-                          {Math.max(1, CONFIG.yeastLife - selectedYeast.age)}
-                        </span>
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-baseline gap-x-1.5 text-xs font-semibold leading-snug text-white">
-                            <span
-                              style={{
-                                color:
-                                  selectedYeast.owner === 'player'
-                                    ? playerMoldDef.textColor
-                                    : rivalMoldDef.textColor,
-                              }}
-                            >
-                              {selectedYeast.owner === 'player'
-                                ? `Your Yeast (${playerMoldDef.name})`
-                                : `${rivalMoldDef.name} Yeast`}
-                            </span>
-                            <span className="text-slate-500" aria-hidden="true">
-                              ·
-                            </span>
-                            <span
-                              className={
+                {selectedYeast && (() => {
+                  const yeastTurnsLeft = getYeastTurnsLeft(
+                    gameState.hexes,
+                    selectedYeast
+                  );
+                  const yeastOutside = isYeastOutsideTerritory(
+                    gameState.hexes,
+                    selectedYeast
+                  );
+                  return (
+                    <div className="flex flex-col gap-2 border-t border-white/10 pt-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span
+                            className="relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full font-mono text-[11px] font-extrabold text-[#1b1710]"
+                            style={{
+                              backgroundColor: CONFIG.colors.yeastFill,
+                              border: yeastOutside
+                                ? `2px dashed ${
+                                    selectedYeast.owner === 'player'
+                                      ? playerMoldDef.color
+                                      : rivalMoldDef.color
+                                  }`
+                                : undefined,
+                              boxShadow: `${
+                                yeastOutside
+                                  ? '0 0 0 1px rgba(11, 13, 18, 0.7)'
+                                  : `0 0 0 2px ${
+                                      selectedYeast.owner === 'player'
+                                        ? playerMoldDef.color
+                                        : rivalMoldDef.color
+                                    }`
+                              }${
                                 selectedYeast.mode === 'leech'
-                                  ? 'text-rose-300'
-                                  : 'text-amber-200'
-                              }
-                            >
-                              {selectedYeast.mode === 'leech' ? 'LEECH' : 'DIGEST'}
-                            </span>
-                            <span className="text-slate-500" aria-hidden="true">
-                              ·
-                            </span>
-                            <span className="font-mono text-[11px] font-normal tabular-nums text-slate-300">
-                              {Math.max(1, CONFIG.yeastLife - selectedYeast.age)}{' '}
-                              {Math.max(1, CONFIG.yeastLife - selectedYeast.age) === 1
-                                ? 'turn'
-                                : 'turns'}{' '}
-                              left
-                            </span>
+                                  ? `, 0 0 0 3.5px ${CONFIG.colors.yeastLeechRing}`
+                                  : ''
+                              }`,
+                            }}
+                            aria-hidden="true"
+                          >
+                            {yeastTurnsLeft}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-baseline gap-x-1.5 text-xs font-semibold leading-snug text-white">
+                              <span
+                                style={{
+                                  color:
+                                    selectedYeast.owner === 'player'
+                                      ? playerMoldDef.textColor
+                                      : rivalMoldDef.textColor,
+                                }}
+                              >
+                                {selectedYeast.owner === 'player'
+                                  ? `Your Yeast (${playerMoldDef.name})`
+                                  : `${rivalMoldDef.name} Yeast`}
+                              </span>
+                              <span className="text-slate-500" aria-hidden="true">
+                                ·
+                              </span>
+                              <span
+                                className={
+                                  selectedYeast.mode === 'leech'
+                                    ? 'text-rose-300'
+                                    : 'text-amber-200'
+                                }
+                              >
+                                {selectedYeast.mode === 'leech' ? 'LEECH' : 'DIGEST'}
+                              </span>
+                              <span className="text-slate-500" aria-hidden="true">
+                                ·
+                              </span>
+                              <span className="font-mono text-[11px] font-normal tabular-nums text-slate-300">
+                                {selectedYeast.hp}/{CONFIG.yeastHp} HP ·{' '}
+                                {yeastTurnsLeft}{' '}
+                                {yeastTurnsLeft === 1 ? 'turn' : 'turns'} left
+                              </span>
+                            </div>
+                            {selectedYeast.owner === 'player' && (
+                              <p className="text-[11px] leading-snug text-slate-400">
+                                {selectedYeast.movedThisTurn
+                                  ? 'Moved this turn'
+                                  : `Tap a white-outlined hex to move (up to ${CONFIG.yeastMove} steps)`}
+                              </p>
+                            )}
                           </div>
-                          {selectedYeast.owner === 'player' && (
-                            <p className="text-[11px] leading-snug text-slate-400">
-                              {selectedYeast.movedThisTurn
-                                ? 'Moved this turn'
-                                : `Tap an outlined hex to move (up to ${CONFIG.yeastMove} steps)`}
-                            </p>
-                          )}
                         </div>
                       </div>
-                    </div>
 
-                    {selectedYeast.owner === 'player' && (
-                      <div className="grid grid-cols-2 gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => handleSetSelectedYeastMode('digest')}
-                          disabled={isRivalTurn}
-                          className={`flex min-h-[38px] items-center justify-center rounded-lg border px-2.5 py-1 text-xs font-bold tracking-wide transition-all active:scale-[0.98] ${
-                            selectedYeast.mode === 'digest'
-                              ? 'border-[#f3e2b3] bg-[#f3e2b3]/20 text-[#f3e2b3]'
-                              : 'border-white/12 bg-white/5 text-slate-300 hover:bg-white/10'
-                          } disabled:opacity-45`}
-                        >
-                          DIGEST
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleSetSelectedYeastMode('leech')}
-                          disabled={isRivalTurn}
-                          className={`flex min-h-[38px] items-center justify-center rounded-lg border px-2.5 py-1 text-xs font-bold tracking-wide transition-all active:scale-[0.98] ${
-                            selectedYeast.mode === 'leech'
-                              ? 'border-rose-400 bg-rose-500/22 text-rose-200'
-                              : 'border-white/12 bg-white/5 text-slate-300 hover:bg-white/10'
-                          } disabled:opacity-45`}
-                        >
-                          LEECH
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
+                      {selectedYeast.owner === 'player' && (
+                        <>
+                          <div
+                            ref={yeastModeBtnsRef}
+                            className="grid grid-cols-2 gap-1.5"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => handleSetSelectedYeastMode('digest')}
+                              disabled={isRivalTurn}
+                              className={`flex min-h-[38px] items-center justify-center rounded-lg border px-2.5 py-1 text-xs font-bold tracking-wide transition-all active:scale-[0.98] ${
+                                selectedYeast.mode === 'digest'
+                                  ? 'border-[#f3e2b3] bg-[#f3e2b3]/20 text-[#f3e2b3]'
+                                  : 'border-white/12 bg-white/5 text-slate-300 hover:bg-white/10'
+                              } disabled:opacity-45`}
+                            >
+                              DIGEST
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleSetSelectedYeastMode('leech')}
+                              disabled={isRivalTurn}
+                              className={`flex min-h-[38px] items-center justify-center rounded-lg border px-2.5 py-1 text-xs font-bold tracking-wide transition-all active:scale-[0.98] ${
+                                selectedYeast.mode === 'leech'
+                                  ? 'border-rose-400 bg-rose-500/22 text-rose-200'
+                                  : 'border-white/12 bg-white/5 text-slate-300 hover:bg-white/10'
+                              } disabled:opacity-45`}
+                            >
+                              LEECH
+                            </button>
+                          </div>
+                          <p className="text-[11px] leading-snug text-slate-300">
+                            {selectedYeast.mode === 'digest'
+                              ? `On Flour: +${CONFIG.yeastFlourSugar} Sugar. Next to Crust or Burnt: turns one into Crumb every ${CONFIG.yeastDigestTurns} turns.`
+                              : 'Enemy hexes it touches make half. Easier to conquer.'}
+                          </p>
+                        </>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {/* BUILD buttons on an owned empty non-Capital hex */}
                 {selectedCanBuild && (

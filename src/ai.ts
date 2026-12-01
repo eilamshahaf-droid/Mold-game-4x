@@ -44,7 +44,9 @@ import {
   hexDistance,
   hexKey,
   isAdjacentToColony,
+  isColonyWithinDistance,
   isDigestibleTerrainForYeast,
+  isHexInColonyAntibioticRange,
   isTier2Unlocked,
   moveYeastCellForColony,
   raiseYeastForColony,
@@ -330,24 +332,33 @@ function scoreRivalYeastHex(
   const distPenalty = dist * CONFIG.aiYeastDistPenalty;
   const basePlayerConquestMargin = getRequiredConquestMargin(state, 'player');
 
-  // Leech score (only hexes touching at least one player hex)
+  // Leech score (counts the hex the cell stands on if it belongs to the player, plus every player neighbour)
   let leechScore = -Infinity;
   let touchingPlayer = false;
   let leechRaw = cellIndex === 0 ? CONFIG.aiYeastFirstCellLeechBonus : 0;
 
+  const leechedCandidates: HexTile[] = [];
+  if (cand.owner === 'player') {
+    leechedCandidates.push(cand);
+  }
   for (const dir of HEX_DIRECTIONS) {
     const pHex = state.hexes.get(hexKey(cand.q + dir.q, cand.r + dir.r));
-    if (!pHex || pHex.owner !== 'player') continue;
+    if (pHex && pHex.owner === 'player') {
+      leechedCandidates.push(pHex);
+    }
+  }
+
+  for (const pHex of leechedCandidates) {
     touchingPlayer = true;
     leechRaw += CONFIG.aiYeastLeechNeighborBonus;
 
-    // Check if this neighbouring player hex becomes conquerable thanks to this Leech
+    // Check if this affected player hex becomes conquerable thanks to this Leech
     const alreadyLeechedByOther = state.yeastCells.some(
       (other) =>
         other.id !== cell.id &&
         other.owner === 'rival' &&
         other.mode === 'leech' &&
-        hexDistance(other, pHex) === 1
+        hexDistance(other, pHex) <= 1
     );
     if (!alreadyLeechedByOther) {
       const counts = countNeighborOwners(state.hexes, pHex);
@@ -360,7 +371,7 @@ function scoreRivalYeastHex(
       }
     }
 
-    // Sugar + Spores yield of this neighbouring player hex
+    // Sugar + Spores yield of this affected player hex
     const terrainYield = getTerrainYieldForColony(
       'player',
       pHex.terrain,
@@ -469,7 +480,7 @@ function runRivalYeastPhase(
     const cell = current.yeastCells.find((c) => c.id === cellId);
     if (!cell) continue;
 
-    // BFS across rival's own hexes up to CONFIG.aiYeastSearchSteps (8) steps
+    // BFS across any non-Crust hexes up to CONFIG.aiYeastSearchSteps (8) steps
     const distMap = new Map<string, number>([[cell.key, 0]]);
     const parentMap = new Map<string, string | null>([[cell.key, null]]);
     const queue: HexTile[] = [];
@@ -487,7 +498,7 @@ function runRivalYeastPhase(
         const nKey = hexKey(curHex.q + dir.q, curHex.r + dir.r);
         if (distMap.has(nKey)) continue;
         const nb = current.hexes.get(nKey);
-        if (!nb || nb.owner !== 'rival') continue;
+        if (!nb || nb.terrain === 'crust') continue;
         distMap.set(nKey, curDist + 1);
         parentMap.set(nKey, curHex.key);
         queue.push(nb);
@@ -502,7 +513,20 @@ function runRivalYeastPhase(
     for (const [candKey, dist] of distMap.entries()) {
       if (targetedKeys.has(candKey)) continue;
       const candHex = current.hexes.get(candKey);
-      if (!candHex) continue;
+      if (!candHex || candHex.terrain === 'crust') continue;
+      if (
+        !isColonyWithinDistance(
+          current.hexes,
+          candHex,
+          'rival',
+          CONFIG.yeastOutRange
+        )
+      ) {
+        continue;
+      }
+      if (isHexInColonyAntibioticRange(current, 'player', candHex)) {
+        continue;
+      }
 
       const evaluated = scoreRivalYeastHex(current, cell, cellIdx, candHex, dist);
       if (!evaluated) continue;

@@ -370,6 +370,10 @@ export function deserializeGameState(raw: unknown): GameState | null {
           r: y.r,
           key: typeof y.key === 'string' ? y.key : hexKey(y.q, y.r),
           age: typeof y.age === 'number' ? y.age : 0,
+          hp:
+            typeof y.hp === 'number' && Number.isFinite(y.hp)
+              ? y.hp
+              : CONFIG.yeastHp,
           mode: y.mode === 'leech' ? 'leech' : 'digest',
           movedThisTurn: Boolean(y.movedThisTurn),
           digestCounter:

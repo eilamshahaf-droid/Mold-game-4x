@@ -1,7 +1,21 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AxialCoord, CONFIG, MoldDefinition } from './rules';
 
-export type TutorialTipId = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
+export type TutorialTipId =
+  | 1
+  | 2
+  | 3
+  | 4
+  | 5
+  | 6
+  | 7
+  | 8
+  | 9
+  | 10
+  | 11
+  | 12
+  | 13
+  | 14;
 
 export interface TutorialTipDef {
   id: TutorialTipId;
@@ -74,6 +88,26 @@ export const TUTORIAL_TIPS: readonly TutorialTipDef[] = [
     id: 10,
     title: 'How to Win',
     text: `Three ways to win: take the rival's Capital, own ${DOMINATION_PERCENT}% of the land, or have more Spores when the turns run out.`,
+  },
+  {
+    id: 11,
+    title: 'Starter & Yeast',
+    text: 'You can build a Starter (Y). It raises Yeast Cells: short-lived units that eat hard ground or drain the rival.',
+  },
+  {
+    id: 12,
+    title: 'Moving Yeast',
+    text: `Tap the cell to move it up to ${CONFIG.yeastMove} steps. It can go up to ${CONFIG.yeastOutRange} hexes outside your land, but out there it ages twice as fast.`,
+  },
+  {
+    id: 13,
+    title: 'Yeast Modes',
+    text: "DIGEST: sit on Flour for Sugar, or next to Crust to break it into Crumb. LEECH: sit on the rival's border or inside it: their hexes there make half and are easier to conquer.",
+  },
+  {
+    id: 14,
+    title: 'Antibiotic Danger',
+    text: "Careful: the rival's Brushes and Capital shoot yeast too.",
   },
 ];
 

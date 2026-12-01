@@ -3697,8 +3697,9 @@ export function drawDistrictStructure(
 
 /**
  * Draws a Yeast Cell as a soft 3D cream blob with an attached daughter bud,
- * grounded bottom-right shadow, subtle owner-colour collar, and a small crisp tag
- * ABOVE the cell showing its turns left.
+ * grounded bottom-right shadow, subtle owner-colour collar (dashed when outside
+ * its owner's territory), small 2-dot HP pips below, a small crisp tag ABOVE
+ * showing real turns left, and a floating "+2" tag when digesting on Flour.
  */
 export function drawYeastCell(
   ctx: CanvasRenderingContext2D,
@@ -3708,16 +3709,18 @@ export function drawYeastCell(
   size: number,
   ownerMold: MoldId,
   now: number,
-  prefersReducedMotion: boolean
+  prefersReducedMotion: boolean,
+  isOutsideTerritory: boolean = false,
+  turnsLeft: number = Math.max(1, CONFIG.yeastLife - cell.age),
+  onFlourDigest: boolean = false
 ): void {
-  const turnsLeft = Math.max(1, CONFIG.yeastLife - cell.age);
   const ownerColor = CONFIG.molds[ownerMold].color;
   const bob = prefersReducedMotion
     ? 0
     : Math.sin(now * 0.0036 + cell.q * 1.7 + cell.r * 2.3) * 1.2;
 
   const mainX = cx;
-  const mainY = cy + size * 0.04 + bob;
+  const mainY = cy + size * 0.03 + bob;
   const rx = size * 0.31;
   const ry = size * 0.26;
 
@@ -3755,8 +3758,12 @@ export function drawYeastCell(
     ctx.stroke();
   }
 
-  // Subtle dark + owner-colour outline so ownership is unmistakable on every terrain
-  ctx.strokeStyle = 'rgba(11, 13, 18, 0.78)';
+  // Subtle dark + owner-colour outline so ownership is unmistakable on every terrain.
+  // When outside its owner's territory, draw a dashed outline around the cell.
+  if (isOutsideTerritory) {
+    ctx.setLineDash([Math.max(3.2, size * 0.11), Math.max(2.6, size * 0.09)]);
+  }
+  ctx.strokeStyle = 'rgba(11, 13, 18, 0.82)';
   ctx.lineWidth = Math.max(3.6, size * 0.12);
   ctx.beginPath();
   ctx.ellipse(mainX, mainY, rx, ry, -0.15, 0, Math.PI * 2);
@@ -3773,6 +3780,9 @@ export function drawYeastCell(
   ctx.beginPath();
   ctx.arc(budX, budY, budR, 0, Math.PI * 2);
   ctx.stroke();
+  if (isOutsideTerritory) {
+    ctx.setLineDash([]);
+  }
 
   // Soft 3D cream main blob (lit top-left, warm shaded bottom-right)
   const mainGrad = ctx.createRadialGradient(
@@ -3820,7 +3830,7 @@ export function drawYeastCell(
   ctx.arc(budX - budR * 0.3, budY - budR * 0.3, budR * 0.28, 0, Math.PI * 2);
   ctx.fill();
 
-  // Small crisp tag ABOVE the yeast cell showing turns left
+  // Small crisp tag ABOVE the yeast cell showing real turns left
   const tagY = mainY - ry - size * 0.18;
   const tagW = size * 0.34;
   const tagH = size * 0.25;
@@ -3849,6 +3859,35 @@ export function drawYeastCell(
   ctx.textBaseline = 'middle';
   ctx.fillStyle = '#fef6d8';
   ctx.fillText(String(turnsLeft), mainX, tagY + 0.4);
+
+  // Floating "+2" Sugar indicator above the cell when DIGESTing on Flour Dunes
+  if (onFlourDigest) {
+    const floatOffset = prefersReducedMotion
+      ? 0
+      : Math.sin(now * 0.004 + cell.q) * 1.4;
+    const bonusY = tagY - tagH * 0.95 + floatOffset;
+    const bonusText = `+${CONFIG.yeastFlourSugar}`;
+    ctx.font = `800 ${Math.round(size * 0.24)}px ui-sans-serif, system-ui, -apple-system, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = Math.max(2.6, size * 0.085);
+    ctx.strokeStyle = 'rgba(11, 13, 18, 0.92)';
+    ctx.strokeText(bonusText, mainX, bonusY);
+    ctx.fillStyle = '#fde68a';
+    ctx.fillText(bonusText, mainX, bonusY);
+  }
+
+  // Small HP pips (2 dots) underneath the cell
+  const hpPipColor = cell.hp < CONFIG.yeastHp ? '#f87171' : '#f3e2b3';
+  drawHpPips(
+    ctx,
+    mainX,
+    mainY + ry + size * 0.14,
+    cell.hp,
+    CONFIG.yeastHp,
+    hpPipColor,
+    size * 0.72
+  );
 
   ctx.restore();
 }
@@ -4293,12 +4332,14 @@ export function updateAndDrawSporeParticles(
     const mold = isPlayer ? playerMold : rivalMold;
 
     let sporeYield = hex.isCapital ? CONFIG.capitalBonus.spores : 0;
-    if (!isHexLeechedByEnemy(yeastCells, hex.owner, hex)) {
-      sporeYield += getTerrainYieldForColony(hex.owner, hex.terrain, traits, mold).spores;
-      if (hex.district) {
-        sporeYield += getDistrictYield(hex.district, hex.terrain, traits).spores;
-      }
+    let hexSpore = getTerrainYieldForColony(hex.owner, hex.terrain, traits, mold).spores;
+    if (hex.district) {
+      hexSpore += getDistrictYield(hex.district, hex.terrain, traits).spores;
     }
+    if (isHexLeechedByEnemy(yeastCells, hex.owner, hex)) {
+      hexSpore = Math.floor(hexSpore * CONFIG.yeastLeechFactor);
+    }
+    sporeYield += hexSpore;
 
     totalSporeYield += sporeYield;
     const sporeHeadBoost = hex.district === 'spore_head' ? 2.2 : 0;

@@ -12,9 +12,13 @@ import {
   TraitId,
   TurnVisualEffects,
   YeastCell,
+  countColonyAntibioticSourcesInRange,
+  getYeastDigestTargetHex,
+  getYeastTurnsLeft,
   hexDistance,
   hexKey,
   isHexLeechedByEnemy,
+  isYeastOutsideTerritory,
 } from './rules';
 import {
   SQRT3,
@@ -1007,12 +1011,17 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         );
       }
 
-      // Pass 5c: Yeast Cells drawn on top of their hexes
+      // Pass 5c: Yeast Cells drawn on top of their hexes (same visual cues for player & enemy cells)
       for (const cell of currentYeastCells) {
         const pos = axialToPixel(cell.q, cell.r, size);
         if (pos.x < minX || pos.x > maxX || pos.y < minY || pos.y > maxY) continue;
         const ownerMold =
           cell.owner === 'player' ? currentPlayerMold : currentRivalMold;
+        const isOutside = isYeastOutsideTerritory(currentHexes, cell);
+        const turnsLeft = getYeastTurnsLeft(currentHexes, cell);
+        const standingHex = currentHexes.get(cell.key);
+        const onFlourDigest =
+          cell.mode === 'digest' && standingHex?.terrain === 'flour_dunes';
         drawYeastCell(
           ctx,
           cell,
@@ -1021,7 +1030,10 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           size,
           ownerMold,
           now,
-          prefersReducedMotion
+          prefersReducedMotion,
+          isOutside,
+          turnsLeft,
+          onFlourDigest
         );
       }
 
@@ -1151,16 +1163,17 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         ctx.restore();
       }
 
-      // Pass 7c: Reachable hexes for a selected movable player Yeast Cell
+      // Pass 7c: Reachable hexes for a selected movable player Yeast Cell — white outline + red cross if inside enemy antibiotic range
       if (currentYeastMoveKeys.size > 0) {
         const pulse = prefersReducedMotion
-          ? 0.8
-          : 0.55 + 0.45 * Math.sin(now * CONFIG.pulseSpeedRadPerMs * 1.25);
+          ? 0.85
+          : 0.65 + 0.35 * Math.sin(now * CONFIG.pulseSpeedRadPerMs * 1.25);
         const gridLineW = Math.max(1.0, 1.15 / cam.scale);
 
         ctx.save();
         ctx.lineJoin = 'round';
-        const insetRadius = size * 0.87;
+        ctx.lineCap = 'round';
+        const insetRadius = size * 0.88;
         for (const key of currentYeastMoveKeys) {
           const hex = currentHexes.get(key);
           if (!hex) continue;
@@ -1175,26 +1188,53 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           ctx.stroke();
 
           traceHexPath(ctx, pos.x, pos.y, insetRadius);
-          ctx.fillStyle = `rgba(243, 226, 179, ${(0.1 + 0.08 * pulse).toFixed(3)})`;
+          ctx.fillStyle = `rgba(255, 255, 255, ${(0.07 + 0.06 * pulse).toFixed(3)})`;
           ctx.fill();
           ctx.strokeStyle = 'rgba(11, 13, 18, 0.72)';
-          ctx.lineWidth = Math.max(2.8, 3.8 / cam.scale);
+          ctx.lineWidth = Math.max(3.0, 4.0 / cam.scale);
           ctx.stroke();
-          ctx.strokeStyle = CONFIG.colors.yeastFill;
-          ctx.globalAlpha = 0.7 + 0.3 * pulse;
+          ctx.strokeStyle = '#ffffff';
+          ctx.globalAlpha = 0.78 + 0.22 * pulse;
           ctx.lineWidth = Math.max(1.6, 2.2 / cam.scale);
           ctx.stroke();
           ctx.globalAlpha = 1;
+
+          // Small red cross ("danger") if hex is inside rival antibiotic range
+          const inEnemyAntibioticRange =
+            countColonyAntibioticSourcesInRange(
+              currentHexes,
+              'rival',
+              currentRivalTraits,
+              hex
+            ) > 0;
+          if (inEnemyAntibioticRange) {
+            const crossR = size * 0.16;
+            const cx = pos.x;
+            const cy = pos.y;
+            ctx.beginPath();
+            ctx.moveTo(cx - crossR, cy - crossR);
+            ctx.lineTo(cx + crossR, cy + crossR);
+            ctx.moveTo(cx + crossR, cy - crossR);
+            ctx.lineTo(cx - crossR, cy + crossR);
+            ctx.strokeStyle = 'rgba(11, 13, 18, 0.88)';
+            ctx.lineWidth = Math.max(3.6, 4.4 / cam.scale);
+            ctx.stroke();
+            ctx.strokeStyle = '#ef4444';
+            ctx.lineWidth = Math.max(1.9, 2.4 / cam.scale);
+            ctx.stroke();
+          }
         }
         ctx.restore();
       }
 
-      // Pass 7d: Crisp Leech ½ badges drawn on top of any hex currently leeched by an enemy Yeast Cell
+      // Pass 7d: LEECH effect — thin red hatch + crisp "½" on every hex affected by an enemy LEECH cell (both player & rival)
       if (currentYeastCells.length > 0) {
         ctx.save();
-        ctx.font = `800 ${Math.round(size * 0.25)}px ui-sans-serif, system-ui, -apple-system, sans-serif`;
+        ctx.font = `800 ${Math.round(size * 0.26)}px ui-sans-serif, system-ui, -apple-system, sans-serif`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
+        const hatchSpacing = Math.max(6, size * 0.22);
+
         for (const hex of colonyHexList) {
           if (hex.owner === null) continue;
           if (!isHexLeechedByEnemy(currentYeastCells, hex.owner, hex)) continue;
@@ -1202,11 +1242,29 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           if (pos.x < minX || pos.x > maxX || pos.y < minY || pos.y > maxY) {
             continue;
           }
-          const bx = pos.x + size * 0.44;
-          const by = pos.y - size * 0.44;
-          const br = size * 0.2;
 
-          ctx.fillStyle = 'rgba(14, 12, 16, 0.9)';
+          // Thin diagonal red hatch clipped to the affected hex
+          ctx.save();
+          traceHexPath(ctx, pos.x, pos.y, size * 0.96);
+          ctx.clip();
+          ctx.fillStyle = 'rgba(239, 68, 68, 0.09)';
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(239, 68, 68, 0.42)';
+          ctx.lineWidth = Math.max(0.9, 1.15 / cam.scale);
+          ctx.beginPath();
+          for (let d = -size * 1.8; d <= size * 1.8; d += hatchSpacing) {
+            ctx.moveTo(pos.x + d - size, pos.y - size);
+            ctx.lineTo(pos.x + d + size, pos.y + size);
+          }
+          ctx.stroke();
+          ctx.restore();
+
+          // Crisp "½" badge on each leeched hex
+          const bx = pos.x + size * 0.42;
+          const by = pos.y - size * 0.42;
+          const br = size * 0.21;
+
+          ctx.fillStyle = 'rgba(14, 12, 16, 0.92)';
           ctx.strokeStyle = CONFIG.colors.yeastLeechRing;
           ctx.lineWidth = Math.max(1.1, 1.4 / cam.scale);
           ctx.beginPath();
@@ -1218,6 +1276,52 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           ctx.fillText('½', bx, by + 0.5);
         }
         ctx.restore();
+      }
+
+      // Pass 7e: DIGEST target indicator — small cream dot with turns left on the Crust/Burnt hex about to become Crumb
+      if (currentYeastCells.length > 0) {
+        const digestTargetTurns = new Map<string, { hex: HexTile; turnsLeft: number }>();
+        for (const cell of currentYeastCells) {
+          if (cell.mode !== 'digest') continue;
+          const target = getYeastDigestTargetHex(currentHexes, cell, false);
+          if (!target) continue;
+          const turnsLeft = Math.max(1, CONFIG.yeastDigestTurns - cell.digestCounter);
+          const existing = digestTargetTurns.get(target.key);
+          if (!existing || turnsLeft < existing.turnsLeft) {
+            digestTargetTurns.set(target.key, { hex: target, turnsLeft });
+          }
+        }
+
+        if (digestTargetTurns.size > 0) {
+          ctx.save();
+          ctx.font = `800 ${Math.round(size * 0.24)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          const dotR = size * 0.22;
+
+          for (const { hex, turnsLeft } of digestTargetTurns.values()) {
+            const pos = axialToPixel(hex.q, hex.r, size);
+            if (pos.x < minX || pos.x > maxX || pos.y < minY || pos.y > maxY) {
+              continue;
+            }
+            ctx.fillStyle = 'rgba(11, 13, 18, 0.72)';
+            ctx.beginPath();
+            ctx.arc(pos.x, pos.y, dotR + 1.8, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.fillStyle = CONFIG.colors.yeastFill;
+            ctx.strokeStyle = '#3b2e1a';
+            ctx.lineWidth = Math.max(1.2, 1.5 / cam.scale);
+            ctx.beginPath();
+            ctx.arc(pos.x, pos.y, dotR, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+
+            ctx.fillStyle = '#1b1710';
+            ctx.fillText(String(turnsLeft), pos.x, pos.y + 0.5);
+          }
+          ctx.restore();
+        }
       }
 
       // Pass 8a: Subtle dark hover cue on desktop pointer (no harsh white box)
