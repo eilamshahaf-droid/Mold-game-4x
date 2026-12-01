@@ -1,0 +1,6 @@
+{
+  "name": "Mold City",
+  "description": "A turn-based 4X hex strategy game where a turquoise Penicillium mold colony spreads across a slice of bread.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

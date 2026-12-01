@@ -1,0 +1,541 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  GameState,
+  getDifficultyDefinition,
+  getMoldDefinition,
+} from './rules';
+import {
+  MANUAL_SLOT_IDS,
+  MANUAL_SLOT_LABELS,
+  ManualSlotId,
+  SaveRecord,
+  SaveStoreMap,
+  SavedSlotId,
+  deleteSaveSlot,
+  deserializeGameState,
+  exportRecordToJson,
+  exportSaveToJson,
+  formatSavedTimestamp,
+  loadSaveStore,
+  parseImportedSaveJson,
+  saveToSlot,
+} from './saves';
+
+interface SaveModalProps {
+  open: boolean;
+  mode: 'ingame' | 'start';
+  currentState: GameState | null;
+  accentColor: string;
+  accentTextColor: string;
+  accentContrastText: string;
+  onLoadState: (state: GameState, label: string) => void;
+  onSavesChanged: () => void;
+  onReturnToMenu?: () => void;
+  onClose: () => void;
+}
+
+function triggerJsonDownload(jsonContent: string, filename: string): void {
+  const blob = new Blob([jsonContent], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function makeExportFilename(turn: number, seed: number): string {
+  return `mold-city-turn-${turn}-seed-${seed}.json`;
+}
+
+export const SaveModal: React.FC<SaveModalProps> = ({
+  open,
+  mode,
+  currentState,
+  accentColor,
+  accentTextColor,
+  accentContrastText,
+  onLoadState,
+  onSavesChanged,
+  onReturnToMenu,
+  onClose,
+}) => {
+  const [store, setStore] = useState<SaveStoreMap>(() => loadSaveStore());
+  const [saveNameDraft, setSaveNameDraft] = useState<string>('');
+  const [confirmOverwriteSlot, setConfirmOverwriteSlot] =
+    useState<ManualSlotId | null>(null);
+  const [confirmDeleteSlot, setConfirmDeleteSlot] =
+    useState<SavedSlotId | null>(null);
+  const [feedback, setFeedback] = useState<{
+    kind: 'ok' | 'error';
+    text: string;
+  } | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setStore(loadSaveStore());
+    setSaveNameDraft('');
+    setConfirmOverwriteSlot(null);
+    setConfirmDeleteSlot(null);
+    setFeedback(null);
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  const refreshStore = () => {
+    setStore(loadSaveStore());
+    onSavesChanged();
+  };
+
+  const handleSaveToSlot = (slotId: ManualSlotId, isOccupied: boolean) => {
+    if (!currentState) return;
+    if (isOccupied && confirmOverwriteSlot !== slotId) {
+      setConfirmOverwriteSlot(slotId);
+      setConfirmDeleteSlot(null);
+      return;
+    }
+
+    const saved = saveToSlot(slotId, currentState, saveNameDraft);
+    setConfirmOverwriteSlot(null);
+    setConfirmDeleteSlot(null);
+    if (saved) {
+      setSaveNameDraft('');
+      refreshStore();
+      setFeedback({
+        kind: 'ok',
+        text: `Saved to ${MANUAL_SLOT_LABELS[slotId]}`,
+      });
+    } else {
+      setFeedback({
+        kind: 'error',
+        text: 'Could not save to browser storage. Try exporting a save file instead.',
+      });
+    }
+  };
+
+  const handleLoadRecord = (record: SaveRecord) => {
+    const restored = deserializeGameState(record.state);
+    if (!restored) {
+      setFeedback({
+        kind: 'error',
+        text: 'This save slot appears damaged and could not be loaded.',
+      });
+      return;
+    }
+    onLoadState(restored, record.meta.name);
+    onClose();
+  };
+
+  const handleDeleteSlot = (slotId: SavedSlotId) => {
+    if (confirmDeleteSlot !== slotId) {
+      setConfirmDeleteSlot(slotId);
+      setConfirmOverwriteSlot(null);
+      return;
+    }
+    deleteSaveSlot(slotId);
+    setConfirmDeleteSlot(null);
+    refreshStore();
+    setFeedback({
+      kind: 'ok',
+      text:
+        slotId === 'autosave'
+          ? 'Cleared autosave'
+          : `Cleared ${MANUAL_SLOT_LABELS[slotId]}`,
+    });
+  };
+
+  const handleExportCurrent = () => {
+    if (!currentState) return;
+    const json = exportSaveToJson(currentState, saveNameDraft);
+    triggerJsonDownload(
+      json,
+      makeExportFilename(currentState.turn, currentState.seed)
+    );
+    setFeedback({ kind: 'ok', text: 'Downloaded current match save file' });
+  };
+
+  const handleExportRecord = (record: SaveRecord) => {
+    const json = exportRecordToJson(record);
+    triggerJsonDownload(
+      json,
+      makeExportFilename(record.meta.turn, record.meta.seed)
+    );
+    setFeedback({
+      kind: 'ok',
+      text: `Downloaded ${record.meta.name}`,
+    });
+  };
+
+  const handleImportFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = typeof reader.result === 'string' ? reader.result : '';
+      const parsed = parseImportedSaveJson(text);
+      if ('error' in parsed) {
+        setFeedback({ kind: 'error', text: parsed.error });
+        return;
+      }
+      onLoadState(parsed.state, parsed.meta.name);
+      onClose();
+    };
+    reader.onerror = () => {
+      setFeedback({ kind: 'error', text: 'Failed to read the selected file.' });
+    };
+    reader.readAsText(file);
+  };
+
+  const renderSlotMeta = (record: SaveRecord) => {
+    const pDef = getMoldDefinition(record.meta.playerMold);
+    const rDef = getMoldDefinition(record.meta.rivalMold);
+    const diffDef = getDifficultyDefinition(record.meta.difficulty);
+    return (
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+          <span className="text-xs font-bold leading-snug text-white sm:text-sm">
+            {record.meta.name}
+          </span>
+          <span className="font-mono text-[10px] text-slate-400">
+            {formatSavedTimestamp(record.meta.savedAt)}
+          </span>
+        </div>
+        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] leading-snug text-slate-300">
+          <span>
+            <span className="font-semibold" style={{ color: pDef.textColor }}>
+              {pDef.name}
+            </span>{' '}
+            <span className="text-slate-500">vs</span>{' '}
+            <span className="font-semibold" style={{ color: rDef.textColor }}>
+              {rDef.name}
+            </span>
+          </span>
+          <span className="text-slate-600" aria-hidden="true">
+            ·
+          </span>
+          <span className="font-mono tabular-nums text-slate-200">
+            Turn {record.meta.turn}/{record.meta.turnLimit}
+          </span>
+          <span className="text-slate-600" aria-hidden="true">
+            ·
+          </span>
+          <span>{diffDef.label}</span>
+          {record.meta.isGameOver && (
+            <>
+              <span className="text-slate-600" aria-hidden="true">
+                ·
+              </span>
+              <span
+                className="font-semibold"
+                style={{
+                  color:
+                    record.meta.winner === 'player'
+                      ? pDef.textColor
+                      : rDef.textColor,
+                }}
+              >
+                {record.meta.winner === 'player' ? 'Victory' : 'Defeat'}
+              </span>
+            </>
+          )}
+        </div>
+        <div className="mt-0.5 font-mono text-[10px] tabular-nums text-slate-400">
+          Hexes {record.meta.playerHexes}–{record.meta.rivalHexes} · Spores{' '}
+          {record.meta.playerSpores}–{record.meta.rivalSpores} · Seed{' '}
+          {record.meta.seed}
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="saves-modal-title"
+      onClick={onClose}
+      className="fixed inset-0 z-40 flex items-center justify-center bg-[#0b0d12]/82 p-3 backdrop-blur-sm sm:p-4"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="flex max-h-[88dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-white/14 bg-[#121722] shadow-2xl"
+      >
+        {/* Header */}
+        <div className="flex items-center justify-between gap-3 border-b border-white/10 px-4 py-3">
+          <div>
+            <h2
+              id="saves-modal-title"
+              className="text-base font-bold tracking-tight text-white sm:text-lg"
+            >
+              {mode === 'ingame' ? 'Save & Load' : 'Saved Games'}
+            </h2>
+            <p className="text-[11px] text-slate-400">
+              {mode === 'ingame'
+                ? 'Your active match auto-saves each turn. Use slots or files to keep backups.'
+                : 'Resume a saved match or import a save file.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close save options"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-sm text-slate-400 transition-colors hover:bg-white/10 hover:text-white"
+          >
+            ✕
+          </button>
+        </div>
+
+        {/* Scrollable Content */}
+        <div className="flex flex-col gap-3 overflow-y-auto p-3.5 sm:p-4">
+          {feedback && (
+            <div
+              role="status"
+              className={`rounded-lg border px-3 py-2 text-xs font-medium ${
+                feedback.kind === 'error'
+                  ? 'border-rose-400/35 bg-rose-500/12 text-rose-200'
+                  : 'border-emerald-400/30 bg-emerald-500/12 text-emerald-200'
+              }`}
+            >
+              {feedback.text}
+            </div>
+          )}
+
+          {/* Autosave Slot */}
+          <section className="flex flex-col gap-1.5">
+            <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+              Autosave
+            </h3>
+            {store.autosave ? (
+              <div className="flex flex-col gap-2.5 rounded-xl border border-white/12 bg-[#161d2c] p-3">
+                {renderSlotMeta(store.autosave)}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleLoadRecord(store.autosave!)}
+                    className="rounded-lg px-3 py-1.5 text-xs font-bold tracking-wide transition-all hover:brightness-110 active:scale-[0.98]"
+                    style={{
+                      backgroundColor: accentColor,
+                      color: accentContrastText,
+                    }}
+                  >
+                    {mode === 'start' ? 'Continue' : 'Load'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleExportRecord(store.autosave!)}
+                    className="rounded-lg border border-white/14 bg-white/5 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:bg-white/12"
+                  >
+                    Export
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteSlot('autosave')}
+                    className={`ml-auto rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                      confirmDeleteSlot === 'autosave'
+                        ? 'border-rose-400/60 bg-rose-500/25 text-rose-200'
+                        : 'border-white/10 bg-transparent text-slate-400 hover:border-rose-400/35 hover:text-rose-200'
+                    }`}
+                  >
+                    {confirmDeleteSlot === 'autosave' ? 'Confirm delete?' : 'Delete'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-dashed border-white/10 bg-[#141a26]/60 px-3 py-2.5 text-xs text-slate-400">
+                No autosave yet. Playing a match automatically saves your progress here.
+              </div>
+            )}
+          </section>
+
+          {/* Manual Save Slots */}
+          <section className="flex flex-col gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                Save Slots
+              </h3>
+            </div>
+
+            {mode === 'ingame' && currentState && (
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  maxLength={48}
+                  value={saveNameDraft}
+                  onChange={(e) => setSaveNameDraft(e.target.value)}
+                  placeholder="Optional save label (e.g. Before attack)"
+                  aria-label="Optional save label"
+                  className="w-full rounded-lg border border-white/14 bg-[#0d111a] px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-white/40 focus:outline-none"
+                />
+              </div>
+            )}
+
+            <div className="flex flex-col gap-2">
+              {MANUAL_SLOT_IDS.map((slotId) => {
+                const record = store[slotId];
+                const isConfirmOverwrite = confirmOverwriteSlot === slotId;
+                const isConfirmDelete = confirmDeleteSlot === slotId;
+
+                return (
+                  <div
+                    key={slotId}
+                    className="flex flex-col gap-2 rounded-xl border border-white/10 bg-[#151b28] p-3"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <span
+                        className="shrink-0 rounded border border-white/10 bg-white/5 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider"
+                        style={{ color: record ? accentTextColor : '#94a3b8' }}
+                      >
+                        {MANUAL_SLOT_LABELS[slotId]}
+                      </span>
+                      {record ? (
+                        renderSlotMeta(record)
+                      ) : (
+                        <div className="flex-1 text-xs text-slate-400">
+                          Empty slot
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {mode === 'ingame' && currentState && (
+                        <button
+                          type="button"
+                          onClick={() => handleSaveToSlot(slotId, record !== null)}
+                          className={`rounded-lg px-3 py-1.5 text-xs font-bold tracking-wide transition-all active:scale-[0.98] ${
+                            isConfirmOverwrite
+                              ? 'border border-amber-400/70 bg-amber-500/25 text-amber-100'
+                              : record
+                                ? 'border border-white/16 bg-white/8 text-slate-100 hover:bg-white/14'
+                                : 'hover:brightness-110'
+                          }`}
+                          style={
+                            !record && !isConfirmOverwrite
+                              ? {
+                                  backgroundColor: accentColor,
+                                  color: accentContrastText,
+                                }
+                              : undefined
+                          }
+                        >
+                          {isConfirmOverwrite
+                            ? 'Confirm overwrite?'
+                            : record
+                              ? 'Overwrite'
+                              : 'Save here'}
+                        </button>
+                      )}
+
+                      {record && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleLoadRecord(record)}
+                            className="rounded-lg border px-3 py-1.5 text-xs font-semibold transition-all hover:brightness-115 active:scale-[0.98]"
+                            style={{
+                              borderColor: `${accentColor}66`,
+                              backgroundColor: `${accentColor}20`,
+                              color: accentTextColor,
+                            }}
+                          >
+                            Load
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleExportRecord(record)}
+                            className="rounded-lg border border-white/14 bg-white/5 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:bg-white/12"
+                          >
+                            Export
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteSlot(slotId)}
+                            className={`ml-auto rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                              isConfirmDelete
+                                ? 'border-rose-400/60 bg-rose-500/25 text-rose-200'
+                                : 'border-white/10 bg-transparent text-slate-400 hover:border-rose-400/35 hover:text-rose-200'
+                            }`}
+                          >
+                            {isConfirmDelete ? 'Confirm delete?' : 'Delete'}
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* File Export / Import */}
+          <section className="flex flex-col gap-2 border-t border-white/10 pt-3">
+            <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+              Save File (.json)
+            </h3>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {mode === 'ingame' && currentState && (
+                <button
+                  type="button"
+                  onClick={handleExportCurrent}
+                  className="flex min-h-[40px] items-center justify-center rounded-lg border border-white/14 bg-white/6 px-3 py-2 text-xs font-semibold text-slate-100 transition-colors hover:border-white/28 hover:bg-white/12 active:scale-[0.98]"
+                >
+                  Export current match
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className={`flex min-h-[40px] items-center justify-center rounded-lg border border-white/14 bg-white/6 px-3 py-2 text-xs font-semibold text-slate-100 transition-colors hover:border-white/28 hover:bg-white/12 active:scale-[0.98] ${
+                  mode === 'start' ? 'sm:col-span-2' : ''
+                }`}
+              >
+                Import save file
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".json,application/json"
+                onChange={handleImportFileChange}
+                className="hidden"
+              />
+            </div>
+          </section>
+        </div>
+
+        {/* Footer */}
+        {mode === 'ingame' && onReturnToMenu && (
+          <div className="flex items-center justify-between gap-2 border-t border-white/10 bg-[#0e131e] px-4 py-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onReturnToMenu();
+              }}
+              className="rounded-lg border border-white/14 bg-white/5 px-3 py-1.5 text-xs font-semibold text-slate-200 transition-colors hover:border-white/28 hover:bg-white/12"
+            >
+              Return to start screen
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg px-3 py-1.5 text-xs font-bold text-slate-300 transition-colors hover:text-white"
+            >
+              Done
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
