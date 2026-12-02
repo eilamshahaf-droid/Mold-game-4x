@@ -305,6 +305,8 @@ const TERRAIN_BASE_GRADIENTS: Record<TerrainType, readonly [string, string, stri
   salt_field: ['#e5f2fa', '#cfe3ef', '#b2cddc'],
   burnt_lands: ['#342f2a', '#231f1b', '#14110f'],
   crust: ['#8b5b34', '#5c3b22', '#331e0f'],
+  counter: ['#e2ddd2', '#d8d2c4', '#cac2b2'],
+  morsel: ['#e2ddd2', '#d8d2c4', '#cac2b2'],
 };
 
 const TERRAIN_BLEND_RGB: Record<TerrainType, string> = {
@@ -317,9 +319,13 @@ const TERRAIN_BLEND_RGB: Record<TerrainType, string> = {
   salt_field: '207, 227, 239',
   burnt_lands: '35, 31, 27',
   crust: '92, 59, 34',
+  counter: '216, 210, 196',
+  morsel: '216, 210, 196',
 };
 
 const TERRAIN_ELEVATION: Record<TerrainType, number> = {
+  counter: -1,
+  morsel: -1,
   jam_sea: 0,
   marsh: 0.4,
   crumb: 1,
@@ -330,6 +336,10 @@ const TERRAIN_ELEVATION: Record<TerrainType, number> = {
   seed_hills: 2,
   crust: 3,
 };
+
+function isCounterSurface(t: TerrainType): boolean {
+  return t === 'counter' || t === 'morsel';
+}
 
 function isWetTerrain(t: TerrainType): boolean {
   return t === 'jam_sea' || t === 'marsh';
@@ -1180,6 +1190,198 @@ function drawContinuousSameTerrainFeatures(
 }
 
 /**
+ * Counter: smooth pale kitchen stone (#d8d2c4) with subtle tonal clouds, faint mineral speckles,
+ * and delicate stone sheen.
+ */
+function drawCounterDetails(
+  ctx: CanvasRenderingContext2D,
+  hex: HexTile,
+  size: number
+): void {
+  const { x: cx, y: cy } = axialToPixel(hex.q, hex.r, size);
+  const rng = createFeatureRng(hashHexSeed(hex, 191));
+
+  // Very gentle pale stone mottling
+  drawSoftMottling(
+    ctx,
+    cx,
+    cy,
+    size,
+    rng,
+    'rgba(242, 238, 228, 0.14)',
+    'rgba(182, 174, 158, 0.12)',
+    3
+  );
+
+  // Faint diagonal stone reflection patch
+  if (rng() < 0.42) {
+    const rx = cx + (rng() - 0.5) * size * 0.5;
+    const ry = cy + (rng() - 0.5) * size * 0.5;
+    const rg = ctx.createRadialGradient(rx, ry, 1, rx, ry, size * 0.45);
+    rg.addColorStop(0, 'rgba(255, 253, 248, 0.14)');
+    rg.addColorStop(1, 'rgba(255, 253, 248, 0)');
+    ctx.fillStyle = rg;
+    ctx.beginPath();
+    ctx.arc(rx, ry, size * 0.45, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Fine mineral speckles (quartz, warm sand, faint grey-brown mica)
+  const speckleCount = 16 + Math.floor(rng() * 10);
+  for (let i = 0; i < speckleCount; i++) {
+    const ang = rng() * Math.PI * 2;
+    const dist = Math.sqrt(rng()) * size * 0.94;
+    const sx = cx + Math.cos(ang) * dist;
+    const sy = cy + Math.sin(ang) * dist;
+    const r = 0.65 + rng() * 1.15;
+    const pick = rng();
+    if (pick < 0.38) {
+      ctx.fillStyle = `rgba(128, 120, 108, ${(0.14 + rng() * 0.14).toFixed(3)})`;
+    } else if (pick < 0.72) {
+      ctx.fillStyle = `rgba(164, 154, 136, ${(0.14 + rng() * 0.14).toFixed(3)})`;
+    } else {
+      ctx.fillStyle = `rgba(252, 250, 244, ${(0.24 + rng() * 0.2).toFixed(3)})`;
+    }
+    ctx.beginPath();
+    ctx.arc(sx, sy, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+/**
+ * Morsel: one small 3D golden leftover crumb resting slightly off-centre on the bare stone counter,
+ * with a soft cast shadow and warm baked pores.
+ */
+function drawMorselCrumb(
+  ctx: CanvasRenderingContext2D,
+  hex: HexTile,
+  size: number,
+  lowDetail: boolean
+): void {
+  const { x: cx, y: cy } = axialToPixel(hex.q, hex.r, size);
+  const rng = createFeatureRng(hashHexSeed(hex, 217));
+
+  // Slightly off-centre organic position
+  const mx = cx + (rng() - 0.5) * size * 0.28;
+  const my = cy + (rng() - 0.5) * size * 0.26;
+  const baseR = size * (0.27 + rng() * 0.06);
+  const rot = rng() * Math.PI * 2;
+
+  const sides = 7;
+  const radii: number[] = [];
+  for (let i = 0; i < sides; i++) {
+    radii.push(baseR * (0.78 + rng() * 0.34));
+  }
+
+  const traceCrumbShape = (ox: number, oy: number, scale: number = 1) => {
+    const pts: Array<{ x: number; y: number }> = [];
+    for (let i = 0; i < sides; i++) {
+      const a = rot + (i / sides) * Math.PI * 2;
+      const r = radii[i] * scale;
+      pts.push({ x: mx + ox + Math.cos(a) * r, y: my + oy + Math.sin(a) * r });
+    }
+    ctx.beginPath();
+    const last = pts[sides - 1];
+    const first = pts[0];
+    ctx.moveTo((last.x + first.x) * 0.5, (last.y + first.y) * 0.5);
+    for (let i = 0; i < sides; i++) {
+      const curr = pts[i];
+      const next = pts[(i + 1) % sides];
+      ctx.quadraticCurveTo(curr.x, curr.y, (curr.x + next.x) * 0.5, (curr.y + next.y) * 0.5);
+    }
+    ctx.closePath();
+  };
+
+  ctx.save();
+
+  // 1. Directional soft cast shadow onto the pale stone counter (light from top-left)
+  ctx.fillStyle = 'rgba(32, 24, 14, 0.34)';
+  traceCrumbShape(3.2, 4.0, 1.06);
+  ctx.fill();
+
+  ctx.fillStyle = 'rgba(26, 18, 10, 0.22)';
+  traceCrumbShape(1.4, 1.8, 1.02);
+  ctx.fill();
+
+  // 2. Warm 3D golden crumb body
+  const cg = ctx.createRadialGradient(
+    mx - baseR * 0.34,
+    my - baseR * 0.36,
+    baseR * 0.1,
+    mx + baseR * 0.18,
+    my + baseR * 0.22,
+    baseR * 1.18
+  );
+  cg.addColorStop(0, '#fae09c');
+  cg.addColorStop(0.42, '#e2b254');
+  cg.addColorStop(0.82, '#b9822c');
+  cg.addColorStop(1, '#855818');
+  ctx.fillStyle = cg;
+  traceCrumbShape(0, 0, 1);
+  ctx.fill();
+
+  // Subtle toasted bottom-right edge definition
+  ctx.strokeStyle = 'rgba(92, 56, 16, 0.45)';
+  ctx.lineWidth = 0.9;
+  ctx.stroke();
+
+  if (!lowDetail) {
+    // 3. Tiny bread pores & sunlit crumb ridge
+    ctx.save();
+    traceCrumbShape(0, 0, 0.94);
+    ctx.clip();
+
+    const poreCount = 3 + Math.floor(rng() * 3);
+    for (let i = 0; i < poreCount; i++) {
+      const pa = rng() * Math.PI * 2;
+      const pd = rng() * baseR * 0.52;
+      const px = mx + Math.cos(pa) * pd;
+      const py = my + Math.sin(pa) * pd;
+      const pr = 0.9 + rng() * 1.4;
+      ctx.fillStyle = 'rgba(118, 76, 22, 0.42)';
+      ctx.beginPath();
+      ctx.ellipse(px, py, pr * 1.15, pr * 0.85, rng() * Math.PI, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Crisp sunlit top-left crust highlight
+    ctx.fillStyle = 'rgba(255, 248, 220, 0.56)';
+    ctx.beginPath();
+    ctx.ellipse(
+      mx - baseR * 0.28,
+      my - baseR * 0.3,
+      baseR * 0.32,
+      baseR * 0.18,
+      -0.65,
+      0,
+      Math.PI * 2
+    );
+    ctx.fill();
+    ctx.restore();
+
+    // 4. 2-3 microscopic stray crumb flecks resting beside the main morsel
+    const fleckCount = 2 + Math.floor(rng() * 2);
+    for (let i = 0; i < fleckCount; i++) {
+      const fa = rng() * Math.PI * 2;
+      const fd = baseR * (1.28 + rng() * 0.65);
+      const fx = mx + Math.cos(fa) * fd;
+      const fy = my + Math.sin(fa) * fd;
+      const fr = 1.1 + rng() * 1.15;
+      ctx.fillStyle = 'rgba(32, 24, 14, 0.24)';
+      ctx.beginPath();
+      ctx.arc(fx + 0.8, fy + 1.0, fr, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = i % 2 === 0 ? '#dfb056' : '#c69034';
+      ctx.beginPath();
+      ctx.arc(fx, fy, fr, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  ctx.restore();
+}
+
+/**
  * Draws organic feathered blending (6-10 px), elevation shadows (Crust & Seed Hills onto lower ground),
  * and thin dark wet rims (Jam Sea & Marsh meeting dry ground) along every shared different-terrain edge.
  */
@@ -1202,6 +1404,11 @@ function drawTerrainBlendingAndRelief(
       // Process each unordered boundary edge exactly once
       if (hex.key >= nb.key) continue;
 
+      const counterA = isCounterSurface(hex.terrain);
+      const counterB = isCounterSurface(nb.terrain);
+      // Seamless counter surface between Counter and Morsel (zero edge seam)
+      if (counterA && counterB) continue;
+
       const pts = getSharedWobblyEdgePoints(hex.q, hex.r, i, size, 7, 6.2, 911);
       const rgbA = TERRAIN_BLEND_RGB[hex.terrain];
       const rgbB = TERRAIN_BLEND_RGB[nb.terrain];
@@ -1209,6 +1416,20 @@ function drawTerrainBlendingAndRelief(
       const elevB = TERRAIN_ELEVATION[nb.terrain];
       const wetA = isWetTerrain(hex.terrain);
       const wetB = isWetTerrain(nb.terrain);
+
+      // Food/Crust island sitting on bare Counter stone: crisp organic leftover edge + subtle contact shadow
+      if (counterA !== counterB) {
+        const islandHex = counterA ? nb : hex;
+        ctx.beginPath();
+        traceSmoothPolyline(ctx, pts);
+        ctx.strokeStyle =
+          islandHex.terrain === 'crust'
+            ? 'rgba(38, 22, 10, 0.56)'
+            : 'rgba(64, 46, 26, 0.34)';
+        ctx.lineWidth = islandHex.terrain === 'crust' ? 2.4 : 1.8;
+        ctx.stroke();
+        continue;
+      }
 
       // 1. 6-10px feathered color blend between the two textures (skip Crust hard cliff blend so elevation pops)
       if (hex.terrain !== 'crust' && nb.terrain !== 'crust') {
@@ -1356,22 +1577,10 @@ export function renderStaticTerrainCanvas(
   ctx.scale(TERRAIN_PIXEL_SCALE, TERRAIN_PIXEL_SCALE);
   ctx.translate(TERRAIN_WORLD_HALF, TERRAIN_WORLD_HALF);
 
-  // 0. Whole bread slice soft cast shadow onto the dark void (light top-left -> shadow bottom-right)
-  ctx.save();
-  ctx.shadowColor = 'rgba(0, 0, 0, 0.78)';
-  ctx.shadowBlur = 30;
-  ctx.shadowOffsetX = 12;
-  ctx.shadowOffsetY = 16;
-  ctx.fillStyle = '#22150b';
-  ctx.beginPath();
-  for (const hex of allHexes) {
-    appendWobblyHexSubpath(ctx, hex, hexes, (n) => n !== undefined, size, 4.5, 1.5, 911);
-  }
-  ctx.fill();
-  ctx.restore();
-
-  // Group hexes by terrain in clean painter order (lower -> mid -> raised -> highest Crust)
+  // Group hexes by terrain in clean painter order (Counter stone lowest -> food -> raised -> Crust)
   const terrainOrder: TerrainType[] = [
+    'counter',
+    'morsel',
     'crumb',
     'burnt_lands',
     'flour_dunes',
@@ -1389,8 +1598,29 @@ export function renderStaticTerrainCanvas(
     groups.get(hex.terrain)?.push(hex);
   }
 
+  const counterHexes = groups.get('counter')!;
+  const morselHexes = groups.get('morsel')!;
+  const hasCounter = counterHexes.length > 0 || morselHexes.length > 0;
+  const islandHexes = hasCounter
+    ? allHexes.filter((h) => !isCounterSurface(h.terrain))
+    : [];
+
+  // 0. Whole board soft cast shadow onto the dark void (light top-left -> shadow bottom-right)
+  ctx.save();
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.78)';
+  ctx.shadowBlur = 30;
+  ctx.shadowOffsetX = 12;
+  ctx.shadowOffsetY = 16;
+  ctx.fillStyle = hasCounter ? '#2a2620' : '#22150b';
+  ctx.beginPath();
+  for (const hex of allHexes) {
+    appendWobblyHexSubpath(ctx, hex, hexes, (n) => n !== undefined, size, 4.5, 1.5, 911);
+  }
+  ctx.fill();
+  ctx.restore();
+
   // 1. TERRAIN BASE — continuous unified wobbly shapes with distinct readable base colours
-  // Fill a warm Crumb underlay across the entire slice first so zero subpixel gaps can ever appear
+  // Fill Counter pale stone (on counter maps) or warm Crumb (on Bread Slice) across the board first
   ctx.save();
   ctx.beginPath();
   for (const hex of allHexes) {
@@ -1398,15 +1628,16 @@ export function renderStaticTerrainCanvas(
   }
   ctx.clip();
 
+  const underlayKey: TerrainType = hasCounter ? 'counter' : 'crumb';
   const underlayGrad = ctx.createLinearGradient(
     -TERRAIN_WORLD_HALF * 0.7,
     -TERRAIN_WORLD_HALF * 0.7,
     TERRAIN_WORLD_HALF * 0.7,
     TERRAIN_WORLD_HALF * 0.7
   );
-  underlayGrad.addColorStop(0, TERRAIN_BASE_GRADIENTS.crumb[0]);
-  underlayGrad.addColorStop(0.5, TERRAIN_BASE_GRADIENTS.crumb[1]);
-  underlayGrad.addColorStop(1, TERRAIN_BASE_GRADIENTS.crumb[2]);
+  underlayGrad.addColorStop(0, TERRAIN_BASE_GRADIENTS[underlayKey][0]);
+  underlayGrad.addColorStop(0.5, TERRAIN_BASE_GRADIENTS[underlayKey][1]);
+  underlayGrad.addColorStop(1, TERRAIN_BASE_GRADIENTS[underlayKey][2]);
   ctx.fillStyle = underlayGrad;
   ctx.fillRect(
     -TERRAIN_WORLD_HALF,
@@ -1415,8 +1646,60 @@ export function renderStaticTerrainCanvas(
     TERRAIN_WORLD_HALF * 2
   );
 
+  // On counter maps, paint faint stone speckles across all Counter & Morsel hexes before islands sit on top
+  if (hasCounter && !lowDetail) {
+    for (const hex of counterHexes) {
+      drawCounterDetails(ctx, hex, size);
+    }
+    for (const hex of morselHexes) {
+      drawCounterDetails(ctx, hex, size);
+    }
+  }
+
+  // On counter maps, every food/crust island casts a soft drop shadow onto the pale stone counter
+  if (hasCounter && islandHexes.length > 0) {
+    const traceAllIslands = () => {
+      ctx.beginPath();
+      for (const hex of islandHexes) {
+        appendWobblyHexSubpath(
+          ctx,
+          hex,
+          hexes,
+          (n) => n !== undefined && !isCounterSurface(n.terrain),
+          size,
+          6.2,
+          0.4,
+          911
+        );
+      }
+    };
+
+    // Broad soft directional cast shadow (top-left light -> bottom-right)
+    ctx.save();
+    ctx.shadowColor = 'rgba(24, 18, 12, 0.38)';
+    ctx.shadowBlur = 13;
+    ctx.shadowOffsetX = 5.5;
+    ctx.shadowOffsetY = 7.5;
+    ctx.fillStyle = '#9e8259';
+    traceAllIslands();
+    ctx.fill();
+    ctx.restore();
+
+    // Tight ambient contact shadow hugging every leftover island shoreline
+    ctx.save();
+    ctx.shadowColor = 'rgba(20, 14, 8, 0.28)';
+    ctx.shadowBlur = 4.5;
+    ctx.shadowOffsetX = 0.8;
+    ctx.shadowOffsetY = 1.4;
+    ctx.fillStyle = '#9e8259';
+    traceAllIslands();
+    ctx.fill();
+    ctx.restore();
+  }
+
   for (const terrain of terrainOrder) {
-    if (terrain === 'crumb') continue;
+    if (terrain === 'counter' || terrain === 'morsel') continue;
+    if (!hasCounter && terrain === 'crumb') continue;
     const group = groups.get(terrain)!;
     if (group.length === 0) continue;
 
@@ -1480,6 +1763,7 @@ export function renderStaticTerrainCanvas(
   // 3. TERRAIN DETAILS — rich per-hex multi-layer natural textures (omitted in lowDetail strategic view)
   if (!lowDetail) {
     for (const terrain of terrainOrder) {
+      if (terrain === 'counter' || terrain === 'morsel') continue;
       const group = groups.get(terrain)!;
       if (group.length === 0) continue;
 
@@ -1527,6 +1811,11 @@ export function renderStaticTerrainCanvas(
         drawEtchedCrustHex(ctx, hex, size);
       }
     }
+  }
+
+  // Morsels: draw one small 3D golden crumb with cast shadow on the pale stone (both detail levels)
+  for (const hex of morselHexes) {
+    drawMorselCrumb(ctx, hex, size, lowDetail);
   }
 
   ctx.restore(); // end slice clip
@@ -1658,3 +1947,73 @@ export function drawAnimatedTerrainAccents(
     }
   }
 }
+
+/**
+ * Renders a single hex terrain swatch using the exact same base gradients and
+ * multi-layer detail painters used on the live map (used by the Field Guide).
+ */
+export function drawTerrainSwatch(
+  ctx: CanvasRenderingContext2D,
+  terrain: TerrainType,
+  width: number,
+  height: number
+): void {
+  const cx = width / 2;
+  const cy = height / 2;
+  const size = Math.min(width, height) * 0.48;
+  const sampleHex: HexTile = {
+    q: 0,
+    r: 0,
+    key: '0,0',
+    terrain,
+    owned: false,
+    owner: null,
+    isCapital: false,
+    capitalOf: null,
+    shade: 0,
+    district: null,
+  };
+
+  ctx.save();
+  ctx.clearRect(0, 0, width, height);
+  ctx.translate(cx, cy);
+
+  traceHexPath(ctx, 0, 0, size);
+  ctx.save();
+  ctx.clip();
+
+  const baseTerrain: TerrainType = terrain === 'morsel' ? 'counter' : terrain;
+  const stops = TERRAIN_BASE_GRADIENTS[baseTerrain];
+  const grad = ctx.createLinearGradient(-size, -size, size, size);
+  grad.addColorStop(0, stops[0]);
+  grad.addColorStop(0.5, stops[1]);
+  grad.addColorStop(1, stops[2]);
+  ctx.fillStyle = grad;
+  ctx.fillRect(-size * 1.2, -size * 1.2, size * 2.4, size * 2.4);
+
+  if (terrain === 'crumb') drawCrumbDetails(ctx, sampleHex, size);
+  else if (terrain === 'seed_hills') drawSeedHillsDetails(ctx, sampleHex, size);
+  else if (terrain === 'butter_plains') drawButterPlainsDetails(ctx, sampleHex, size);
+  else if (terrain === 'marsh') drawMarshDetails(ctx, sampleHex, size);
+  else if (terrain === 'flour_dunes') drawFlourDunesDetails(ctx, sampleHex, size);
+  else if (terrain === 'jam_sea') drawJamSeaDetails(ctx, sampleHex, size);
+  else if (terrain === 'salt_field') drawSaltFieldDetails(ctx, sampleHex, size);
+  else if (terrain === 'burnt_lands') drawBurntLandsDetails(ctx, sampleHex, size);
+  else if (terrain === 'crust') drawCrustDetails(ctx, sampleHex, size);
+  else if (terrain === 'counter') drawCounterDetails(ctx, sampleHex, size);
+  else if (terrain === 'morsel') {
+    drawCounterDetails(ctx, sampleHex, size);
+    drawMorselCrumb(ctx, sampleHex, size, false);
+  }
+
+  ctx.restore();
+
+  // Crisp subtle edge matching the board's dark hex rim
+  traceHexPath(ctx, 0, 0, size);
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+
+  ctx.restore();
+}
+

@@ -31,6 +31,8 @@ interface SaveModalProps {
   onLoadState: (state: GameState, label: string) => void;
   onSavesChanged: () => void;
   onReturnToMenu?: () => void;
+  onOpenFeedback?: () => void;
+  onOpenFieldGuide?: () => void;
   onClose: () => void;
 }
 
@@ -60,6 +62,8 @@ export const SaveModal: React.FC<SaveModalProps> = ({
   onLoadState,
   onSavesChanged,
   onReturnToMenu,
+  onOpenFeedback,
+  onOpenFieldGuide,
   onClose,
 }) => {
   const [store, setStore] = useState<SaveStoreMap>(() => loadSaveStore());
@@ -279,11 +283,11 @@ export const SaveModal: React.FC<SaveModalProps> = ({
               id="saves-modal-title"
               className="text-base font-bold tracking-tight text-white sm:text-lg"
             >
-              {mode === 'ingame' ? 'Save & Load' : 'Saved Games'}
+              {mode === 'ingame' ? 'Game Menu' : 'Saved Games'}
             </h2>
             <p className="text-[11px] text-slate-400">
               {mode === 'ingame'
-                ? 'Your active match auto-saves each turn. Use slots or files to keep backups.'
+                ? 'Save or load a match, open the Field Guide, or send feedback.'
                 : 'Resume a saved match or import a save file.'}
             </p>
           </div>
@@ -514,18 +518,51 @@ export const SaveModal: React.FC<SaveModalProps> = ({
         </div>
 
         {/* Footer */}
-        {mode === 'ingame' && onReturnToMenu && (
-          <div className="flex items-center justify-between gap-2 border-t border-white/10 bg-[#0e131e] px-4 py-2.5">
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                onReturnToMenu();
-              }}
-              className="rounded-lg border border-white/14 bg-white/5 px-3 py-1.5 text-xs font-semibold text-slate-200 transition-colors hover:border-white/28 hover:bg-white/12"
-            >
-              Return to start screen
-            </button>
+        {mode === 'ingame' && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 bg-[#0e131e] px-4 py-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              {onOpenFeedback && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenFeedback();
+                  }}
+                  className="rounded-lg border px-3 py-1.5 text-xs font-bold transition-all hover:brightness-115 active:scale-[0.98]"
+                  style={{
+                    borderColor: `${accentColor}66`,
+                    backgroundColor: `${accentColor}22`,
+                    color: accentTextColor,
+                  }}
+                >
+                  Feedback
+                </button>
+              )}
+              {onOpenFieldGuide && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenFieldGuide();
+                  }}
+                  className="rounded-lg border border-white/14 bg-white/5 px-3 py-1.5 text-xs font-semibold text-slate-200 transition-colors hover:border-white/28 hover:bg-white/12"
+                >
+                  Field Guide
+                </button>
+              )}
+              {onReturnToMenu && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onReturnToMenu();
+                  }}
+                  className="rounded-lg border border-white/14 bg-white/5 px-3 py-1.5 text-xs font-semibold text-slate-200 transition-colors hover:border-white/28 hover:bg-white/12"
+                >
+                  Start screen
+                </button>
+              )}
+            </div>
             <button
               type="button"
               onClick={onClose}

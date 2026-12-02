@@ -7,7 +7,9 @@ export type TerrainType =
   | 'jam_sea'
   | 'salt_field'
   | 'burnt_lands'
-  | 'crust';
+  | 'crust'
+  | 'counter'
+  | 'morsel';
 
 export type DistrictType =
   | 'pin_forest'
@@ -30,6 +32,8 @@ export type MoldId =
   | 'cladosporium';
 
 export type DifficultyId = 'easy' | 'normal' | 'hard';
+
+export type MapTypeId = 'bread_slice' | 'leftovers' | 'cutting_board';
 
 export type TraitCategory = 'digest' | 'defend' | 'disperse';
 export type TraitTier = 1 | 2;
@@ -110,6 +114,13 @@ export interface DifficultyDefinition {
   rivalAttacksPerTurn: number;
 }
 
+export interface MapTypeDefinition {
+  id: MapTypeId;
+  label: string;
+  dominationFraction: number;
+  checkDominationAtRoundEnd: boolean;
+}
+
 export interface RegionBlobSpec {
   terrain: TerrainType;
   minSize: number;
@@ -162,6 +173,8 @@ export interface YeastCell {
   mode: YeastMode;
   movedThisTurn: boolean;
   digestCounter: number;
+  targetKey?: string | null;
+  arrivalMode?: YeastMode;
 }
 
 export interface SwarmMoveEvent {
@@ -207,6 +220,7 @@ export interface RivalState {
 export interface GameState {
   seed: number;
   turn: number;
+  mapType: MapTypeId;
   playerMold: MoldId;
   difficulty: DifficultyId;
   isGameOver: boolean;
@@ -347,6 +361,7 @@ export const CONFIG = {
   claimGrowthDivisor: 2,
   flourDunesDiscount: 1,
   rivalClaimDiscount: 1,
+  bridgeExtra: 2,
   minClaimCost: 1,
   droughtCostMultiplier: 2,
 
@@ -402,6 +417,9 @@ export const CONFIG = {
   aiClaimMoistureWeight: 0.7,
   aiClaimMinNetMoistureAfter: 0,
   aiCrustClaimValue: 0.5,
+  aiCounterBaseScore: 1.15,
+  aiCounterStepPenalty: 0.3,
+  aiCounterMaxDist: 3,
   aiActionDelayMs: 150,
   aiMaxActionsPerTurn: 60,
 
@@ -438,6 +456,7 @@ export const CONFIG = {
   defaultPlayerMold: 'penicillium' as MoldId,
   defaultRivalChoice: 'random' as 'random' | MoldId,
   defaultDifficulty: 'normal' as DifficultyId,
+  defaultMapType: 'bread_slice' as MapTypeId,
   defaultTutorialEnabled: true,
 
   // Tutorial trigger thresholds
@@ -446,6 +465,27 @@ export const CONFIG = {
   tutorialSwarmWarnRange: 3,
   tutorialVictoryAfterFrontlineTurns: 1,
   tutorialVictoryFallbackTurn: 12,
+
+  maps: {
+    bread_slice: {
+      id: 'bread_slice',
+      label: 'Bread Slice',
+      dominationFraction: 0.45,
+      checkDominationAtRoundEnd: false,
+    },
+    leftovers: {
+      id: 'leftovers',
+      label: 'Leftovers',
+      dominationFraction: 0.52,
+      checkDominationAtRoundEnd: true,
+    },
+    cutting_board: {
+      id: 'cutting_board',
+      label: 'Cutting Board',
+      dominationFraction: 0.5,
+      checkDominationAtRoundEnd: true,
+    },
+  } as Record<MapTypeId, MapTypeDefinition>,
 
   difficulties: {
     easy: {
@@ -572,6 +612,64 @@ export const CONFIG = {
   startMarshCapitalDist: 2,
   startMarshExtraNeighbors: 2,
   mapGenMaxRetries: 64,
+
+  // Kitchen counter map generation parameters (Leftovers & Cutting Board)
+  counterMapCapitalCenterDist: 6,
+  counterMapNestCount: 9,
+  counterMapCrustRimCapSafeDist: 2,
+  counterMapIslandMinCapDist: 5,
+  counterMapIslandClearance: 2,
+
+  // Leftovers (archipelago) parameters
+  leftoversHomeIslandSize: 30,
+  leftoversHomeAdvantage: 2,
+  leftoversHomeSeedHillsFraction: 0.12,
+  leftoversHomeCrustChance: 0.3,
+  leftoversIslandMinSize: 7,
+  leftoversIslandMaxSize: 16,
+  leftoversIslandThemeFraction: 0.75,
+  leftoversBreadIslandSeedHillsFraction: 0.15,
+  leftoversBreadIslandCrustChance: 0.4,
+  leftoversMorselCount: 18,
+  leftoversIslandThemes: [
+    'butter_plains',
+    'butter_plains',
+    'marsh',
+    'marsh',
+    'seed_hills',
+    'flour_dunes',
+    'jam_sea',
+    'salt_field',
+    'burnt_lands',
+    'crumb',
+    'butter_plains',
+  ] as readonly TerrainType[],
+
+  // Cutting Board (two continents) parameters
+  cuttingBoardContinentSize: 110,
+  cuttingBoardHomeAdvantage: 1,
+  cuttingBoardPatchStartMinCapDist: 3,
+  cuttingBoardPatchGrowMinCapDist: 2,
+  cuttingBoardCrustChance: 0.25,
+  cuttingBoardSmallIslandMinSize: 5,
+  cuttingBoardSmallIslandMaxSize: 9,
+  cuttingBoardSmallIslandThemeFraction: 0.7,
+  cuttingBoardSmallIslandThemes: [
+    'butter_plains',
+    'marsh',
+    'seed_hills',
+  ] as readonly TerrainType[],
+  cuttingBoardMorselCount: 12,
+  cuttingBoardContinentPatches: [
+    { terrain: 'seed_hills', minSize: 4, maxSize: 8 },
+    { terrain: 'marsh', minSize: 6, maxSize: 10 },
+    { terrain: 'butter_plains', minSize: 8, maxSize: 12 },
+    { terrain: 'butter_plains', minSize: 8, maxSize: 12 },
+    { terrain: 'flour_dunes', minSize: 8, maxSize: 12 },
+    { terrain: 'jam_sea', minSize: 8, maxSize: 12 },
+    { terrain: 'salt_field', minSize: 8, maxSize: 12 },
+    { terrain: 'burnt_lands', minSize: 8, maxSize: 12 },
+  ] as readonly RegionBlobSpec[],
 
   // Hex geometry, camera & animation parameters
   hexSize: 40,
@@ -906,8 +1004,32 @@ export const CONFIG = {
       claimDiscount: 0,
       color: '#5a3a22',
     },
+    counter: {
+      id: 'counter',
+      name: 'Counter',
+      yield: { sugar: 0, moisture: 0, spores: 0 },
+      habitable: false,
+      blocks: false,
+      claimDiscount: 0,
+      color: '#d8d2c4',
+    },
+    morsel: {
+      id: 'morsel',
+      name: 'Morsel',
+      yield: { sugar: 1, moisture: 0, spores: 0 },
+      habitable: true,
+      blocks: false,
+      claimDiscount: 0,
+      color: '#d8b86a',
+    },
   } as Record<TerrainType, TerrainDefinition>,
 } as const;
+
+export const MAP_TYPE_ORDER: readonly MapTypeId[] = [
+  'bread_slice',
+  'leftovers',
+  'cutting_board',
+];
 
 export const ORIGIN_COORD: AxialCoord = { q: 0, r: 0 };
 
@@ -961,6 +1083,10 @@ export function getDifficultyDefinition(
   difficulty: DifficultyId
 ): DifficultyDefinition {
   return CONFIG.difficulties[difficulty];
+}
+
+export function getMapTypeDefinition(mapType: MapTypeId): MapTypeDefinition {
+  return CONFIG.maps[mapType];
 }
 
 export function getColonyMold(
@@ -1260,17 +1386,24 @@ export function hasAnyAffordableTrait(
 }
 
 export function getHabitableControlSummary(
-  hexes: Map<string, HexTile>
+  hexes: Map<string, HexTile>,
+  mapType: MapTypeId = 'bread_slice'
 ): HabitableControlSummary {
   let totalHabitable = 0;
   let playerHabitable = 0;
   let rivalHabitable = 0;
 
+  const isCounterMap = mapType !== 'bread_slice';
+
   for (const hex of hexes.values()) {
-    // Only Crumb, Seed Hills, Marsh, Butter Plains & Flour Dunes that existed at map generation count for Domination.
     // Crust hexes etched into Crumb via Citric Etch never count for Domination.
+    // Counter (bridge) hexes never count for Domination.
     if (hex.etchedFromCrust) continue;
-    if (!isHabitableTerrain(hex.terrain)) continue;
+    if (isCounterMap) {
+      if (hex.terrain === 'crust' || hex.terrain === 'counter') continue;
+    } else {
+      if (!isHabitableTerrain(hex.terrain)) continue;
+    }
     totalHabitable++;
     if (hex.owner === 'player') playerHabitable++;
     else if (hex.owner === 'rival') rivalHabitable++;
@@ -1280,12 +1413,20 @@ export function getHabitableControlSummary(
 }
 
 export function checkDominationWinner(
-  hexes: Map<string, HexTile>
+  hexes: Map<string, HexTile>,
+  mapType: MapTypeId = 'bread_slice'
 ): ColonyId | null {
   const { totalHabitable, playerHabitable, rivalHabitable } =
-    getHabitableControlSummary(hexes);
+    getHabitableControlSummary(hexes, mapType);
   if (totalHabitable === 0) return null;
-  const threshold = totalHabitable * CONFIG.dominationFraction;
+  const mapDef = CONFIG.maps[mapType];
+  const threshold = totalHabitable * mapDef.dominationFraction;
+  if (mapDef.checkDominationAtRoundEnd) {
+    if (playerHabitable >= threshold || rivalHabitable >= threshold) {
+      return playerHabitable >= rivalHabitable ? 'player' : 'rival';
+    }
+    return null;
+  }
   if (playerHabitable >= threshold) return 'player';
   if (rivalHabitable >= threshold) return 'rival';
   return null;
@@ -1354,7 +1495,8 @@ export function getClaimCostForColony(
     : adjusted;
   const airborneExtra = isAirborneDistance2 ? CONFIG.airborneExtraSugarCost : 0;
   const crustExtra = terrain === 'crust' ? CONFIG.citricEtchExtraSugarCost : 0;
-  return normalCost + airborneExtra + crustExtra;
+  const bridgeExtra = terrain === 'counter' ? CONFIG.bridgeExtra : 0;
+  return normalCost + airborneExtra + crustExtra + bridgeExtra;
 }
 
 export function getClaimCost(
@@ -1751,6 +1893,18 @@ export function getClaimableHexKeysForColony(
   for (const hex of state.hexes.values()) {
     if (hex.owner !== null) continue;
     if (blockedKeys.has(hex.key)) continue;
+
+    // Any mold can claim a Counter hex directly adjacent to its territory (bridge)
+    if (hex.terrain === 'counter') {
+      for (const owned of ownedTiles) {
+        if (hexDistance(owned, hex) === 1) {
+          claimable.add(hex.key);
+          break;
+        }
+      }
+      continue;
+    }
+
     if (!isHabitableForColony(colony, hex.terrain, traits, mold)) continue;
 
     for (const owned of ownedTiles) {
@@ -1776,16 +1930,16 @@ export function canClaimHexForColony(
 ): boolean {
   if (state.isGameOver) return false;
   const hex = state.hexes.get(key);
-  const traits = getColonyTraits(state, colony);
-  const mold = getColonyMold(state, colony);
-  if (
-    !hex ||
-    hex.owner !== null ||
-    !isHabitableForColony(colony, hex.terrain, traits, mold)
-  ) {
+  if (!hex || hex.owner !== null) return false;
+  if (getNestAtKey(state.nests, key) || getSwarmAtKey(state.swarms, key)) {
     return false;
   }
-  if (getNestAtKey(state.nests, key) || getSwarmAtKey(state.swarms, key)) {
+  if (hex.terrain === 'counter') {
+    return isAdjacentToColony(state.hexes, hex, colony);
+  }
+  const traits = getColonyTraits(state, colony);
+  const mold = getColonyMold(state, colony);
+  if (!isHabitableForColony(colony, hex.terrain, traits, mold)) {
     return false;
   }
   if (isAdjacentToColony(state.hexes, hex, colony)) {
@@ -1969,6 +2123,233 @@ export function getYeastReachableHexKeys(
   }
 
   return result;
+}
+
+export function canSetYeastTargetHex(
+  hexes: Map<string, HexTile>,
+  owner: ColonyId,
+  targetKey: string,
+  excludeKey?: string
+): boolean {
+  if (excludeKey && targetKey === excludeKey) return false;
+  const hex = hexes.get(targetKey);
+  if (!hex || hex.terrain === 'crust') return false;
+  return isColonyWithinDistance(hexes, hex, owner, CONFIG.yeastOutRange);
+}
+
+export function getValidYeastTargetKeys(
+  state: GameState,
+  cellId: string
+): Set<string> {
+  const result = new Set<string>();
+  if (state.isGameOver) return result;
+  const cell = state.yeastCells.find((c) => c.id === cellId);
+  if (!cell) return result;
+  for (const hex of state.hexes.values()) {
+    if (canSetYeastTargetHex(state.hexes, cell.owner, hex.key, cell.key)) {
+      result.add(hex.key);
+    }
+  }
+  return result;
+}
+
+/**
+ * Computes the shortest legal path from a yeast cell to its targetKey.
+ * Prefers paths that completely avoid hexes inside enemy antibiotic range when one exists;
+ * otherwise falls back to the shortest legal path minimizing antibiotic exposure.
+ */
+export function getYeastPlannedPath(
+  hexes: Map<string, HexTile>,
+  yeastCells: readonly YeastCell[],
+  cell: Pick<YeastCell, 'id' | 'owner' | 'q' | 'r' | 'key' | 'targetKey'>,
+  enemyTraits: readonly TraitId[],
+  avoidOccupied: boolean = false
+): string[] {
+  const targetKey = cell.targetKey;
+  if (!targetKey || targetKey === cell.key) return [];
+  const targetHex = hexes.get(targetKey);
+  if (
+    !targetHex ||
+    targetHex.terrain === 'crust' ||
+    !isColonyWithinDistance(hexes, targetHex, cell.owner, CONFIG.yeastOutRange)
+  ) {
+    return [];
+  }
+
+  const enemyColony: ColonyId = cell.owner === 'player' ? 'rival' : 'player';
+  const occupiedByOther = new Set<string>();
+  for (const other of yeastCells) {
+    if (other.id !== cell.id) occupiedByOther.add(other.key);
+  }
+
+  const dangerCache = new Map<string, boolean>();
+  const isDanger = (h: HexTile): boolean => {
+    const cached = dangerCache.get(h.key);
+    if (cached !== undefined) return cached;
+    const d =
+      countColonyAntibioticSourcesInRange(hexes, enemyColony, enemyTraits, h) > 0;
+    dangerCache.set(h.key, d);
+    return d;
+  };
+
+  const runSearch = (
+    forbidDanger: boolean,
+    forbidOccupied: boolean
+  ): string[] => {
+    if (forbidDanger && isDanger(targetHex)) return [];
+    if (forbidOccupied && occupiedByOther.has(targetKey)) return [];
+
+    const dist = new Map<string, number>();
+    const prev = new Map<string, string>();
+    const settled = new Set<string>();
+    dist.set(cell.key, 0);
+
+    const open: Array<{ key: string; cost: number }> = [
+      { key: cell.key, cost: 0 },
+    ];
+
+    while (open.length > 0) {
+      let bestIdx = 0;
+      for (let i = 1; i < open.length; i++) {
+        if (open[i].cost < open[bestIdx].cost) bestIdx = i;
+      }
+      const cur = open.splice(bestIdx, 1)[0];
+      if (settled.has(cur.key)) continue;
+      settled.add(cur.key);
+
+      if (cur.key === targetKey) break;
+
+      const curHex = hexes.get(cur.key);
+      if (!curHex) continue;
+
+      for (const dir of HEX_DIRECTIONS) {
+        const nKey = hexKey(curHex.q + dir.q, curHex.r + dir.r);
+        if (settled.has(nKey)) continue;
+        const nb = hexes.get(nKey);
+        if (!nb || nb.terrain === 'crust') continue;
+        if (!isColonyWithinDistance(hexes, nb, cell.owner, CONFIG.yeastOutRange)) {
+          continue;
+        }
+        if (forbidOccupied && occupiedByOther.has(nKey)) continue;
+        const danger = isDanger(nb);
+        if (forbidDanger && danger) continue;
+
+        const stepCost = 1 + (danger ? 1000 : 0);
+        const nextCost = cur.cost + stepCost;
+        const prevBest = dist.get(nKey);
+        if (prevBest === undefined || nextCost < prevBest) {
+          dist.set(nKey, nextCost);
+          prev.set(nKey, cur.key);
+          open.push({ key: nKey, cost: nextCost });
+        }
+      }
+    }
+
+    if (!prev.has(targetKey)) return [];
+    const path: string[] = [];
+    let walk: string | undefined = targetKey;
+    while (walk !== undefined) {
+      path.push(walk);
+      if (walk === cell.key) break;
+      walk = prev.get(walk);
+    }
+    path.reverse();
+    return path[0] === cell.key ? path : [];
+  };
+
+  if (avoidOccupied) {
+    const safeFree = runSearch(true, true);
+    if (safeFree.length >= 2) return safeFree;
+    const safeAny = runSearch(true, false);
+    if (safeAny.length >= 2) return safeAny;
+    const anyFree = runSearch(false, true);
+    if (anyFree.length >= 2) return anyFree;
+    return runSearch(false, false);
+  }
+
+  const safePath = runSearch(true, false);
+  if (safePath.length >= 2) return safePath;
+  return runSearch(false, false);
+}
+
+function advanceTargetedYeastCellsForColony(
+  hexes: Map<string, HexTile>,
+  yeastCells: readonly YeastCell[],
+  colony: ColonyId,
+  enemyTraits: readonly TraitId[]
+): { nextYeastCells: YeastCell[]; anyArrived: boolean } {
+  const working = yeastCells.map((c) => ({ ...c }));
+  const enemyColony: ColonyId = colony === 'player' ? 'rival' : 'player';
+  let anyArrived = false;
+
+  for (let i = 0; i < working.length; i++) {
+    const cell = working[i];
+    if (cell.owner !== colony || !cell.targetKey || cell.movedThisTurn) {
+      continue;
+    }
+
+    if (cell.key === cell.targetKey) {
+      cell.mode = cell.arrivalMode ?? cell.mode;
+      cell.targetKey = null;
+      cell.arrivalMode = undefined;
+      anyArrived = true;
+      continue;
+    }
+
+    const path = getYeastPlannedPath(hexes, working, cell, enemyTraits, true);
+    if (path.length < 2) {
+      continue; // Blocked or currently unreachable -> wait
+    }
+
+    const occupiedByOther = new Set<string>();
+    for (const other of working) {
+      if (other.id !== cell.id) occupiedByOther.add(other.key);
+    }
+
+    const maxStep = Math.min(CONFIG.yeastMove, path.length - 1);
+    const idealHex = hexes.get(path[maxStep]);
+    const idealIsSafe =
+      idealHex !== undefined &&
+      countColonyAntibioticSourcesInRange(hexes, enemyColony, enemyTraits, idealHex) === 0;
+
+    let chosenHex: HexTile | null = null;
+    for (let step = maxStep; step >= 1; step--) {
+      const candKey = path[step];
+      if (occupiedByOther.has(candKey)) continue;
+      const candHex = hexes.get(candKey);
+      if (!candHex || candHex.terrain === 'crust') continue;
+      if (!isColonyWithinDistance(hexes, candHex, colony, CONFIG.yeastOutRange)) {
+        continue;
+      }
+      // Avoid parking inside enemy antibiotic range if the full planned move was safe
+      if (step < maxStep && idealIsSafe) {
+        const candDanger =
+          countColonyAntibioticSourcesInRange(hexes, enemyColony, enemyTraits, candHex) > 0;
+        if (candDanger) continue;
+      }
+      chosenHex = candHex;
+      break;
+    }
+
+    if (!chosenHex) {
+      continue; // Way is blocked -> wait
+    }
+
+    cell.q = chosenHex.q;
+    cell.r = chosenHex.r;
+    cell.key = chosenHex.key;
+    cell.movedThisTurn = true;
+    cell.digestCounter = 0;
+
+    if (chosenHex.key === cell.targetKey) {
+      cell.mode = cell.arrivalMode ?? cell.mode;
+      cell.targetKey = null;
+      cell.arrivalMode = undefined;
+      anyArrived = true;
+    }
+  }
+
+  return { nextYeastCells: working, anyArrived };
 }
 
 export function canAttackHexForColony(
@@ -2417,6 +2798,23 @@ export function applyStartOfTurn(state: GameState): GameState {
     moisture = CONFIG.moistureCap;
   }
 
+  // After ageing, damage, and drought resolution, auto-advance player yeast cells that have a travel target
+  const travelStep = advanceTargetedYeastCellsForColony(
+    nextHexes,
+    nextYeastCells,
+    'player',
+    state.rival.traits
+  );
+  nextYeastCells = travelStep.nextYeastCells;
+  if (
+    travelStep.anyArrived &&
+    !yeastTick.anyKilledByAntibiotics &&
+    !yeastTick.anyLostContact &&
+    !yeastTick.anyDiedOfOldAge
+  ) {
+    lastEvent = 'Yeast cell arrived';
+  }
+
   syncNestAwakeStates(nextNests, nextHexes);
 
   return {
@@ -2527,7 +2925,8 @@ export function createInitialGameState(
   rivalCapitalCoord: AxialCoord = { q: -CONFIG.capitalCenterDist, r: 0 },
   playerMold: MoldId = CONFIG.defaultPlayerMold,
   rivalMold: MoldId = 'neurospora',
-  difficulty: DifficultyId = CONFIG.defaultDifficulty
+  difficulty: DifficultyId = CONFIG.defaultDifficulty,
+  mapType: MapTypeId = CONFIG.defaultMapType
 ): GameState {
   const playerStartTrait = CONFIG.molds[playerMold].startingTrait;
   const rivalStartTrait = CONFIG.molds[rivalMold].startingTrait;
@@ -2535,6 +2934,7 @@ export function createInitialGameState(
   const baseState: GameState = {
     seed,
     turn: 1,
+    mapType,
     playerMold,
     difficulty,
     isGameOver: false,
@@ -2690,7 +3090,9 @@ export function claimHexForColony(
   const nextNests = state.nests.map((n) => ({ ...n }));
   syncNestAwakeStates(nextNests, nextHexes);
 
-  const domWinner = checkDominationWinner(nextHexes);
+  const domWinner = CONFIG.maps[state.mapType].checkDominationAtRoundEnd
+    ? null
+    : checkDominationWinner(nextHexes, state.mapType);
   const terrainName = CONFIG.terrains[nextTarget.terrain].name;
 
   if (colony === 'player') {
@@ -2795,8 +3197,8 @@ export function conquerHexForColony(
     isGameOver = true;
     gameOverReason = 'capture';
     winner = attacker;
-  } else {
-    const domWinner = checkDominationWinner(nextHexes);
+  } else if (!CONFIG.maps[state.mapType].checkDominationAtRoundEnd) {
+    const domWinner = checkDominationWinner(nextHexes, state.mapType);
     if (domWinner !== null) {
       isGameOver = true;
       gameOverReason = 'domination';
@@ -3007,6 +3409,8 @@ export function moveYeastCellForColony(
           key: destHex.key,
           movedThisTurn: true,
           digestCounter: 0,
+          targetKey: null,
+          arrivalMode: undefined,
         }
       : c
   );
@@ -3023,6 +3427,82 @@ export function moveYeastCell(
   destKey: string
 ): GameState {
   return moveYeastCellForColony(state, 'player', cellId, destKey);
+}
+
+export function setYeastTarget(
+  state: GameState,
+  cellId: string,
+  targetKey: string,
+  arrivalMode?: YeastMode
+): GameState {
+  if (state.isGameOver) return state;
+  const cell = state.yeastCells.find((c) => c.id === cellId);
+  if (!cell || cell.owner !== 'player') return state;
+  if (!canSetYeastTargetHex(state.hexes, 'player', targetKey, cell.key)) {
+    return state;
+  }
+
+  const nextArrivalMode: YeastMode = arrivalMode ?? cell.arrivalMode ?? cell.mode;
+  const nextYeastCells = state.yeastCells.map((c) =>
+    c.id === cellId
+      ? {
+          ...c,
+          targetKey,
+          arrivalMode: nextArrivalMode,
+        }
+      : c
+  );
+
+  return {
+    ...state,
+    yeastCells: nextYeastCells,
+  };
+}
+
+export function clearYeastTarget(state: GameState, cellId: string): GameState {
+  if (state.isGameOver) return state;
+  const cell = state.yeastCells.find((c) => c.id === cellId);
+  if (!cell || cell.owner !== 'player' || !cell.targetKey) return state;
+
+  const nextYeastCells = state.yeastCells.map((c) =>
+    c.id === cellId
+      ? {
+          ...c,
+          targetKey: null,
+          arrivalMode: undefined,
+        }
+      : c
+  );
+
+  return {
+    ...state,
+    yeastCells: nextYeastCells,
+  };
+}
+
+export function setYeastArrivalMode(
+  state: GameState,
+  cellId: string,
+  arrivalMode: YeastMode
+): GameState {
+  if (state.isGameOver) return state;
+  const cell = state.yeastCells.find((c) => c.id === cellId);
+  if (!cell || cell.owner !== 'player') return state;
+  if (cell.arrivalMode === arrivalMode) return state;
+
+  const nextYeastCells = state.yeastCells.map((c) =>
+    c.id === cellId
+      ? {
+          ...c,
+          arrivalMode,
+        }
+      : c
+  );
+
+  return {
+    ...state,
+    yeastCells: nextYeastCells,
+  };
 }
 
 export function setYeastModeForColony(
@@ -3509,6 +3989,19 @@ export function runBacteriaPhase(state: GameState): GameState {
  */
 export function finishTurnAfterRival(state: GameState): GameState {
   if (state.isGameOver) return state;
+
+  // On Leftovers and Cutting Board, check domination at the end of each full round (after the rival's turn)
+  if (CONFIG.maps[state.mapType].checkDominationAtRoundEnd) {
+    const domWinner = checkDominationWinner(state.hexes, state.mapType);
+    if (domWinner !== null) {
+      return {
+        ...state,
+        isGameOver: true,
+        gameOverReason: 'domination',
+        winner: domWinner,
+      };
+    }
+  }
 
   const afterBacteria = runBacteriaPhase(state);
   if (afterBacteria.isGameOver) {

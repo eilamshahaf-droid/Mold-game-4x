@@ -1,0 +1,991 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  BacteriaNest,
+  BacteriaSwarm,
+  CONFIG,
+  DISTRICT_ORDER,
+  DistrictType,
+  MAP_TYPE_ORDER,
+  MOLD_ORDER,
+  MapTypeId,
+  MoldId,
+  ResourceYield,
+  TIER1_TRAIT_ORDER,
+  TIER2_TRAIT_ORDER,
+  TerrainType,
+  YeastCell,
+  getMapTypeDefinition,
+  getMoldDefinition,
+} from './rules';
+import { drawTerrainSwatch } from './drawTerrain';
+import {
+  drawCapitalDome,
+  drawCrawlingSwarm,
+  drawDistrictStructure,
+  drawMoldPatchPreview,
+  drawSlimeNest,
+  drawYeastCell,
+} from './drawMoldAndBacteria';
+
+interface FieldGuideProps {
+  open: boolean;
+  playerMold: MoldId;
+  currentMapType: MapTypeId;
+  onReopenWelcome: () => void;
+  onClose: () => void;
+}
+
+type GuideTabId =
+  | 'what'
+  | 'turn'
+  | 'resources'
+  | 'terrain'
+  | 'buildings'
+  | 'evolution'
+  | 'yeast_bacteria'
+  | 'molds'
+  | 'maps'
+  | 'win'
+  | 'tips';
+
+const GUIDE_TABS: readonly { id: GuideTabId; label: string }[] = [
+  { id: 'what', label: 'What is this?' },
+  { id: 'turn', label: 'A turn' },
+  { id: 'resources', label: 'Resources' },
+  { id: 'terrain', label: 'Terrain' },
+  { id: 'buildings', label: 'Buildings' },
+  { id: 'evolution', label: 'Evolution' },
+  { id: 'yeast_bacteria', label: 'Yeast & Bacteria' },
+  { id: 'molds', label: 'Molds' },
+  { id: 'maps', label: 'Maps' },
+  { id: 'win', label: 'How to win' },
+  { id: 'tips', label: 'First game tips' },
+];
+
+const TERRAIN_GUIDE_ORDER: readonly TerrainType[] = [
+  'crumb',
+  'seed_hills',
+  'marsh',
+  'butter_plains',
+  'flour_dunes',
+  'jam_sea',
+  'salt_field',
+  'burnt_lands',
+  'crust',
+  'counter',
+  'morsel',
+];
+
+const TERRAIN_FLAVOUR: Record<TerrainType, string> = {
+  crumb: 'the soft inside of the bread',
+  seed_hills: 'seeds baked into the dough',
+  marsh: 'a wet patch',
+  butter_plains: 'a smear of butter',
+  flour_dunes: 'dry flour, cheap to claim',
+  jam_sea: 'too sweet for most molds',
+  salt_field: 'salt kills most molds',
+  burnt_lands: 'charred toast, only fire-loving molds live here',
+  crust: 'the hard edge',
+  counter:
+    'bare kitchen counter, the sea between food islands; you can stretch a thin bridge over it',
+  morsel: 'a lone crumb on the counter',
+};
+
+const DISTRICT_REAL_LIFE: Record<DistrictType, string> = {
+  pin_forest: 'the forest of tiny stalks you see on old bread.',
+  dew_tap: 'hyphae that pull water from the surface.',
+  spore_head: 'the fuzzy tips that release spores into the air.',
+  brush: 'many molds make antibiotics to keep bacteria away.',
+  starter: 'a jar of live yeast, like sourdough starter.',
+};
+
+const MOLD_BIOLOGY: Record<MoldId, string> = {
+  penicillium:
+    'The blue-green mold on old bread and oranges. In 1928 Alexander Fleming noticed that it killed bacteria around it, and discovered penicillin. In the game: its Brushes reach further.',
+  neurospora:
+    'An orange-pink bread mold that is famous for appearing after fires: heat wakes up its spores, and it is often the first thing to grow on burnt plants. In the game: cheaper claims, and it can live on Burnt Lands.',
+  fusarium:
+    'A pink-purple mold that attacks living plants from the inside and causes wilt diseases in crops like bananas and wheat. In the game: it conquers twice per turn, and cheaper.',
+  aspergillus:
+    'A yellow-green to black mold. One species, Aspergillus niger, is used by industry to make citric acid, the sour in soft drinks. In the game: it dissolves Crust into Crumb.',
+  rhizopus:
+    'Black bread mold. It is one of the fastest-growing molds and spreads with runners that arch over the surface. In the game: it can claim hexes two steps away.',
+  cladosporium:
+    'One of the most common molds in the air, dark olive to black. Its dark pigment, melanin, protects it from sun and drying out. In the game: its hexes are harder to conquer.',
+};
+
+const MAP_DESCRIPTIONS: Record<MapTypeId, string> = {
+  bread_slice:
+    'One big slice: soft Crumb in the middle, hard Crust around the edge, and patches of seeds, butter, jam, salt and burnt toast.',
+  leftovers:
+    'Food islands on a kitchen counter. Each mold starts on its own island and must bridge the counter to reach the rest.',
+  cutting_board:
+    'Two big continents of food with a few small islands between them.',
+};
+
+function formatYieldList(y: ResourceYield): string {
+  const parts: string[] = [];
+  if (y.sugar !== 0) parts.push(`+${y.sugar} Sugar`);
+  if (y.moisture !== 0) parts.push(`+${y.moisture} Moisture`);
+  if (y.spores !== 0) parts.push(`+${y.spores} ${y.spores === 1 ? 'Spore' : 'Spores'}`);
+  return parts.length > 0 ? parts.join(', ') : 'None';
+}
+
+const TerrainSwatchCanvas: React.FC<{ terrain: TerrainType; size?: number }> = ({
+  terrain,
+  size = 54,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(size * dpr);
+    canvas.height = Math.round(size * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    drawTerrainSwatch(ctx, terrain, size, size);
+  }, [terrain, size]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      width={size}
+      height={size}
+      style={{ width: size, height: size }}
+      className="shrink-0"
+      aria-hidden="true"
+    />
+  );
+};
+
+const DistrictArtCanvas: React.FC<{
+  district: DistrictType;
+  mold: MoldId;
+  backdropTerrain: TerrainType;
+  size?: number;
+}> = ({ district, mold, backdropTerrain, size = 62 }) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(size * dpr);
+    canvas.height = Math.round(size * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    drawTerrainSwatch(ctx, backdropTerrain, size, size);
+    drawDistrictStructure(
+      ctx,
+      district,
+      size / 2,
+      size / 2,
+      size * 0.44,
+      'player',
+      mold,
+      undefined,
+      0,
+      true,
+      false
+    );
+  }, [district, mold, backdropTerrain, size]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      width={size}
+      height={size}
+      style={{ width: size, height: size }}
+      className="shrink-0"
+      aria-hidden="true"
+    />
+  );
+};
+
+const CapitalArtCanvas: React.FC<{ mold: MoldId; size?: number }> = ({
+  mold,
+  size = 56,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(size * dpr);
+    canvas.height = Math.round(size * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    drawTerrainSwatch(ctx, 'crumb', size, size);
+    drawCapitalDome(ctx, size / 2, size / 2, size * 0.44, 0, true, 'player', mold, false);
+  }, [mold, size]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      width={size}
+      height={size}
+      style={{ width: size, height: size }}
+      className="shrink-0"
+      aria-hidden="true"
+    />
+  );
+};
+
+const UnitArtCanvas: React.FC<{
+  kind: 'yeast' | 'nest' | 'swarm';
+  mold: MoldId;
+  size?: number;
+}> = ({ kind, mold, size = 60 }) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(size * dpr);
+    canvas.height = Math.round(size * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    drawTerrainSwatch(ctx, kind === 'yeast' ? 'flour_dunes' : 'crumb', size, size);
+
+    if (kind === 'yeast') {
+      const sampleCell: YeastCell = {
+        id: 'guide-yeast',
+        owner: 'player',
+        q: 0,
+        r: 0,
+        key: '0,0',
+        age: 1,
+        hp: CONFIG.yeastHp,
+        mode: 'digest',
+        movedThisTurn: false,
+        digestCounter: 0,
+      };
+      drawYeastCell(
+        ctx,
+        sampleCell,
+        size / 2,
+        size / 2,
+        size * 0.46,
+        mold,
+        0,
+        true,
+        false,
+        CONFIG.yeastLife,
+        true
+      );
+    } else if (kind === 'nest') {
+      const sampleNest: BacteriaNest = {
+        id: 'guide-nest',
+        q: 0,
+        r: 0,
+        key: '0,0',
+        hp: CONFIG.nestMaxHp,
+        maxHp: CONFIG.nestMaxHp,
+        awake: true,
+        spawnTimer: 2,
+      };
+      drawSlimeNest(ctx, sampleNest, size / 2, size / 2, size * 0.46, 0, true);
+    } else {
+      const sampleSwarm: BacteriaSwarm = {
+        id: 'guide-swarm',
+        nestId: 'guide-nest',
+        q: 0,
+        r: 0,
+        key: '0,0',
+        hp: CONFIG.swarmMaxHp,
+        maxHp: CONFIG.swarmMaxHp,
+      };
+      drawCrawlingSwarm(ctx, sampleSwarm, size / 2, size / 2, size * 0.46, 0, true, false);
+    }
+  }, [kind, mold, size]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      width={size}
+      height={size}
+      style={{ width: size, height: size }}
+      className="shrink-0"
+      aria-hidden="true"
+    />
+  );
+};
+
+const MoldSwatchCanvas: React.FC<{ mold: MoldId }> = ({ mold }) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const width = 92;
+    const height = 56;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    drawMoldPatchPreview(ctx, mold, width, height, 0, true);
+  }, [mold]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      width={92}
+      height={56}
+      className="h-14 w-[92px] shrink-0 rounded-lg border border-white/12"
+      aria-hidden="true"
+    />
+  );
+};
+
+export const FieldGuide: React.FC<FieldGuideProps> = ({
+  open,
+  playerMold,
+  currentMapType,
+  onReopenWelcome,
+  onClose,
+}) => {
+  const [activeTab, setActiveTab] = useState<GuideTabId>('what');
+  const scrollBodyRef = useRef<HTMLDivElement | null>(null);
+  const moldDef = getMoldDefinition(playerMold);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
+  useEffect(() => {
+    if (scrollBodyRef.current) {
+      scrollBodyRef.current.scrollTop = 0;
+    }
+  }, [activeTab, open]);
+
+  if (!open) return null;
+
+  const currentMapDef = getMapTypeDefinition(currentMapType);
+  const currentDomPct = Math.round(currentMapDef.dominationFraction * 100);
+  const capitalBonusText = formatYieldList(CONFIG.capitalBonus);
+
+  const getTerrainGiveAndRequirement = (
+    terrain: TerrainType
+  ): { gives: string; requirement: string | null } => {
+    const def = CONFIG.terrains[terrain];
+    if (terrain === 'jam_sea') {
+      return {
+        gives: `${formatYieldList(CONFIG.glycerolJamSeaYield)} (with trait)`,
+        requirement: `Needs ${CONFIG.traits.glycerol_core.name} trait`,
+      };
+    }
+    if (terrain === 'salt_field') {
+      return {
+        gives: `${formatYieldList(CONFIG.saltPumpSaltFieldYield)} (with trait)`,
+        requirement: `Needs ${CONFIG.traits.salt_pump.name} trait`,
+      };
+    }
+    if (terrain === 'burnt_lands') {
+      return {
+        gives: `${formatYieldList(CONFIG.rivalBurntLandsYield)} (Neurospora)`,
+        requirement: `Only ${CONFIG.molds.neurospora.name} (Fire Waker)`,
+      };
+    }
+    if (terrain === 'crust') {
+      return {
+        gives: `Turns into Crumb (${formatYieldList(CONFIG.terrains.crumb.yield)})`,
+        requirement: `Needs ${CONFIG.traits.citric_etch.name} trait or ${CONFIG.molds.aspergillus.name} (+${CONFIG.citricEtchExtraSugarCost} Sugar)`,
+      };
+    }
+    if (terrain === 'counter') {
+      return {
+        gives: 'None',
+        requirement: `Bridge: +${CONFIG.bridgeExtra} Sugar to claim`,
+      };
+    }
+    if (terrain === 'flour_dunes') {
+      return {
+        gives: formatYieldList(def.yield),
+        requirement: `-${CONFIG.flourDunesDiscount} Sugar claim discount`,
+      };
+    }
+    return {
+      gives: formatYieldList(def.yield),
+      requirement: null,
+    };
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="field-guide-title"
+      className="fixed inset-0 z-50 flex flex-col bg-[#0b0d12]/96 text-slate-100 backdrop-blur-md"
+    >
+      {/* Top sticky header with always-visible Close button */}
+      <div className="shrink-0 border-b border-white/10 bg-[#0e131e]">
+        <div className="mx-auto flex max-w-3xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
+          <div className="min-w-0">
+            <h2
+              id="field-guide-title"
+              className="text-lg font-bold tracking-tight text-white"
+            >
+              Field Guide
+            </h2>
+            <p className="text-[11px] text-slate-400">
+              How Mold City works — rules, species & real biology
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex h-9 shrink-0 items-center justify-center rounded-lg border border-white/16 bg-white/8 px-3.5 text-xs font-bold text-slate-100 transition-colors hover:border-white/30 hover:bg-white/14 active:scale-[0.98]"
+          >
+            Close
+          </button>
+        </div>
+
+        {/* Horizontally scrollable tabs */}
+        <div className="mx-auto max-w-3xl overflow-x-auto px-3 pb-2.5 sm:px-5">
+          <div className="flex w-max items-center gap-1.5" role="tablist">
+            {GUIDE_TABS.map((tab) => {
+              const selected = tab.id === activeTab;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`shrink-0 rounded-lg border px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-all ${
+                    selected
+                      ? 'shadow-sm'
+                      : 'border-white/10 bg-white/4 text-slate-300 hover:border-white/22 hover:text-white'
+                  }`}
+                  style={
+                    selected
+                      ? {
+                          borderColor: moldDef.color,
+                          backgroundColor: `${moldDef.color}26`,
+                          color: moldDef.textColor,
+                        }
+                      : undefined
+                  }
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* Scrollable content body */}
+      <div
+        ref={scrollBodyRef}
+        className="flex-1 overflow-y-auto px-4 py-5 pb-[max(2rem,env(safe-area-inset-bottom))] sm:px-6"
+      >
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
+          {/* TAB 1: What is this? */}
+          {activeTab === 'what' && (
+            <div className="flex flex-col gap-3.5">
+              <div className="rounded-xl border border-white/10 bg-[#111622] p-4 sm:p-5">
+                <h3 className="text-base font-bold text-white">What is Mold City?</h3>
+                <div className="mt-3 flex flex-col gap-3 text-sm leading-relaxed text-slate-300">
+                  <p>
+                    Mold City is a 4X strategy game. 4X means eXplore, eXpand, eXploit and
+                    eXterminate: you start small, grow across the map, use what the land
+                    gives you, and push out your rival. Famous examples are Civilization
+                    and Polytopia.
+                  </p>
+                  <p>
+                    It is turn based: you act, then the rival acts. Nothing happens while
+                    you think.
+                  </p>
+                  <p>
+                    Instead of nations you play a mold, and the world is food: a slice of
+                    bread, or leftovers on a kitchen counter. Every mold in the game is a
+                    real species, and its special ability comes from what it really does.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#111622] px-4 py-3">
+                <span className="text-xs text-slate-300">
+                  Want to see the 3-page welcome intro again?
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onReopenWelcome();
+                  }}
+                  className="shrink-0 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors hover:brightness-115"
+                  style={{
+                    borderColor: `${moldDef.color}66`,
+                    backgroundColor: `${moldDef.color}1e`,
+                    color: moldDef.textColor,
+                  }}
+                >
+                  Open welcome
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 2: A turn */}
+          {activeTab === 'turn' && (
+            <div className="rounded-xl border border-white/10 bg-[#111622] p-4 sm:p-5">
+              <h3 className="text-base font-bold text-white">How a turn works</h3>
+              <ol className="mt-3.5 flex flex-col gap-3">
+                {[
+                  `Start of turn: you collect Sugar, Moisture and Spores from your hexes and buildings, and pay Moisture to keep your colony alive (1 for every ${CONFIG.upkeepDivisor} hexes).`,
+                  'Claim: tap an empty hex that touches your colony and pay Sugar. Each new hex costs a bit more than the last.',
+                  'Build: tap one of your hexes to build a district on it.',
+                  'Evolve: open EVOLVE and spend Spores on a trait.',
+                  'Conquer: take a rival hex if you surround it with more of your hexes than they have around it.',
+                  'Tap END TURN. The rival plays, then bacteria move.',
+                ].map((step, idx) => (
+                  <li
+                    key={idx}
+                    className="flex items-start gap-3 rounded-lg border border-white/8 bg-[#0d121c] p-3 text-sm leading-relaxed text-slate-200"
+                  >
+                    <span
+                      className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full font-mono text-xs font-bold"
+                      style={{
+                        backgroundColor: `${moldDef.color}26`,
+                        color: moldDef.textColor,
+                      }}
+                    >
+                      {idx + 1}
+                    </span>
+                    <span>{step}</span>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          )}
+
+          {/* TAB 3: Resources */}
+          {activeTab === 'resources' && (
+            <div className="flex flex-col gap-3">
+              <div className="rounded-xl border border-white/10 bg-[#111622] p-4">
+                <div className="font-mono text-sm font-bold text-amber-200">Sugar</div>
+                <p className="mt-1 text-sm leading-relaxed text-slate-300">
+                  Pays for claiming hexes and building. Comes from Crumb, Seed Hills,
+                  Butter and Pin Forests.
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-white/10 bg-[#111622] p-4">
+                <div className="font-mono text-sm font-bold text-sky-300">Moisture</div>
+                <p className="mt-1 text-sm leading-relaxed text-slate-300">
+                  Keeps you alive. If it runs out you are in drought: claims cost double
+                  and you lose your farthest hex each turn. Max{' '}
+                  <span className="font-mono font-semibold text-white">
+                    {CONFIG.moistureCap}
+                  </span>
+                  . Comes from Marsh and Dew Taps.
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-white/10 bg-[#111622] p-4">
+                <div
+                  className="font-mono text-sm font-bold"
+                  style={{ color: moldDef.textColor }}
+                >
+                  Spores
+                </div>
+                <p className="mt-1 text-sm leading-relaxed text-slate-300">
+                  Pays for evolution, and decides the winner if time runs out. Comes from
+                  Butter and Spore Heads.
+                </p>
+              </div>
+
+              <div className="flex items-center gap-3.5 rounded-xl border border-white/12 bg-[#111622] p-4">
+                <CapitalArtCanvas mold={playerMold} size={56} />
+                <div>
+                  <div className="text-sm font-bold text-white">Capital bonus</div>
+                  <p className="mt-0.5 text-sm leading-relaxed text-slate-300">
+                    Your Capital always adds{' '}
+                    <span className="font-mono font-semibold text-white">
+                      {capitalBonusText}
+                    </span>
+                    .
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 4: Terrain */}
+          {activeTab === 'terrain' && (
+            <div className="flex flex-col gap-2.5">
+              {TERRAIN_GUIDE_ORDER.map((terrainId) => {
+                const def = CONFIG.terrains[terrainId];
+                const { gives, requirement } = getTerrainGiveAndRequirement(terrainId);
+                const isKitchenOnly = terrainId === 'counter' || terrainId === 'morsel';
+                return (
+                  <div
+                    key={terrainId}
+                    className="flex items-start gap-3.5 rounded-xl border border-white/10 bg-[#111622] p-3"
+                  >
+                    <TerrainSwatchCanvas terrain={terrainId} size={54} />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-baseline justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="text-sm font-bold text-white">{def.name}</span>
+                          {isKitchenOnly && (
+                            <span className="rounded border border-white/14 bg-white/6 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-300">
+                              Kitchen maps
+                            </span>
+                          )}
+                        </div>
+                        <span className="font-mono text-xs font-semibold text-amber-200">
+                          {gives}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs leading-relaxed text-slate-300">
+                        {TERRAIN_FLAVOUR[terrainId]}
+                      </p>
+                      {requirement && (
+                        <div className="mt-1.5 text-[11px] font-semibold text-teal-300">
+                          {requirement}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* TAB 5: Buildings */}
+          {activeTab === 'buildings' && (
+            <div className="flex flex-col gap-2.5">
+              {DISTRICT_ORDER.map((districtId) => {
+                const def = CONFIG.districts[districtId];
+                const backdrop: TerrainType = def.bonusTerrain ?? 'crumb';
+                const costLabel =
+                  districtId === 'starter'
+                    ? `${CONFIG.yeastStarterCost} Sugar (flat)`
+                    : `Base ${def.baseCost} Sugar (+${CONFIG.districtCostStep} each)`;
+
+                let effectLine = '';
+                if (districtId === 'brush') {
+                  effectLine = `Antibiotics damage bacteria and enemy yeast within range ${CONFIG.baseBrushRange} (${CONFIG.antibioticHaloRange} with ${CONFIG.traits.antibiotic_halo.name}).`;
+                } else if (districtId === 'starter') {
+                  effectLine = `Raises Yeast Cells (${CONFIG.yeastCellCost} Sugar, max ${CONFIG.yeastMaxAlive} alive). Unlocks at ${CONFIG.yeastUnlockHexes} hexes; max 1 per mold.`;
+                } else {
+                  const baseStr = formatYieldList(def.baseYield);
+                  if (def.bonusTerrain && def.bonusYield) {
+                    const bonusTerrainName = CONFIG.terrains[def.bonusTerrain].name;
+                    effectLine = `${baseStr} (${formatYieldList(def.bonusYield)} on ${bonusTerrainName}).`;
+                  } else {
+                    effectLine = `${baseStr}.`;
+                  }
+                }
+
+                return (
+                  <div
+                    key={districtId}
+                    className="flex items-start gap-3.5 rounded-xl border border-white/10 bg-[#111622] p-3.5"
+                  >
+                    <DistrictArtCanvas
+                      district={districtId}
+                      mold={playerMold}
+                      backdropTerrain={backdrop}
+                      size={62}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-baseline justify-between gap-2">
+                        <span className="text-sm font-bold text-white">{def.name}</span>
+                        <span className="font-mono text-xs font-semibold text-amber-200">
+                          {costLabel}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs leading-relaxed text-slate-200">
+                        {effectLine}
+                      </p>
+                      <p className="mt-1 text-xs italic text-slate-400">
+                        In real life: {DISTRICT_REAL_LIFE[districtId]}
+                      </p>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* TAB 6: Evolution */}
+          {activeTab === 'evolution' && (
+            <div className="flex flex-col gap-4">
+              <div className="rounded-xl border border-white/10 bg-[#111622] p-4 text-sm leading-relaxed text-slate-300">
+                Spend Spores on traits. Each trait has a price, and becomes half price
+                when you meet its condition (shown on the card). Tier 2 opens after you
+                own{' '}
+                <span className="font-mono font-semibold text-white">
+                  {CONFIG.tier2UnlockCount}
+                </span>{' '}
+                traits.
+              </div>
+
+              {[
+                { label: 'Tier 1 Traits', ids: TIER1_TRAIT_ORDER },
+                {
+                  label: `Tier 2 Traits (unlocks at ${CONFIG.tier2UnlockCount} traits)`,
+                  ids: TIER2_TRAIT_ORDER,
+                },
+              ].map((group) => (
+                <div key={group.label} className="flex flex-col gap-2">
+                  <h3 className="px-0.5 text-xs font-bold uppercase tracking-wider text-slate-400">
+                    {group.label}
+                  </h3>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {group.ids.map((traitId) => {
+                      const def = CONFIG.traits[traitId];
+                      const halfPrice = Math.floor(
+                        def.baseCost / CONFIG.traitHalfPriceDivisor
+                      );
+                      return (
+                        <div
+                          key={traitId}
+                          className="flex flex-col gap-1 rounded-xl border border-white/10 bg-[#111622] p-3"
+                        >
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className="text-sm font-bold text-white">
+                              {def.name}
+                            </span>
+                            <span className="font-mono text-[11px] font-semibold text-teal-300">
+                              {def.baseCost} ({halfPrice} half)
+                            </span>
+                          </div>
+                          <p className="text-xs leading-snug text-slate-200">
+                            {def.effectText}
+                          </p>
+                          <p className="mt-0.5 text-[11px] text-slate-400">
+                            Half price: {def.adaptConditionLabel}
+                          </p>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* TAB 7: Yeast & Bacteria */}
+          {activeTab === 'yeast_bacteria' && (
+            <div className="flex flex-col gap-3.5">
+              <div className="flex flex-col gap-3 rounded-xl border border-white/10 bg-[#111622] p-4 sm:flex-row sm:items-start">
+                <UnitArtCanvas kind="yeast" mold={playerMold} size={64} />
+                <div className="min-w-0 flex-1">
+                  <h3 className="text-base font-bold text-white">Yeast Cells</h3>
+                  <p className="mt-1.5 text-sm leading-relaxed text-slate-300">
+                    Yeast are single-celled fungi. Here they are short-lived units.{' '}
+                    <strong className="text-amber-200">DIGEST</strong>: sit on Flour for
+                    Sugar (+{CONFIG.yeastFlourSugar}), or next to Crust or Burnt Lands to
+                    break it into Crumb ({CONFIG.yeastDigestTurns} turns).{' '}
+                    <strong className="text-rose-300">LEECH</strong>: sit on or next to
+                    rival hexes: they make half and are easier to conquer. A cell lives{' '}
+                    <span className="font-mono font-semibold text-white">
+                      {CONFIG.yeastLife}
+                    </span>{' '}
+                    turns, ages twice as fast outside your land ({CONFIG.yeastOutAge}/turn,
+                    max {CONFIG.yeastOutRange} steps from your border), has{' '}
+                    {CONFIG.yeastHp} HP, and can be shot by enemy Brushes.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-3 rounded-xl border border-white/10 bg-[#111622] p-4 sm:flex-row sm:items-start">
+                <div className="flex shrink-0 items-center gap-2">
+                  <UnitArtCanvas kind="nest" mold={playerMold} size={58} />
+                  <UnitArtCanvas kind="swarm" mold={playerMold} size={58} />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <h3 className="text-base font-bold text-lime-200">Bacteria</h3>
+                  <p className="mt-1.5 text-sm leading-relaxed text-slate-300">
+                    Bacteria are the barbarians. Nests sleep until a colony comes within{' '}
+                    <span className="font-mono font-semibold text-white">
+                      {CONFIG.nestWakeRange}
+                    </span>{' '}
+                    hexes, then send swarms that eat hexes. Brushes and your Capital
+                    damage them. Destroying a swarm gives{' '}
+                    <span className="font-mono font-semibold text-amber-200">
+                      {CONFIG.swarmDestroyReward} Sugar
+                    </span>
+                    , a nest gives{' '}
+                    <span className="font-mono font-semibold text-amber-200">
+                      {CONFIG.nestDestroyReward}
+                    </span>
+                    .
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 8: Molds */}
+          {activeTab === 'molds' && (
+            <div className="flex flex-col gap-3">
+              {MOLD_ORDER.map((moldId) => {
+                const def = getMoldDefinition(moldId);
+                return (
+                  <div
+                    key={moldId}
+                    className="flex flex-col gap-3 rounded-xl border bg-[#111622] p-4 sm:flex-row sm:items-start"
+                    style={{ borderColor: `${def.color}44` }}
+                  >
+                    <MoldSwatchCanvas mold={moldId} />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className="h-3 w-3 shrink-0 rounded-full border border-black/40"
+                          style={{ backgroundColor: def.color }}
+                          aria-hidden="true"
+                        />
+                        <span
+                          className="text-base font-bold"
+                          style={{ color: def.textColor }}
+                        >
+                          {def.name}
+                        </span>
+                        <span className="rounded border border-white/12 bg-white/5 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-slate-300">
+                          {def.role}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs font-semibold text-slate-200">
+                        {def.abilityText}
+                      </p>
+                      <p className="mt-2 text-sm leading-relaxed text-slate-300">
+                        {MOLD_BIOLOGY[moldId]}
+                      </p>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* TAB 9: Maps */}
+          {activeTab === 'maps' && (
+            <div className="flex flex-col gap-3">
+              {MAP_TYPE_ORDER.map((mapId) => {
+                const def = getMapTypeDefinition(mapId);
+                const pct = Math.round(def.dominationFraction * 100);
+                return (
+                  <div
+                    key={mapId}
+                    className="rounded-xl border border-white/10 bg-[#111622] p-4"
+                  >
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                      <h3 className="text-base font-bold text-white">{def.label}</h3>
+                      <span className="font-mono text-xs text-slate-400">
+                        Domination target: {pct}% of food hexes
+                      </span>
+                    </div>
+                    <p className="mt-1.5 text-sm leading-relaxed text-slate-300">
+                      {MAP_DESCRIPTIONS[mapId]}
+                    </p>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* TAB 10: How to win */}
+          {activeTab === 'win' && (
+            <div className="flex flex-col gap-3">
+              <div className="rounded-xl border border-white/10 bg-[#111622] p-4">
+                <h3 className="text-sm font-bold text-white">1. Capture the rival Capital</h3>
+                <p className="mt-1 text-sm leading-relaxed text-slate-300">
+                  Conquer your rival&apos;s starting Capital hex to win on the spot.
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-white/10 bg-[#111622] p-4">
+                <h3 className="text-sm font-bold text-white">2. Domination</h3>
+                <p className="mt-1 text-sm leading-relaxed text-slate-300">
+                  Own{' '}
+                  <span className="font-mono font-semibold text-white">
+                    {currentDomPct}%
+                  </span>{' '}
+                  of all food hexes on {currentMapDef.label} (the white target line on the
+                  score bar).
+                </p>
+                <p className="mt-1.5 font-mono text-[11px] text-slate-400">
+                  {MAP_TYPE_ORDER.map((id) => {
+                    const m = getMapTypeDefinition(id);
+                    return `${m.label}: ${Math.round(m.dominationFraction * 100)}%`;
+                  }).join(' · ')}
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-white/10 bg-[#111622] p-4">
+                <h3 className="text-sm font-bold text-white">3. Time up</h3>
+                <p className="mt-1 text-sm leading-relaxed text-slate-300">
+                  After{' '}
+                  <span className="font-mono font-semibold text-white">
+                    {CONFIG.turnLimit}
+                  </span>{' '}
+                  turns, the mold with more Spores wins.
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-white/12 bg-[#0e1420] p-4">
+                <div className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                  Reading the score bar
+                </div>
+                <p className="mt-1.5 text-sm leading-relaxed text-slate-200">
+                  Left shows your mold and Spores, middle shows the rival&apos;s mold and
+                  Spores, right shows <span className="font-mono text-white">your food hexes / total food hexes · rival food hexes</span>,
+                  and the white line on the bar marks the Domination target.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 11: First game tips */}
+          {activeTab === 'tips' && (
+            <div className="rounded-xl border border-white/10 bg-[#111622] p-4 sm:p-5">
+              <h3 className="text-base font-bold text-white">First game tips</h3>
+              <ul className="mt-3.5 flex flex-col gap-2.5">
+                {[
+                  'Claim Marsh early. Without Moisture you dry out.',
+                  'Build Pin Forests on Seed Hills and Spore Heads on Butter.',
+                  'Keep a Brush near nests and near the rival.',
+                  "Don't spread too thin: every hex costs Moisture.",
+                  "Spores win the game if time runs out, so don't spend every last one.",
+                ].map((tip, idx) => (
+                  <li
+                    key={idx}
+                    className="flex items-start gap-2.5 rounded-lg border border-white/8 bg-[#0d121c] p-3 text-sm leading-relaxed text-slate-200"
+                  >
+                    <span
+                      className="mt-1.5 h-2 w-2 shrink-0 rounded-full"
+                      style={{ backgroundColor: moldDef.color }}
+                      aria-hidden="true"
+                    />
+                    <span>{tip}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

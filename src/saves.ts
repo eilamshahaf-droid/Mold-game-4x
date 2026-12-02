@@ -11,7 +11,9 @@ import {
   GameOverReason,
   GameState,
   HexTile,
+  MAP_TYPE_ORDER,
   MOLD_ORDER,
+  MapTypeId,
   MoldId,
   Resources,
   RivalState,
@@ -46,6 +48,7 @@ export interface SavedMatchMetadata {
   savedAt: number;
   turn: number;
   turnLimit: number;
+  mapType: MapTypeId;
   playerMold: MoldId;
   rivalMold: MoldId;
   difficulty: DifficultyId;
@@ -61,6 +64,7 @@ export interface SavedMatchMetadata {
 export interface SerializedGameState {
   seed: number;
   turn: number;
+  mapType?: MapTypeId;
   playerMold: MoldId;
   difficulty: DifficultyId;
   isGameOver: boolean;
@@ -113,6 +117,13 @@ function isValidDifficultyId(v: unknown): v is DifficultyId {
   return (
     typeof v === 'string' &&
     (DIFFICULTY_ORDER as readonly string[]).includes(v)
+  );
+}
+
+function isValidMapTypeId(v: unknown): v is MapTypeId {
+  return (
+    typeof v === 'string' &&
+    (MAP_TYPE_ORDER as readonly string[]).includes(v)
   );
 }
 
@@ -181,6 +192,7 @@ export function serializeGameState(state: GameState): SerializedGameState {
   return {
     seed: state.seed,
     turn: state.turn,
+    mapType: state.mapType,
     playerMold: state.playerMold,
     difficulty: state.difficulty,
     isGameOver: state.isGameOver,
@@ -378,6 +390,11 @@ export function deserializeGameState(raw: unknown): GameState | null {
           movedThisTurn: Boolean(y.movedThisTurn),
           digestCounter:
             typeof y.digestCounter === 'number' ? y.digestCounter : 0,
+          targetKey: typeof y.targetKey === 'string' ? y.targetKey : null,
+          arrivalMode:
+            y.arrivalMode === 'leech' || y.arrivalMode === 'digest'
+              ? y.arrivalMode
+              : undefined,
         }))
     : [];
 
@@ -399,6 +416,7 @@ export function deserializeGameState(raw: unknown): GameState | null {
   return {
     seed: s.seed,
     turn: Math.floor(s.turn),
+    mapType: isValidMapTypeId(s.mapType) ? s.mapType : CONFIG.defaultMapType,
     playerMold: s.playerMold,
     difficulty: s.difficulty,
     isGameOver: Boolean(s.isGameOver),
@@ -487,6 +505,7 @@ export function createSaveRecord(
     savedAt: Date.now(),
     turn: state.turn,
     turnLimit: CONFIG.turnLimit,
+    mapType: state.mapType,
     playerMold: state.playerMold,
     rivalMold: state.rival.mold,
     difficulty: state.difficulty,
@@ -533,6 +552,7 @@ function validateSaveRecord(raw: unknown, fallbackSlot: SavedSlotId): SaveRecord
       savedAt,
       turn: restored.turn,
       turnLimit: CONFIG.turnLimit,
+      mapType: restored.mapType,
       playerMold: restored.playerMold,
       rivalMold: restored.rival.mold,
       difficulty: restored.difficulty,

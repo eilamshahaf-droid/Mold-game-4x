@@ -1,6 +1,6 @@
 {
   "name": "Mold City",
-  "description": "A turn-based 4X hex strategy game where a turquoise Penicillium mold colony spreads across a slice of bread.",
+  "description": "A turn-based 4X hex strategy game. Lead one of 6 unique molds across bread and kitchen counters, evolve traits, and survive the bacteria.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

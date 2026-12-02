@@ -14,6 +14,7 @@ import {
   YeastCell,
   countColonyAntibioticSourcesInRange,
   getYeastDigestTargetHex,
+  getYeastPlannedPath,
   getYeastTurnsLeft,
   hexDistance,
   hexKey,
@@ -62,6 +63,12 @@ export interface CameraFocusTarget {
   token: number;
 }
 
+export interface AlertPulseTarget {
+  key: string;
+  color: string;
+  token: number;
+}
+
 interface HexCanvasProps {
   hexes: Map<string, HexTile>;
   nests: readonly BacteriaNest[];
@@ -76,11 +83,13 @@ interface HexCanvasProps {
   claimableKeys: Set<string>;
   conquerableKeys: Set<string>;
   yeastMoveKeys: Set<string>;
+  yeastTargetValidKeys?: Set<string>;
   selectedKey: string | null;
   turnEffects: TurnVisualEffects;
   lastEvolutionEvent: EvolutionPulseEvent | null;
   resetViewToken: number;
   focusTarget: CameraFocusTarget | null;
+  alertPulse?: AlertPulseTarget | null;
   brighterClaimablePulse?: boolean;
   projectCoordRef?: React.MutableRefObject<CoordProjector | null>;
   onSelectHex: (key: string | null) => void;
@@ -198,11 +207,13 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   claimableKeys,
   conquerableKeys,
   yeastMoveKeys,
+  yeastTargetValidKeys,
   selectedKey,
   turnEffects,
   lastEvolutionEvent,
   resetViewToken,
   focusTarget,
+  alertPulse = null,
   brighterClaimablePulse = false,
   projectCoordRef,
   onSelectHex,
@@ -224,6 +235,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     claimableKeys,
     conquerableKeys,
     yeastMoveKeys,
+    yeastTargetValidKeys,
     selectedKey,
     brighterClaimablePulse,
     onSelectHex,
@@ -242,6 +254,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     claimableKeys,
     conquerableKeys,
     yeastMoveKeys,
+    yeastTargetValidKeys,
     selectedKey,
     brighterClaimablePulse,
     onSelectHex,
@@ -304,6 +317,12 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   const moveAnimsRef = useRef<Map<string, ActiveMoveAnim>>(new Map());
   const flashAnimsRef = useRef<ActiveFlashAnim[]>([]);
   const evolutionPulsesRef = useRef<EvolutionPulseAnim[]>([]);
+  const alertPulseAnimRef = useRef<{
+    key: string;
+    color: string;
+    startTime: number;
+  } | null>(null);
+  const lastAlertPulseTokenRef = useRef<number>(0);
   const lastEffectIdRef = useRef<number>(0);
   const lastEvolutionIdRef = useRef<number>(0);
 
@@ -415,7 +434,18 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     }
   }, [turnEffects]);
 
-  // Smoothly pan camera when "Find rival" is pressed
+  // Trigger short hex highlight pulse when a Rival Alert banner is tapped
+  useEffect(() => {
+    if (!alertPulse || alertPulse.token === lastAlertPulseTokenRef.current) return;
+    lastAlertPulseTokenRef.current = alertPulse.token;
+    alertPulseAnimRef.current = {
+      key: alertPulse.key,
+      color: alertPulse.color,
+      startTime: performance.now(),
+    };
+  }, [alertPulse]);
+
+  // Smoothly pan camera when "Find rival" or a Rival Alert banner is pressed
   useEffect(() => {
     if (!focusTarget || focusTarget.token === lastFocusTokenRef.current) return;
     lastFocusTokenRef.current = focusTarget.token;
@@ -583,6 +613,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         claimableKeys: currentClaimable,
         conquerableKeys: currentConquerable,
         yeastMoveKeys: currentYeastMoveKeys,
+        yeastTargetValidKeys: currentYeastTargetValidKeys,
         selectedKey: currentSelected,
       } = propsRef.current;
       const size = CONFIG.hexSize;
@@ -1011,6 +1042,108 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         );
       }
 
+      // Pass 5c-pre: Planned dashed paths & small target flags for travelling Yeast Cells
+      if (currentYeastCells.length > 0) {
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+
+        for (const cell of currentYeastCells) {
+          if (!cell.targetKey) continue;
+          const targetHex = currentHexes.get(cell.targetKey);
+          if (!targetHex) continue;
+
+          const ownerMold =
+            cell.owner === 'player' ? currentPlayerMold : currentRivalMold;
+          const ownerColor = CONFIG.molds[ownerMold].color;
+          const enemyTraits =
+            cell.owner === 'player' ? currentRivalTraits : currentPlayerTraits;
+          const plannedPath = getYeastPlannedPath(
+            currentHexes,
+            currentYeastCells,
+            cell,
+            enemyTraits,
+            false
+          );
+          const keysToTrace =
+            plannedPath.length >= 2 ? plannedPath : [cell.key, targetHex.key];
+
+          // Thin dashed line in owner's colour along planned path (with subtle dark halo for legibility)
+          ctx.beginPath();
+          for (let i = 0; i < keysToTrace.length; i++) {
+            const pt = parseKeyToPixel(keysToTrace[i], size);
+            if (i === 0) ctx.moveTo(pt.x, pt.y);
+            else ctx.lineTo(pt.x, pt.y);
+          }
+          const dashLen = Math.max(5.5, 6.5 / cam.scale);
+          const gapLen = Math.max(4.5, 5.2 / cam.scale);
+          ctx.setLineDash([dashLen, gapLen]);
+          ctx.strokeStyle = 'rgba(11, 13, 18, 0.72)';
+          ctx.lineWidth = Math.max(2.6, 3.2 / cam.scale);
+          ctx.stroke();
+
+          ctx.strokeStyle = ownerColor;
+          ctx.lineWidth = Math.max(1.4, 1.85 / cam.scale);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          // Small crisp flag standing on the target hex
+          const tPos = axialToPixel(targetHex.q, targetHex.r, size);
+          if (
+            tPos.x >= minX &&
+            tPos.x <= maxX &&
+            tPos.y >= minY &&
+            tPos.y <= maxY
+          ) {
+            const poleX = tPos.x - size * 0.08;
+            const baseY = tPos.y + size * 0.22;
+            const topY = tPos.y - size * 0.3;
+            const flagW = size * 0.34;
+            const flagH = size * 0.24;
+
+            // Ground shadow & anchor ring
+            ctx.fillStyle = 'rgba(11, 13, 18, 0.55)';
+            ctx.beginPath();
+            ctx.ellipse(poleX + 1.5, baseY + 1.5, size * 0.16, size * 0.08, 0, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.strokeStyle = ownerColor;
+            ctx.lineWidth = Math.max(1.2, 1.5 / cam.scale);
+            ctx.beginPath();
+            ctx.ellipse(poleX, baseY, size * 0.13, size * 0.065, 0, 0, Math.PI * 2);
+            ctx.stroke();
+
+            // Flagpole (dark casing + crisp light mast)
+            ctx.strokeStyle = 'rgba(11, 13, 18, 0.9)';
+            ctx.lineWidth = Math.max(3.2, 3.6 / cam.scale);
+            ctx.beginPath();
+            ctx.moveTo(poleX, baseY);
+            ctx.lineTo(poleX, topY);
+            ctx.stroke();
+
+            ctx.strokeStyle = '#f8f4e8';
+            ctx.lineWidth = Math.max(1.5, 1.8 / cam.scale);
+            ctx.beginPath();
+            ctx.moveTo(poleX, baseY);
+            ctx.lineTo(poleX, topY);
+            ctx.stroke();
+
+            // Pennant triangle in owner's colour
+            ctx.beginPath();
+            ctx.moveTo(poleX, topY);
+            ctx.lineTo(poleX + flagW, topY + flagH * 0.48);
+            ctx.lineTo(poleX, topY + flagH);
+            ctx.closePath();
+            ctx.fillStyle = ownerColor;
+            ctx.fill();
+            ctx.strokeStyle = 'rgba(11, 13, 18, 0.88)';
+            ctx.lineWidth = Math.max(1.1, 1.35 / cam.scale);
+            ctx.stroke();
+          }
+        }
+        ctx.restore();
+      }
+
       // Pass 5c: Yeast Cells drawn on top of their hexes (same visual cues for player & enemy cells)
       for (const cell of currentYeastCells) {
         const pos = axialToPixel(cell.q, cell.r, size);
@@ -1227,6 +1360,57 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         ctx.restore();
       }
 
+      // Pass 7c2: Valid target hexes when SET TARGET mode is active for a selected player Yeast Cell
+      if (currentYeastTargetValidKeys && currentYeastTargetValidKeys.size > 0) {
+        const playerColor = CONFIG.molds[currentPlayerMold].color;
+        ctx.save();
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        const insetRadius = size * 0.9;
+        for (const key of currentYeastTargetValidKeys) {
+          const hex = currentHexes.get(key);
+          if (!hex) continue;
+          const pos = axialToPixel(hex.q, hex.r, size);
+          if (pos.x < minX || pos.x > maxX || pos.y < minY || pos.y > maxY) {
+            continue;
+          }
+          traceHexPath(ctx, pos.x, pos.y, insetRadius);
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.04)';
+          ctx.fill();
+          ctx.strokeStyle = playerColor;
+          ctx.globalAlpha = 0.36;
+          ctx.lineWidth = Math.max(1.1, 1.45 / cam.scale);
+          ctx.setLineDash([4, 4]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.globalAlpha = 1;
+
+          // Subtle red cross warning if inside rival antibiotic range
+          if (
+            countColonyAntibioticSourcesInRange(
+              currentHexes,
+              'rival',
+              currentRivalTraits,
+              hex
+            ) > 0
+          ) {
+            const crossR = size * 0.14;
+            ctx.beginPath();
+            ctx.moveTo(pos.x - crossR, pos.y - crossR);
+            ctx.lineTo(pos.x + crossR, pos.y + crossR);
+            ctx.moveTo(pos.x + crossR, pos.y - crossR);
+            ctx.lineTo(pos.x - crossR, pos.y + crossR);
+            ctx.strokeStyle = 'rgba(11, 13, 18, 0.8)';
+            ctx.lineWidth = Math.max(3.0, 3.6 / cam.scale);
+            ctx.stroke();
+            ctx.strokeStyle = '#ef4444';
+            ctx.lineWidth = Math.max(1.5, 1.9 / cam.scale);
+            ctx.stroke();
+          }
+        }
+        ctx.restore();
+      }
+
       // Pass 7d: LEECH effect — thin red hatch + crisp "½" on every hex affected by an enemy LEECH cell (both player & rival)
       if (currentYeastCells.length > 0) {
         ctx.save();
@@ -1362,6 +1546,48 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           ctx.lineWidth = Math.max(1.5, 2.2 / cam.scale);
           ctx.stroke();
           ctx.restore();
+        }
+      }
+
+      // Pass 8c: Short highlight pulse when a Rival Alert banner is tapped
+      const activeAlertPulse = alertPulseAnimRef.current;
+      if (activeAlertPulse) {
+        const PULSE_DURATION_MS = 1400;
+        const elapsed = now - activeAlertPulse.startTime;
+        if (elapsed >= PULSE_DURATION_MS) {
+          alertPulseAnimRef.current = null;
+        } else {
+          const hex = currentHexes.get(activeAlertPulse.key);
+          if (hex) {
+            const pos = axialToPixel(hex.q, hex.r, size);
+            const t = Math.max(0, Math.min(1, elapsed / PULSE_DURATION_MS));
+            const fade = 1 - t;
+            const ringScale = 0.85 + t * 0.95;
+
+            ctx.save();
+            ctx.lineJoin = 'round';
+            // Expanding outer ring
+            ctx.beginPath();
+            ctx.arc(pos.x, pos.y, size * ringScale, 0, Math.PI * 2);
+            ctx.globalAlpha = fade * 0.85;
+            ctx.strokeStyle = activeAlertPulse.color;
+            ctx.lineWidth = Math.max(2.6, 3.6 / cam.scale);
+            ctx.stroke();
+
+            // Crisp pulsing hex outline
+            const pulseAlpha = prefersReducedMotion
+              ? fade * 0.8
+              : fade * (0.55 + 0.45 * Math.sin(elapsed * 0.018));
+            traceHexPath(ctx, pos.x, pos.y, size * 0.95);
+            ctx.globalAlpha = pulseAlpha * 0.3;
+            ctx.fillStyle = activeAlertPulse.color;
+            ctx.fill();
+            ctx.globalAlpha = pulseAlpha;
+            ctx.strokeStyle = activeAlertPulse.color;
+            ctx.lineWidth = Math.max(2.4, 3.2 / cam.scale);
+            ctx.stroke();
+            ctx.restore();
+          }
         }
       }
 

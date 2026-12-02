@@ -46,6 +46,7 @@ import {
   isAdjacentToColony,
   isColonyWithinDistance,
   isDigestibleTerrainForYeast,
+  isHabitableForColony,
   isHexInColonyAntibioticRange,
   isTier2Unlocked,
   moveYeastCellForColony,
@@ -225,6 +226,52 @@ function pickBestConquerTarget(state: GameState): HexTile | null {
   return best;
 }
 
+function findCounterStepsToUnownedFood(
+  state: GameState,
+  startHex: HexTile
+): number | null {
+  const maxDist = CONFIG.aiCounterMaxDist;
+  const visited = new Set<string>([startHex.key]);
+  const queue: Array<{ q: number; r: number; dist: number }> = [
+    { q: startHex.q, r: startHex.r, dist: 0 },
+  ];
+  let head = 0;
+
+  while (head < queue.length) {
+    const cur = queue[head++];
+    const nextDist = cur.dist + 1;
+    if (nextDist > maxDist) continue;
+
+    for (const dir of HEX_DIRECTIONS) {
+      const nq = cur.q + dir.q;
+      const nr = cur.r + dir.r;
+      const nKey = hexKey(nq, nr);
+      if (visited.has(nKey)) continue;
+      const nb = state.hexes.get(nKey);
+      if (!nb || nb.owner !== null) continue;
+
+      if (
+        nb.terrain !== 'counter' &&
+        isHabitableForColony(
+          'rival',
+          nb.terrain,
+          state.rival.traits,
+          state.rival.mold
+        )
+      ) {
+        return nextDist;
+      }
+
+      if (nb.terrain === 'counter' && nextDist < maxDist) {
+        visited.add(nKey);
+        queue.push({ q: nq, r: nr, dist: nextDist });
+      }
+    }
+  }
+
+  return null;
+}
+
 function pickBestClaimTarget(state: GameState): HexTile | null {
   const claimableKeys = getClaimableHexKeysForColony(state, 'rival');
   if (claimableKeys.size === 0) return null;
@@ -276,12 +323,20 @@ function pickBestClaimTarget(state: GameState): HexTile | null {
       income.moisture + tileYield.moisture - upkeepAfterClaim;
     if (netMoistureAfter < CONFIG.aiClaimMinNetMoistureAfter) continue;
 
-    const value =
-      hex.terrain === 'crust'
-        ? CONFIG.aiCrustClaimValue
-        : tileYield.sugar +
-          tileYield.spores +
-          CONFIG.aiClaimMoistureWeight * tileYield.moisture;
+    let value: number;
+    if (hex.terrain === 'counter') {
+      const distToFood = findCounterStepsToUnownedFood(state, hex);
+      if (distToFood === null) continue;
+      value =
+        CONFIG.aiCounterBaseScore - CONFIG.aiCounterStepPenalty * distToFood;
+    } else if (hex.terrain === 'crust') {
+      value = CONFIG.aiCrustClaimValue;
+    } else {
+      value =
+        tileYield.sugar +
+        tileYield.spores +
+        CONFIG.aiClaimMoistureWeight * tileYield.moisture;
+    }
     const distToPlayerCap = hexDistance(hex, state.playerCapitalCoord);
 
     if (

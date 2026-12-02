@@ -1289,6 +1289,186 @@ const TERRITORY_WOBBLE_SALT = 911;
  * - Outside unowned outer borders, thin pioneer hyphae threads reach 0.3–0.6 of a hex
  *   into neighboring unowned hexes and fade out smoothly.
  */
+/**
+ * Draws an owned Counter (bridge) hex as thin curved branching mold threads in the owner's colour
+ * stretched across the bare pale stone, never as a full carpet fill.
+ */
+function drawCounterBridgeThreads(
+  ctx: CanvasRenderingContext2D,
+  hex: HexTile,
+  hexes: Map<string, HexTile>,
+  size: number,
+  growth: number,
+  colony: ColonyId,
+  mold: MoldId
+): void {
+  const pal = MOLD_PALETTES[mold];
+  const { x: cx, y: cy } = axialToPixel(hex.q, hex.r, size);
+  const rng = createFeatureRng(hashHexSeed(hex, colony === 'player' ? 439 : 761));
+
+  // Collect edge midpoints facing owned neighbors (so bridge threads naturally span between islands/bridges)
+  const anchors: Array<{ x: number; y: number; ang: number }> = [];
+  for (let i = 0; i < 6; i++) {
+    const dir = HEX_DIRECTIONS[i];
+    const n = hexes.get(hexKey(hex.q + dir.q, hex.r + dir.r));
+    if (n?.owner === colony) {
+      const c1 = UNIT_CORNERS[i];
+      const c2 = UNIT_CORNERS[(i + 1) % 6];
+      const mx = cx + ((c1.x + c2.x) * 0.5) * size * 0.96;
+      const my = cy + ((c1.y + c2.y) * 0.5) * size * 0.96;
+      anchors.push({ x: mx, y: my, ang: Math.atan2(my - cy, mx - cx) });
+    }
+  }
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  const drawBridgeStrand = (
+    x0: number,
+    y0: number,
+    mx: number,
+    my: number,
+    x1: number,
+    y1: number,
+    width: number,
+    alpha: number
+  ) => {
+    const t = Math.min(1, growth);
+    const ex = (1 - t) * (1 - t) * x0 + 2 * (1 - t) * t * mx + t * t * x1;
+    const ey = (1 - t) * (1 - t) * y0 + 2 * (1 - t) * t * my + t * t * y1;
+    const cmx = x0 + (mx - x0) * t;
+    const cmy = y0 + (my - y0) * t;
+
+    // Delicate contact shadow on the pale stone so light & bright molds both read clearly
+    ctx.strokeStyle = `rgba(28, 22, 16, ${(alpha * 0.34).toFixed(3)})`;
+    ctx.lineWidth = width + 1.1;
+    ctx.beginPath();
+    ctx.moveTo(x0 + 0.9, y0 + 1.2);
+    ctx.quadraticCurveTo(cmx + 0.9, cmy + 1.2, ex + 0.9, ey + 1.2);
+    ctx.stroke();
+
+    // Rich owner-coloured main hyphal thread
+    ctx.strokeStyle = `rgba(${pal.rimOuterRgb}, ${alpha.toFixed(3)})`;
+    ctx.lineWidth = width;
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.quadraticCurveTo(cmx, cmy, ex, ey);
+    ctx.stroke();
+
+    // Fine bright filament core
+    ctx.strokeStyle = `rgba(${pal.bristleTipRgb}, ${(alpha * 0.65).toFixed(3)})`;
+    ctx.lineWidth = Math.max(0.55, width * 0.45);
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.quadraticCurveTo(cmx, cmy, ex, ey);
+    ctx.stroke();
+  };
+
+  if (anchors.length >= 2) {
+    // Span 2-3 curved braided strands between every pair of adjacent owned anchor edges
+    for (let a = 0; a < anchors.length; a++) {
+      for (let b = a + 1; b < anchors.length; b++) {
+        const p0 = anchors[a];
+        const p1 = anchors[b];
+        const dx = p1.x - p0.x;
+        const dy = p1.y - p0.y;
+        const perpX = -dy;
+        const perpY = dx;
+        const strands = anchors.length === 2 ? 3 : 2;
+
+        for (let s = 0; s < strands; s++) {
+          const jitter0 = (rng() - 0.5) * size * 0.16;
+          const jitter1 = (rng() - 0.5) * size * 0.16;
+          const sx = p0.x + (rng() - 0.5) * 4 + (perpX / (Math.hypot(dx, dy) || 1)) * jitter0;
+          const sy = p0.y + (rng() - 0.5) * 4 + (perpY / (Math.hypot(dx, dy) || 1)) * jitter0;
+          const ex = p1.x + (rng() - 0.5) * 4 + (perpX / (Math.hypot(dx, dy) || 1)) * jitter1;
+          const ey = p1.y + (rng() - 0.5) * 4 + (perpY / (Math.hypot(dx, dy) || 1)) * jitter1;
+
+          const sway = ((s - (strands - 1) * 0.5) * 0.22 + (rng() - 0.5) * 0.16);
+          const mx = (sx + ex) * 0.5 + perpX * sway;
+          const my = (sy + ey) * 0.5 + perpY * sway;
+
+          drawBridgeStrand(
+            sx,
+            sy,
+            mx,
+            my,
+            ex,
+            ey,
+            s === 0 ? 1.55 : 1.05,
+            (s === 0 ? 0.86 : 0.62) * growth
+          );
+
+          // Occasional delicate side-tendril branching across the stone
+          if (rng() < 0.72) {
+            const forkAng = Math.atan2(ey - sy, ex - sx) + (rng() > 0.5 ? 1 : -1) * (0.45 + rng() * 0.45);
+            const forkLen = size * (0.24 + rng() * 0.22) * growth;
+            const fx0 = 0.25 * sx + 0.5 * mx + 0.25 * ex;
+            const fy0 = 0.25 * sy + 0.5 * my + 0.25 * ey;
+            const fx1 = fx0 + Math.cos(forkAng) * forkLen;
+            const fy1 = fy0 + Math.sin(forkAng) * forkLen;
+            const fmx = (fx0 + fx1) * 0.5 + (rng() - 0.5) * 6;
+            const fmy = (fy0 + fy1) * 0.5 + (rng() - 0.5) * 6;
+            drawBridgeStrand(fx0, fy0, fmx, fmy, fx1, fy1, 0.85, 0.48 * growth);
+          }
+        }
+      }
+    }
+  } else {
+    // Bridge tip (1 owned neighbor) or isolated bridge: curved searching threads reaching across the stone
+    const root = anchors[0] ?? { x: cx - size * 0.5, y: cy, ang: Math.PI };
+    const forwardAng = anchors[0] ? root.ang + Math.PI : rng() * Math.PI * 2;
+    const strandCount = 4;
+
+    for (let s = 0; s < strandCount; s++) {
+      const spread = (s - (strandCount - 1) * 0.5) * 0.34 + (rng() - 0.5) * 0.2;
+      const ang = forwardAng + spread;
+      const len = size * (0.95 + rng() * 0.45);
+      const sx = root.x + (rng() - 0.5) * 7;
+      const sy = root.y + (rng() - 0.5) * 7;
+      const ex = sx + Math.cos(ang) * len;
+      const ey = sy + Math.sin(ang) * len;
+      const perpX = -Math.sin(ang);
+      const perpY = Math.cos(ang);
+      const bend = (rng() - 0.5) * size * 0.32;
+      const mx = (sx + ex) * 0.5 + perpX * bend;
+      const my = (sy + ey) * 0.5 + perpY * bend;
+
+      drawBridgeStrand(
+        sx,
+        sy,
+        mx,
+        my,
+        ex,
+        ey,
+        s === 1 || s === 2 ? 1.45 : 1.0,
+        (s === 1 || s === 2 ? 0.82 : 0.58) * growth
+      );
+
+      // Fine searching fork near the tip
+      const forkAng = ang + (rng() > 0.5 ? 1 : -1) * (0.35 + rng() * 0.4);
+      const forkLen = size * (0.22 + rng() * 0.2) * growth;
+      const fx0 = 0.25 * sx + 0.5 * mx + 0.25 * ex;
+      const fy0 = 0.25 * sy + 0.5 * my + 0.25 * ey;
+      const fx1 = fx0 + Math.cos(forkAng) * forkLen;
+      const fy1 = fy0 + Math.sin(forkAng) * forkLen;
+      drawBridgeStrand(
+        fx0,
+        fy0,
+        (fx0 + fx1) * 0.5,
+        (fy0 + fy1) * 0.5,
+        fx1,
+        fy1,
+        0.8,
+        0.46 * growth
+      );
+    }
+  }
+
+  ctx.restore();
+}
+
 export function drawFuzzyMoldHex(
   ctx: CanvasRenderingContext2D,
   hex: HexTile,
@@ -1301,6 +1481,12 @@ export function drawFuzzyMoldHex(
   mold: MoldId = colony === 'rival' ? 'neurospora' : 'penicillium'
 ): void {
   if (growth <= 0.01) return;
+
+  // Owned Counter (bridge) hexes render as thin mold threads over bare stone, never a full fill
+  if (hex.terrain === 'counter') {
+    drawCounterBridgeThreads(ctx, hex, hexes, size, growth, colony, mold);
+    return;
+  }
 
   const pal = MOLD_PALETTES[mold];
   const { x: cx, y: cy } = axialToPixel(hex.q, hex.r, size);
@@ -1633,46 +1819,14 @@ export function drawFuzzyMoldHex(
 }
 
 /**
- * Computes a BFS spanning tree from a colony's Capital through its owned hexes so thin pale hyphal
- * threads link owned hexes organically back to its Capital.
+ * Soft curved organic pioneer thread used only during a newly claimed hex's grow-in animation
+ * (never a mechanical center-to-center lattice rod).
  */
-function buildCapitalThreadTree(
-  hexes: Map<string, HexTile>,
-  excludedKeys: ReadonlySet<string>,
-  colony: ColonyId,
-  capitalCoord: AxialCoord
-): Array<{ child: HexTile; parent: HexTile; depth: number }> {
-  const links: Array<{ child: HexTile; parent: HexTile; depth: number }> = [];
-  const capKey = hexKey(capitalCoord.q, capitalCoord.r);
-  const capital = hexes.get(capKey);
-  if (!capital || capital.owner !== colony) return links;
-
-  const visited = new Set<string>([capKey]);
-  const queue: Array<{ hex: HexTile; depth: number }> = [{ hex: capital, depth: 0 }];
-  let head = 0;
-
-  while (head < queue.length) {
-    const { hex, depth } = queue[head++];
-    for (const dir of HEX_DIRECTIONS) {
-      const nKey = hexKey(hex.q + dir.q, hex.r + dir.r);
-      if (visited.has(nKey) || excludedKeys.has(nKey)) continue;
-      const neighbor = hexes.get(nKey);
-      if (!neighbor || neighbor.owner !== colony) continue;
-
-      visited.add(nKey);
-      links.push({ child: neighbor, parent: hex, depth: depth + 1 });
-      queue.push({ hex: neighbor, depth: depth + 1 });
-    }
-  }
-
-  return links;
-}
-
 export function drawHyphalThreadLink(
   ctx: CanvasRenderingContext2D,
   parent: HexTile,
   child: HexTile,
-  depth: number,
+  _depth: number,
   size: number,
   progress: number = 1,
   colony: ColonyId = 'player',
@@ -1686,153 +1840,130 @@ export function drawHyphalThreadLink(
 
   const dx = p1.x - p0.x;
   const dy = p1.y - p0.y;
-  const perpX = -dy;
-  const perpY = dx;
-  const sway = (rng() - 0.5) * 0.28;
-
-  const ctrlX = (p0.x + p1.x) * 0.5 + perpX * sway;
-  const ctrlY = (p0.y + p1.y) * 0.5 + perpY * sway;
-
-  const thickness = Math.max(0.9, 2.25 - depth * 0.22);
-  const alpha = Math.max(0.28, 0.62 - depth * 0.05) * progress;
-
+  const len = Math.hypot(dx, dy) || 1;
+  const perpX = -dy / len;
+  const perpY = dx / len;
   const t = Math.min(1, progress);
-  const ex = (1 - t) * (1 - t) * p0.x + 2 * (1 - t) * t * ctrlX + t * t * p1.x;
-  const ey = (1 - t) * (1 - t) * p0.y + 2 * (1 - t) * t * ctrlY + t * t * p1.y;
-  const subCtrlX = p0.x + (ctrlX - p0.x) * t;
-  const subCtrlY = p0.y + (ctrlY - p0.y) * t;
 
   ctx.save();
   ctx.lineCap = 'round';
 
-  ctx.strokeStyle = `rgba(${pal.threadGlowRgb}, ${(alpha * 0.36).toFixed(3)})`;
-  ctx.lineWidth = thickness * 2.4;
-  ctx.beginPath();
-  ctx.moveTo(p0.x, p0.y);
-  ctx.quadraticCurveTo(subCtrlX, subCtrlY, ex, ey);
-  ctx.stroke();
+  for (let s = 0; s < 2; s++) {
+    const startOff = (rng() - 0.5) * size * 0.36;
+    const endOff = (rng() - 0.5) * size * 0.36;
+    const sx = p0.x + dx * 0.22 + perpX * startOff;
+    const sy = p0.y + dy * 0.22 + perpY * startOff;
+    const exFull = p0.x + dx * (0.72 + rng() * 0.25) + perpX * endOff;
+    const eyFull = p0.y + dy * (0.72 + rng() * 0.25) + perpY * endOff;
+    const bend = (rng() - 0.5) * size * 0.32;
+    const mx = (sx + exFull) * 0.5 + perpX * bend;
+    const my = (sy + eyFull) * 0.5 + perpY * bend;
 
-  ctx.strokeStyle = `rgba(${pal.threadCoreRgb}, ${alpha.toFixed(3)})`;
-  ctx.lineWidth = thickness;
-  ctx.beginPath();
-  ctx.moveTo(p0.x, p0.y);
-  ctx.quadraticCurveTo(subCtrlX, subCtrlY, ex, ey);
-  ctx.stroke();
+    const ex = (1 - t) * (1 - t) * sx + 2 * (1 - t) * t * mx + t * t * exFull;
+    const ey = (1 - t) * (1 - t) * sy + 2 * (1 - t) * t * my + t * t * eyFull;
+    const cmx = sx + (mx - sx) * t;
+    const cmy = sy + (my - sy) * t;
 
-  const sway2 = sway + (rng() > 0.5 ? 0.16 : -0.16);
-  const c2x = (p0.x + p1.x) * 0.5 + perpX * sway2;
-  const c2y = (p0.y + p1.y) * 0.5 + perpY * sway2;
-  ctx.strokeStyle = `rgba(${pal.threadCapillaryRgb}, ${(alpha * 0.48).toFixed(3)})`;
-  ctx.lineWidth = thickness * 0.55;
-  ctx.beginPath();
-  ctx.moveTo(p0.x, p0.y);
-  ctx.quadraticCurveTo(
-    p0.x + (c2x - p0.x) * t,
-    p0.y + (c2y - p0.y) * t,
-    ex,
-    ey
-  );
-  ctx.stroke();
+    const alpha = (0.16 + rng() * 0.08) * progress;
+    ctx.strokeStyle = `rgba(${pal.threadCoreRgb}, ${alpha.toFixed(3)})`;
+    ctx.lineWidth = s === 0 ? 1.0 : 0.75;
+    ctx.beginPath();
+    ctx.moveTo(sx, sy);
+    ctx.quadraticCurveTo(cmx, cmy, ex, ey);
+    ctx.stroke();
+  }
 
   ctx.restore();
 }
 
 /**
- * Hyphal Fusion visual: dense interconnected mesh between all adjacent owned hexes with bright glowing nodes.
+ * Sparse, curved, branching organic mycelium threads scattered softly across owned food hexes:
+ * only 1–2 threads per hex, random length 0.4–0.9 of a hex, low opacity (0.15–0.25),
+ * never center-to-center lattice lines or bright hub nodes.
  */
-function drawHyphalFusionMesh(
+function drawOrganicMyceliumThreads(
   ctx: CanvasRenderingContext2D,
   hexes: Map<string, HexTile>,
   excludedKeys: ReadonlySet<string>,
   colony: ColonyId,
   mold: MoldId,
-  size: number
+  size: number,
+  hasHyphalFusion: boolean
 ): void {
   const pal = MOLD_PALETTES[mold];
-  const nodePositions: Array<{ x: number; y: number; isHub: boolean }> = [];
 
   ctx.save();
   ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
 
   for (const hex of hexes.values()) {
-    if (hex.owner !== colony || excludedKeys.has(hex.key)) continue;
-    const p0 = axialToPixel(hex.q, hex.r, size);
-    let sameNeighbors = 0;
+    if (
+      hex.owner !== colony ||
+      hex.terrain === 'counter' ||
+      excludedKeys.has(hex.key)
+    ) {
+      continue;
+    }
 
-    for (let dirIdx = 0; dirIdx < 6; dirIdx++) {
-      const dir = HEX_DIRECTIONS[dirIdx];
-      const nKey = hexKey(hex.q + dir.q, hex.r + dir.r);
-      const neighbor = hexes.get(nKey);
-      if (!neighbor || neighbor.owner !== colony || excludedKeys.has(nKey)) {
-        continue;
+    const { x: cx, y: cy } = axialToPixel(hex.q, hex.r, size);
+    const rng = createFeatureRng(
+      hashHexSeed(hex, colony === 'player' ? 1709 : 1811)
+    );
+
+    // 1–2 curved branching threads per hex (2 when Hyphal Fusion is active)
+    const threadCount = hasHyphalFusion ? 2 : rng() < 0.55 ? 2 : 1;
+
+    for (let i = 0; i < threadCount; i++) {
+      // Random organic start offset inside the hex (never locked to hex center)
+      const startAng = rng() * Math.PI * 2;
+      const startDist = rng() * size * 0.42;
+      const sx = cx + Math.cos(startAng) * startDist;
+      const sy = cy + Math.sin(startAng) * startDist;
+
+      // Random direction & length 0.4–0.9 of a hex
+      const dirAng = rng() * Math.PI * 2;
+      const len = size * (0.4 + rng() * 0.5);
+      const ex = sx + Math.cos(dirAng) * len;
+      const ey = sy + Math.sin(dirAng) * len;
+
+      const perpX = -Math.sin(dirAng);
+      const perpY = Math.cos(dirAng);
+      const bend = (rng() - 0.5) * len * 0.55;
+      const mx = (sx + ex) * 0.5 + perpX * bend;
+      const my = (sy + ey) * 0.5 + perpY * bend;
+
+      const alpha = hasHyphalFusion
+        ? 0.19 + rng() * 0.06
+        : 0.15 + rng() * 0.09;
+
+      ctx.strokeStyle = `rgba(${pal.threadCoreRgb}, ${alpha.toFixed(3)})`;
+      ctx.lineWidth = hasHyphalFusion ? 0.95 + rng() * 0.25 : 0.78 + rng() * 0.25;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.quadraticCurveTo(mx, my, ex, ey);
+      ctx.stroke();
+
+      // Delicate curved branch fork off the main thread
+      if (rng() < (hasHyphalFusion ? 0.85 : 0.68)) {
+        const ft = 0.35 + rng() * 0.32;
+        const omt = 1 - ft;
+        const fx0 = omt * omt * sx + 2 * omt * ft * mx + ft * ft * ex;
+        const fy0 = omt * omt * sy + 2 * omt * ft * my + ft * ft * ey;
+        const forkAng = dirAng + (rng() > 0.5 ? 1 : -1) * (0.4 + rng() * 0.5);
+        const forkLen = len * (0.35 + rng() * 0.28);
+        const fx1 = fx0 + Math.cos(forkAng) * forkLen;
+        const fy1 = fy0 + Math.sin(forkAng) * forkLen;
+        const fmx = (fx0 + fx1) * 0.5 + (rng() - 0.5) * forkLen * 0.3;
+        const fmy = (fy0 + fy1) * 0.5 + (rng() - 0.5) * forkLen * 0.3;
+
+        ctx.strokeStyle = `rgba(${pal.threadCapillaryRgb}, ${(alpha * 0.82).toFixed(3)})`;
+        ctx.lineWidth = 0.65;
+        ctx.beginPath();
+        ctx.moveTo(fx0, fy0);
+        ctx.quadraticCurveTo(fmx, fmy, fx1, fy1);
+        ctx.stroke();
       }
-      sameNeighbors++;
-      // Draw each undirected edge once (directions 0, 1, 2)
-      if (dirIdx > 2) continue;
-
-      const p1 = axialToPixel(neighbor.q, neighbor.r, size);
-      const dx = p1.x - p0.x;
-      const dy = p1.y - p0.y;
-      const perpX = -dy;
-      const perpY = dx;
-      const rng = createFeatureRng(
-        hashHexSeed(hex, (colony === 'player' ? 1709 : 1811) + dirIdx * 31)
-      );
-      const sway1 = (rng() - 0.5) * 0.24;
-      const sway2 = sway1 + (rng() > 0.5 ? 0.2 : -0.2);
-
-      const c1x = (p0.x + p1.x) * 0.5 + perpX * sway1;
-      const c1y = (p0.y + p1.y) * 0.5 + perpY * sway1;
-      const c2x = (p0.x + p1.x) * 0.5 + perpX * sway2;
-      const c2y = (p0.y + p1.y) * 0.5 + perpY * sway2;
-
-      // Primary dense mesh strand
-      ctx.strokeStyle = `rgba(${pal.threadGlowRgb}, 0.34)`;
-      ctx.lineWidth = 3.2;
-      ctx.beginPath();
-      ctx.moveTo(p0.x, p0.y);
-      ctx.quadraticCurveTo(c1x, c1y, p1.x, p1.y);
-      ctx.stroke();
-
-      ctx.strokeStyle = `rgba(${pal.threadCoreRgb}, 0.72)`;
-      ctx.lineWidth = 1.25;
-      ctx.stroke();
-
-      // Secondary cross-fused filament forming a dense mesh
-      ctx.strokeStyle = `rgba(${pal.threadCapillaryRgb}, 0.52)`;
-      ctx.lineWidth = 0.85;
-      ctx.beginPath();
-      ctx.moveTo(p0.x, p0.y);
-      ctx.quadraticCurveTo(c2x, c2y, p1.x, p1.y);
-      ctx.stroke();
-
-      // Mid-edge junction node
-      const mx = 0.25 * p0.x + 0.5 * c1x + 0.25 * p1.x;
-      const my = 0.25 * p0.y + 0.5 * c1y + 0.25 * p1.y;
-      nodePositions.push({ x: mx, y: my, isHub: false });
     }
-
-    if (sameNeighbors > 0) {
-      nodePositions.push({ x: p0.x, y: p0.y, isHub: true });
-    }
-  }
-
-  // Bright fusion nodes at hex hubs and mesh junctions
-  for (const node of nodePositions) {
-    const r = node.isHub ? 4.4 : 2.3;
-    const ng = ctx.createRadialGradient(node.x, node.y, 0.4, node.x, node.y, r * 1.9);
-    ng.addColorStop(0, `rgba(${pal.threadCoreRgb}, ${node.isHub ? '0.96' : '0.8'})`);
-    ng.addColorStop(0.45, `rgba(${pal.threadGlowRgb}, ${node.isHub ? '0.58' : '0.35'})`);
-    ng.addColorStop(1, `rgba(${pal.threadGlowRgb}, 0)`);
-    ctx.fillStyle = ng;
-    ctx.beginPath();
-    ctx.arc(node.x, node.y, r * 1.9, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = `rgba(255, 255, 255, ${node.isHub ? '0.92' : '0.78'})`;
-    ctx.beginPath();
-    ctx.arc(node.x, node.y, node.isHub ? 1.85 : 1.05, 0, Math.PI * 2);
-    ctx.fill();
   }
 
   ctx.restore();
@@ -1962,10 +2093,13 @@ function drawStaticTerritoryBordersAndBattleLines(
 
   for (const hex of hexes.values()) {
     if (hex.owner === null || animatingKeys.has(hex.key)) continue;
+    const isBridge = hex.terrain === 'counter';
     for (let i = 0; i < 6; i++) {
       const dir = HEX_DIRECTIONS[i];
       const neighbor = hexes.get(hexKey(hex.q + dir.q, hex.r + dir.r));
       if (!neighbor || neighbor.owner === null) {
+        // Owned Counter bridges draw thin organic threads, never a heavy outer hex border
+        if (isBridge) continue;
         outerEdges[hex.owner].push(
           getSharedWobblyEdgePoints(
             hex.q,
@@ -2145,34 +2279,25 @@ export function renderStaticMoldCanvas(
     );
   }
 
-  // Hyphal Fusion dense mesh (or standard Capital spanning-tree threads)
-  if (playerTraits.includes('hyphal_fusion')) {
-    drawHyphalFusionMesh(ctx, hexes, animatingKeys, 'player', playerMold, size);
-  } else {
-    const playerLinks = buildCapitalThreadTree(
-      hexes,
-      animatingKeys,
-      'player',
-      playerCapitalCoord
-    );
-    for (const { parent, child, depth } of playerLinks) {
-      drawHyphalThreadLink(ctx, parent, child, depth, size, 1, 'player', playerMold);
-    }
-  }
-
-  if (rivalTraits.includes('hyphal_fusion')) {
-    drawHyphalFusionMesh(ctx, hexes, animatingKeys, 'rival', rivalMold, size);
-  } else {
-    const rivalLinks = buildCapitalThreadTree(
-      hexes,
-      animatingKeys,
-      'rival',
-      rivalCapitalCoord
-    );
-    for (const { parent, child, depth } of rivalLinks) {
-      drawHyphalThreadLink(ctx, parent, child, depth, size, 1, 'rival', rivalMold);
-    }
-  }
+  // Sparse, curved, branching organic mycelium threads (never a center-to-center hex lattice)
+  drawOrganicMyceliumThreads(
+    ctx,
+    hexes,
+    animatingKeys,
+    'player',
+    playerMold,
+    size,
+    playerTraits.includes('hyphal_fusion')
+  );
+  drawOrganicMyceliumThreads(
+    ctx,
+    hexes,
+    animatingKeys,
+    'rival',
+    rivalMold,
+    size,
+    rivalTraits.includes('hyphal_fusion')
+  );
 
   // Rhizomorph Cords thick pale conduits from districts to Capital
   if (playerTraits.includes('rhizomorph_cords')) {
@@ -2239,7 +2364,7 @@ function drawSingleColonyGlowingRim(
   const organicChains: Array<Array<{ x: number; y: number }>> = [];
 
   for (const hex of hexes.values()) {
-    if (hex.owner !== colony) continue;
+    if (hex.owner !== colony || hex.terrain === 'counter') continue;
     const { x: hx, y: hy } = axialToPixel(hex.q, hex.r, size);
     if (hx < minX || hx > maxX || hy < minY || hy > maxY) continue;
 
@@ -3830,9 +3955,10 @@ export function drawYeastCell(
   ctx.arc(budX - budR * 0.3, budY - budR * 0.3, budR * 0.28, 0, Math.PI * 2);
   ctx.fill();
 
-  // Small crisp tag ABOVE the yeast cell showing real turns left
+  // Small crisp tag ABOVE the yeast cell showing real turns left (+ flag icon when travelling)
+  const hasTravelTarget = Boolean(cell.targetKey);
   const tagY = mainY - ry - size * 0.18;
-  const tagW = size * 0.34;
+  const tagW = hasTravelTarget ? size * 0.56 : size * 0.34;
   const tagH = size * 0.25;
   const tagR = tagH * 0.45;
   const tagX = mainX - tagW * 0.5;
@@ -3858,7 +3984,32 @@ export function drawYeastCell(
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = '#fef6d8';
-  ctx.fillText(String(turnsLeft), mainX, tagY + 0.4);
+  if (hasTravelTarget) {
+    ctx.fillText(String(turnsLeft), mainX - size * 0.11, tagY + 0.4);
+
+    // Small crisp flag icon on the right side of the tag
+    const fx = mainX + size * 0.09;
+    const fTop = tagY - tagH * 0.28;
+    const fBot = tagY + tagH * 0.3;
+    const fLen = size * 0.12;
+    ctx.strokeStyle = '#fef6d8';
+    ctx.lineWidth = Math.max(1.1, size * 0.032);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(fx, fBot);
+    ctx.lineTo(fx, fTop);
+    ctx.stroke();
+
+    ctx.fillStyle = ownerColor;
+    ctx.beginPath();
+    ctx.moveTo(fx, fTop);
+    ctx.lineTo(fx + fLen, fTop + tagH * 0.17);
+    ctx.lineTo(fx, fTop + tagH * 0.34);
+    ctx.closePath();
+    ctx.fill();
+  } else {
+    ctx.fillText(String(turnsLeft), mainX, tagY + 0.4);
+  }
 
   // Floating "+2" Sugar indicator above the cell when DIGESTing on Flour Dunes
   if (onFlourDigest) {
