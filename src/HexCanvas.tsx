@@ -28,7 +28,7 @@ import {
   axialToPixel,
   computeTerrainSignature,
   drawAnimatedTerrainAccents,
-  renderStaticTerrainCanvas,
+  getCachedTerrainCanvas,
   traceHexPath,
 } from './drawTerrain';
 import {
@@ -55,9 +55,10 @@ import {
   renderStaticMoldCanvas,
   updateAndDrawConidiaClouds,
   updateAndDrawSporeParticles,
+  updateStaticMoldCanvasRegion,
 } from './drawMoldAndBacteria';
 
-import { CoordProjector } from './Tutorial';
+import type { CoordProjector } from './Tutorial';
 
 export interface CameraFocusTarget {
   coord: AxialCoord;
@@ -95,7 +96,13 @@ interface HexCanvasProps {
   projectCoordRef?: React.MutableRefObject<CoordProjector | null>;
   canClearYeastTarget?: boolean;
   onClearYeastTarget?: (cellId: string) => void;
+  isGameOver?: boolean;
+  reduceEffects?: boolean;
   onSelectHex: (key: string | null) => void;
+}
+
+interface TrackedMoldTransition extends MoldTransition {
+  bakedInStatic?: boolean;
 }
 
 interface CameraState {
@@ -221,11 +228,14 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   projectCoordRef,
   canClearYeastTarget = true,
   onClearYeastTarget,
+  isGameOver = false,
+  reduceEffects = false,
   onSelectHex,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const requestRenderRef = useRef<(() => void) | null>(null);
 
-  // Keep latest reactive props in refs for the 60fps animation loop & event listeners
+  // Keep latest reactive props in refs for the demand-driven render loop & event listeners
   const propsRef = useRef({
     hexes,
     nests,
@@ -245,6 +255,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     brighterClaimablePulse,
     canClearYeastTarget,
     onClearYeastTarget,
+    isGameOver,
+    reduceEffects,
     onSelectHex,
   });
   propsRef.current = {
@@ -266,6 +278,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     brighterClaimablePulse,
     canClearYeastTarget,
     onClearYeastTarget,
+    isGameOver,
+    reduceEffects,
     onSelectHex,
   };
 
@@ -281,18 +295,22 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   const viewportRef = useRef({ width: 0, height: 0, dpr: 1 });
   const hoveredKeyRef = useRef<string | null>(null);
 
-  // Offscreen static terrain caches (full detail + zoomed-out strategic view, redrawn ONLY when terrain changes)
+  // Offscreen static terrain caches (full detail shared via LRU; zoomed-out strategic built in idle time)
   const terrainCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const terrainStrategicCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const terrainSigRef = useRef<string>('');
+  const vignetteCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  // Offscreen settled mold carpet + thread network cache for both molds
+  // Offscreen settled mold carpet + thread network cache for both molds (supports incremental 2-hex patches)
   const moldCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const moldDirtyRef = useRef<boolean>(true);
+  const moldFullRebuildRef = useRef<boolean>(true);
+  const moldDirtyKeysRef = useRef<Set<string>>(new Set());
+  const prevMoldMetaRef = useRef<string>('');
+  const prevDistrictSigRef = useRef<string>('');
 
   // Territory grow-in (~500 ms) and shrivel-out (~450 ms) transition tracking for both colonies
   const prevOwnersRef = useRef<Map<string, ColonyId>>(new Map());
-  const moldTransitionsRef = useRef<Map<string, MoldTransition>>(new Map());
+  const moldTransitionsRef = useRef<Map<string, TrackedMoldTransition>>(new Map());
   const prevYeastDormantRef = useRef<Map<string, boolean>>(new Map());
   const yeastWakeAnimsRef = useRef<Map<string, number>>(new Map());
   const stopChipRectsRef = useRef<
@@ -350,25 +368,90 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     prevPinchMidY: 0,
   });
 
-  // Rebuild static offscreen terrain canvases ONLY when the map terrain layout changes
+  // Reuse shared static terrain canvas immediately; defer zoomed-out strategic terrain to idle time
   useEffect(() => {
     const sig = computeTerrainSignature(hexes);
-    if (
-      sig !== terrainSigRef.current ||
-      !terrainCanvasRef.current ||
-      !terrainStrategicCanvasRef.current
-    ) {
+    let cancelIdleBuild: (() => void) | null = null;
+
+    if (sig !== terrainSigRef.current || !terrainCanvasRef.current) {
       terrainSigRef.current = sig;
-      terrainCanvasRef.current = renderStaticTerrainCanvas(hexes, { lowDetail: false });
-      terrainStrategicCanvasRef.current = renderStaticTerrainCanvas(hexes, { lowDetail: true });
+      terrainCanvasRef.current = getCachedTerrainCanvas(hexes, { lowDetail: false });
+      terrainStrategicCanvasRef.current = null;
+
+      // Build zoomed-out strategic terrain canvas in idle time AFTER first frame paints
+      const targetHexes = hexes;
+      const targetSig = sig;
+      let cancelled = false;
+      let innerRaf = 0;
+      let idleHandle = 0;
+      let fallbackTimer = 0;
+
+      const buildStrategic = () => {
+        if (cancelled || terrainSigRef.current !== targetSig) return;
+        terrainStrategicCanvasRef.current = getCachedTerrainCanvas(targetHexes, {
+          lowDetail: true,
+        });
+        const cam = cameraRef.current;
+        if (cam.initialized && cam.scale < cam.baseScale * 0.62) {
+          requestRenderRef.current?.();
+        }
+      };
+
+      innerRaf = requestAnimationFrame(() => {
+        if (cancelled) return;
+        const win = window as Window & {
+          requestIdleCallback?: (
+            cb: () => void,
+            opts?: { timeout: number }
+          ) => number;
+          cancelIdleCallback?: (id: number) => void;
+        };
+        if (typeof win.requestIdleCallback === 'function') {
+          idleHandle = win.requestIdleCallback(buildStrategic, { timeout: 1500 });
+        } else {
+          fallbackTimer = window.setTimeout(buildStrategic, 160);
+        }
+      });
+
+      cancelIdleBuild = () => {
+        cancelled = true;
+        if (innerRaf) cancelAnimationFrame(innerRaf);
+        const win = window as Window & {
+          cancelIdleCallback?: (id: number) => void;
+        };
+        if (idleHandle && typeof win.cancelIdleCallback === 'function') {
+          win.cancelIdleCallback(idleHandle);
+        }
+        if (fallbackTimer) window.clearTimeout(fallbackTimer);
+      };
     }
 
-    // Track ownership diffs for smooth 500ms grow-in and shrivel-out transitions for both molds
+    // Track ownership diffs for smooth 500ms grow-in and shrivel-out transitions + incremental mold patching
     const isFreshMap = lastResetTokenRef.current !== resetViewToken;
     const nextOwners = new Map<string, ColonyId>();
+    const hasRhizomorph =
+      playerTraits.includes('rhizomorph_cords') ||
+      rivalTraits.includes('rhizomorph_cords');
+    let districtSig = '';
     for (const hex of hexes.values()) {
-      if (hex.owner !== null) nextOwners.set(hex.key, hex.owner);
+      if (hex.owner !== null) {
+        nextOwners.set(hex.key, hex.owner);
+        if (hasRhizomorph && hex.district) {
+          districtSig += `${hex.key}:${hex.owner}:${hex.district}|`;
+        }
+      }
     }
+
+    const metaSig = `${sig}|${playerMold}|${rivalMold}|${playerTraits.join(',')}|${rivalTraits.join(',')}`;
+    const needsFullMoldRebuild =
+      isFreshMap ||
+      prevOwnersRef.current.size === 0 ||
+      !moldCanvasRef.current ||
+      metaSig !== prevMoldMetaRef.current ||
+      (hasRhizomorph && districtSig !== prevDistrictSigRef.current);
+
+    prevMoldMetaRef.current = metaSig;
+    prevDistrictSigRef.current = districtSig;
 
     if (isFreshMap || prevOwnersRef.current.size === 0) {
       lastResetTokenRef.current = resetViewToken;
@@ -376,33 +459,67 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       sporeParticlesRef.current = [];
       conidiaCloudsRef.current = [];
       evolutionPulsesRef.current = [];
+    }
+
+    if (needsFullMoldRebuild) {
+      moldFullRebuildRef.current = true;
+      moldDirtyKeysRef.current.clear();
     } else {
       const now = performance.now();
       const prevOwners = prevOwnersRef.current;
+      const prefersReducedMotion =
+        typeof window !== 'undefined' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
       for (const [key, owner] of nextOwners.entries()) {
         const prev = prevOwners.get(key);
-        if (prev !== owner) {
-          moldTransitionsRef.current.set(key, {
-            kind: 'growing',
-            owner,
-            startTime: now,
-          });
+        if (prev === undefined) {
+          // Newly claimed unowned hex: keep moldCanvas untouched during grow-in and patch ONCE when settled
+          if (prefersReducedMotion) {
+            moldDirtyKeysRef.current.add(key);
+          } else {
+            moldTransitionsRef.current.set(key, {
+              kind: 'growing',
+              owner,
+              startTime: now,
+              bakedInStatic: false,
+            });
+          }
+        } else if (prev !== owner) {
+          // Conquered hex: immediately patch new owner ONCE into moldCanvas (never rebuilt again on grow finish)
+          moldDirtyKeysRef.current.add(key);
+          if (!prefersReducedMotion) {
+            moldTransitionsRef.current.set(key, {
+              kind: 'growing',
+              owner,
+              startTime: now,
+              bakedInStatic: true,
+            });
+          }
         }
       }
       for (const [key, prevOwner] of prevOwners.entries()) {
         if (!nextOwners.has(key)) {
-          moldTransitionsRef.current.set(key, {
-            kind: 'shriveling',
-            owner: prevOwner,
-            startTime: now,
-          });
+          // Lost/eaten hex: clear ONCE from moldCanvas now; zero redraw when shrivel finishes
+          moldDirtyKeysRef.current.add(key);
+          if (!prefersReducedMotion) {
+            moldTransitionsRef.current.set(key, {
+              kind: 'shriveling',
+              owner: prevOwner,
+              startTime: now,
+              bakedInStatic: false,
+            });
+          }
         }
       }
     }
 
     prevOwnersRef.current = nextOwners;
-    moldDirtyRef.current = true;
+    requestRenderRef.current?.();
+
+    return () => {
+      cancelIdleBuild?.();
+    };
   }, [hexes, resetViewToken, playerTraits, rivalTraits, playerMold, rivalMold]);
 
   // Trigger a ~1 second light pulse from Capital when either mold evolves a trait
@@ -524,7 +641,41 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     } else {
       cameraRef.current.initialized = false;
     }
+    requestRenderRef.current?.();
   }, [resetViewToken]);
+
+  // Trigger an on-demand redraw whenever any reactive gameplay or UI prop changes
+  useEffect(() => {
+    if (reduceEffects) {
+      sporeParticlesRef.current = [];
+      conidiaCloudsRef.current = [];
+    }
+    requestRenderRef.current?.();
+  }, [
+    hexes,
+    nests,
+    swarms,
+    yeastCells,
+    playerCapitalCoord,
+    rivalCapitalCoord,
+    playerMold,
+    rivalMold,
+    playerTraits,
+    rivalTraits,
+    claimableKeys,
+    conquerableKeys,
+    yeastMoveKeys,
+    yeastTargetValidKeys,
+    selectedKey,
+    turnEffects,
+    lastEvolutionEvent,
+    focusTarget,
+    alertPulse,
+    brighterClaimablePulse,
+    canClearYeastTarget,
+    isGameOver,
+    reduceEffects,
+  ]);
 
   // Resize observer + wheel listener + requestAnimationFrame render loop
   useEffect(() => {
@@ -537,15 +688,81 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       typeof window !== 'undefined' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+    const buildVignetteCanvas = (width: number, height: number) => {
+      const vigCanvas = document.createElement('canvas');
+      vigCanvas.width = width;
+      vigCanvas.height = height;
+      const vCtx = vigCanvas.getContext('2d');
+      if (!vCtx) return null;
+      const vigRadius = Math.hypot(width, height) * 0.62;
+      const vignette = vCtx.createRadialGradient(
+        width * 0.5,
+        height * 0.5,
+        vigRadius * 0.42,
+        width * 0.5,
+        height * 0.5,
+        vigRadius
+      );
+      vignette.addColorStop(0, 'rgba(6, 8, 12, 0)');
+      vignette.addColorStop(0.75, 'rgba(6, 8, 12, 0.22)');
+      vignette.addColorStop(1, 'rgba(4, 6, 10, 0.64)');
+      vCtx.fillStyle = vignette;
+      vCtx.fillRect(0, 0, width, height);
+      return vigCanvas;
+    };
+
+    let rafId = 0;
+    let ambientTimerId = 0;
+    let isDestroyed = false;
+    let lastFrameTime = performance.now();
+
+    const cancelScheduled = () => {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      if (ambientTimerId) {
+        window.clearTimeout(ambientTimerId);
+        ambientTimerId = 0;
+      }
+    };
+
+    const scheduleImmediateFrame = () => {
+      if (isDestroyed || document.hidden) return;
+      if (ambientTimerId) {
+        window.clearTimeout(ambientTimerId);
+        ambientTimerId = 0;
+      }
+      if (!rafId) {
+        rafId = requestAnimationFrame(render);
+      }
+    };
+
+    const scheduleAmbientFrame = () => {
+      if (isDestroyed || document.hidden) return;
+      if (rafId || ambientTimerId) return;
+      // Ambient effects run at most 20 fps (~50 ms between frames)
+      ambientTimerId = window.setTimeout(() => {
+        ambientTimerId = 0;
+        if (isDestroyed || document.hidden) return;
+        if (!rafId) {
+          rafId = requestAnimationFrame(render);
+        }
+      }, 50);
+    };
+
+    requestRenderRef.current = scheduleImmediateFrame;
+
     const updateCanvasSize = () => {
       const rect = canvas.getBoundingClientRect();
       const width = Math.max(1, Math.round(rect.width));
       const height = Math.max(1, Math.round(rect.height));
-      const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
 
       viewportRef.current = { width, height, dpr };
       canvas.width = Math.round(width * dpr);
       canvas.height = Math.round(height * dpr);
+      vignetteCanvasRef.current = buildVignetteCanvas(width, height);
 
       const newBaseScale = computeBaseScale(width, height);
       const cam = cameraRef.current;
@@ -568,11 +785,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         cam.scale = newBaseScale * relativeZoom;
         clampCamera(cam);
       }
+      scheduleImmediateFrame();
     };
-
-    updateCanvasSize();
-    const resizeObserver = new ResizeObserver(updateCanvasSize);
-    resizeObserver.observe(canvas);
 
     const handleWheel = (e: WheelEvent) => {
       e.preventDefault();
@@ -594,18 +808,27 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       cam.x = worldXBefore - (sx - width / 2) / cam.scale;
       cam.y = worldYBefore - (sy - height / 2) / cam.scale;
       clampCamera(cam);
+      scheduleImmediateFrame();
     };
 
-    canvas.addEventListener('wheel', handleWheel, { passive: false });
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        cancelScheduled();
+      } else {
+        lastFrameTime = performance.now();
+        scheduleImmediateFrame();
+      }
+    };
 
-    let rafId = 0;
-    let lastFrameTime = performance.now();
+    function render(now: number) {
+      rafId = 0;
+      if (isDestroyed || document.hidden || !ctx) return;
 
-    const render = (now: number) => {
-      const dtSec = Math.min(0.05, Math.max(0.001, (now - lastFrameTime) / 1000));
+      const dtSec = Math.min(0.1, Math.max(0.001, (now - lastFrameTime) / 1000));
       lastFrameTime = now;
 
       const { width, height, dpr } = viewportRef.current;
+      if (width <= 0 || height <= 0) return;
       const cam = cameraRef.current;
 
       // Advance smooth camera pan if active (e.g. "Find rival")
@@ -645,28 +868,34 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         yeastMoveKeys: currentYeastMoveKeys,
         yeastTargetValidKeys: currentYeastTargetValidKeys,
         selectedKey: currentSelected,
+        isGameOver: currentIsGameOver,
+        reduceEffects: currentReduceEffects,
       } = propsRef.current;
+      const disableAmbient = prefersReducedMotion || currentReduceEffects;
       const size = CONFIG.hexSize;
 
-      // Clean up completed grow-in / shrivel-out transitions and mark mold cache dirty when one settles
+      // Clean up completed grow-in / shrivel-out transitions:
+      // - unbaked 'growing' hexes patch ONCE into moldCanvas when settled;
+      // - 'shriveling' and already-baked conquered hexes need ZERO extra moldCanvas redraw.
       const transitions = moldTransitionsRef.current;
       if (transitions.size > 0) {
-        let finishedAny = false;
         for (const [key, tr] of transitions.entries()) {
           const duration = tr.kind === 'growing' ? MOLD_GROW_MS : MOLD_SHRIVEL_MS;
           if (prefersReducedMotion || now - tr.startTime >= duration) {
             transitions.delete(key);
-            finishedAny = true;
+            if (tr.kind === 'growing' && !tr.bakedInStatic) {
+              moldDirtyKeysRef.current.add(key);
+            }
           }
-        }
-        if (finishedAny) {
-          moldDirtyRef.current = true;
         }
       }
 
-      // Rebuild settled mold offscreen layer only when ownership/settled set, traits, or molds change
-      if (moldDirtyRef.current || !moldCanvasRef.current) {
-        const animatingKeys = new Set<string>(transitions.keys());
+      // Full rebuild ONLY on fresh map / trait / mold change; otherwise incrementally patch changed hexes + 2-hex margin
+      if (moldFullRebuildRef.current || !moldCanvasRef.current) {
+        const animatingKeys = new Set<string>();
+        for (const [key, tr] of transitions.entries()) {
+          if (!tr.bakedInStatic) animatingKeys.add(key);
+        }
         moldCanvasRef.current = renderStaticMoldCanvas(
           currentHexes,
           animatingKeys,
@@ -677,7 +906,26 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           currentPlayerMold,
           currentRivalMold
         );
-        moldDirtyRef.current = false;
+        moldFullRebuildRef.current = false;
+        moldDirtyKeysRef.current.clear();
+      } else if (moldDirtyKeysRef.current.size > 0) {
+        const animatingKeys = new Set<string>();
+        for (const [key, tr] of transitions.entries()) {
+          if (!tr.bakedInStatic) animatingKeys.add(key);
+        }
+        updateStaticMoldCanvasRegion(
+          moldCanvasRef.current,
+          currentHexes,
+          moldDirtyKeysRef.current,
+          animatingKeys,
+          currentPlayerCap,
+          currentRivalCap,
+          currentPlayerTraits,
+          currentRivalTraits,
+          currentPlayerMold,
+          currentRivalMold
+        );
+        moldDirtyKeysRef.current.clear();
       }
 
       // --- Screen Background (near-black with subtle void depth) ---
@@ -698,9 +946,9 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       const minY = cam.y - halfH;
       const maxY = cam.y + halfH;
 
-      // Pass 0: Faint specks floating in the dark void around the bread
+      // Pass 0: Faint specks floating in the dark void around the bread (skipped when Reduce effects is on)
       const specks = voidSpecksRef.current;
-      if (specks) {
+      if (specks && !currentReduceEffects) {
         for (let i = 0; i < specks.length; i++) {
           const sp = specks[i];
           if (sp.x < minX || sp.x > maxX || sp.y < minY || sp.y > maxY) continue;
@@ -716,9 +964,9 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       // Strategic zoomed-out view reduces fine texture detail while preserving colours, territory & silhouettes
       const isStrategicView = cam.scale < cam.baseScale * 0.62;
 
-      // Pass 1: Blit pre-rendered organic static bread landscape (full detail or zoomed-out strategic view)
+      // Pass 1: Blit pre-rendered organic static bread landscape (falls back to full detail until idle strategic finishes)
       const activeTerrainCanvas = isStrategicView
-        ? terrainStrategicCanvasRef.current
+        ? (terrainStrategicCanvasRef.current ?? terrainCanvasRef.current)
         : terrainCanvasRef.current;
       if (activeTerrainCanvas) {
         ctx.drawImage(
@@ -730,8 +978,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         );
       }
 
-      // Pass 1b: Subtle animated terrain life (skipped in zoomed-out strategic view for clean readability)
-      if (!isStrategicView) {
+      // Pass 1b: Subtle animated terrain life (skipped in zoomed-out strategic view or when Reduce effects is on)
+      if (!isStrategicView && !currentReduceEffects) {
         drawAnimatedTerrainAccents(
           ctx,
           currentHexes,
@@ -740,17 +988,12 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           minY,
           maxY,
           now,
-          prefersReducedMotion
+          disableAmbient
         );
       }
 
-      // Pass 2: Blit cached fuzzy mold carpets + hyphal thread networks for both colonies
-      const moldBreath = prefersReducedMotion
-        ? 1.0
-        : 0.95 + 0.05 * Math.sin(now * 0.0019);
+      // Pass 2: Blit cached fuzzy mold carpets + hyphal thread networks directly (no costly full-layer globalAlpha)
       if (moldCanvasRef.current) {
-        ctx.save();
-        ctx.globalAlpha = moldBreath;
         ctx.drawImage(
           moldCanvasRef.current,
           -TERRAIN_WORLD_HALF,
@@ -758,7 +1001,6 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           TERRAIN_WORLD_HALF * 2,
           TERRAIN_WORLD_HALF * 2
         );
-        ctx.restore();
       }
 
       // Pass 2b: Active 500ms grow-in and shrivel-out mold hexes for either colony (on-screen only)
@@ -863,7 +1105,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         minY,
         maxY,
         now,
-        prefersReducedMotion,
+        disableAmbient,
         currentPlayerMold,
         currentRivalMold
       );
@@ -890,7 +1132,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         minY,
         maxY,
         now,
-        prefersReducedMotion,
+        disableAmbient,
         currentPlayerMold,
         currentRivalMold
       );
@@ -907,7 +1149,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         minY,
         maxY,
         now,
-        prefersReducedMotion,
+        disableAmbient,
         currentPlayerMold,
         currentRivalMold
       );
@@ -935,7 +1177,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           ownerMold,
           hex,
           now,
-          prefersReducedMotion,
+          disableAmbient,
           isStrategicView
         );
       }
@@ -966,7 +1208,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
             capPos.y,
             size,
             now,
-            prefersReducedMotion,
+            disableAmbient,
             playerCapital.owner,
             capMold,
             isStrategicView
@@ -999,7 +1241,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
             rCapPos.y,
             size,
             now,
-            prefersReducedMotion,
+            disableAmbient,
             rivalCapital.owner,
             capMold,
             isStrategicView
@@ -1030,7 +1272,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         nestKeySet.add(nest.key);
         const pos = axialToPixel(nest.q, nest.r, size);
         if (pos.x < minX || pos.x > maxX || pos.y < minY || pos.y > maxY) continue;
-        drawSlimeNest(ctx, nest, pos.x, pos.y, size, now, prefersReducedMotion);
+        drawSlimeNest(ctx, nest, pos.x, pos.y, size, now, disableAmbient);
       }
 
       // Pass 5b: Crawling glossy yellow-green Swarms (with 300ms move animation)
@@ -1067,7 +1309,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           sy,
           size,
           now,
-          prefersReducedMotion,
+          disableAmbient,
           hasNestUnderneath
         );
       }
@@ -1312,7 +1554,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           size,
           ownerMold,
           now,
-          prefersReducedMotion,
+          disableAmbient,
           isOutside,
           turnsLeft,
           onFlourDigest,
@@ -1320,45 +1562,47 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         );
       }
 
-      // Pass 6: Slow drifting spore particles + Airborne Conidia powder clouds (drawn on-screen only)
-      updateAndDrawSporeParticles(
-        ctx,
-        sporeParticlesRef.current,
-        colonyHexList,
-        minX,
-        maxX,
-        minY,
-        maxY,
-        dtSec,
-        now,
-        prefersReducedMotion,
-        currentPlayerMold,
-        currentRivalMold,
-        currentPlayerTraits,
-        currentRivalTraits,
-        currentYeastCells
-      );
-      updateAndDrawConidiaClouds(
-        ctx,
-        conidiaCloudsRef.current,
-        currentHexes,
-        currentPlayerTraits,
-        currentRivalTraits,
-        minX,
-        maxX,
-        minY,
-        maxY,
-        dtSec,
-        now,
-        prefersReducedMotion,
-        currentPlayerMold,
-        currentRivalMold
-      );
+      // Pass 6: Slow drifting spore particles + Airborne Conidia powder clouds (skipped when Reduce effects is on)
+      if (!currentReduceEffects) {
+        updateAndDrawSporeParticles(
+          ctx,
+          sporeParticlesRef.current,
+          colonyHexList,
+          minX,
+          maxX,
+          minY,
+          maxY,
+          dtSec,
+          now,
+          disableAmbient,
+          currentPlayerMold,
+          currentRivalMold,
+          currentPlayerTraits,
+          currentRivalTraits,
+          currentYeastCells
+        );
+        updateAndDrawConidiaClouds(
+          ctx,
+          conidiaCloudsRef.current,
+          currentHexes,
+          currentPlayerTraits,
+          currentRivalTraits,
+          minX,
+          maxX,
+          minY,
+          maxY,
+          dtSec,
+          now,
+          disableAmbient,
+          currentPlayerMold,
+          currentRivalMold
+        );
+      }
 
       // Pass 7a: Claimable hexes — 30% dark hex border + crisp mold-tinted inset highlight (no harsh white box)
       if (currentClaimable.size > 0) {
         const brighter = propsRef.current.brighterClaimablePulse;
-        const pulse = prefersReducedMotion
+        const pulse = disableAmbient
           ? brighter
             ? 0.82
             : 0.55
@@ -1411,7 +1655,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
 
       // Pass 7b: Conquerable enemy hexes — 30% dark border + crisp dashed mold-colour inset
       if (currentConquerable.size > 0) {
-        const pulse = prefersReducedMotion
+        const pulse = disableAmbient
           ? 0.7
           : 0.5 + 0.5 * Math.sin(now * CONFIG.pulseSpeedRadPerMs + 1.2);
         const alpha = 0.5 + 0.42 * pulse;
@@ -1448,7 +1692,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
 
       // Pass 7c: Reachable hexes for a selected movable player Yeast Cell — white outline + red cross if inside enemy antibiotic range
       if (currentYeastMoveKeys.size > 0) {
-        const pulse = prefersReducedMotion
+        const pulse = disableAmbient
           ? 0.85
           : 0.65 + 0.35 * Math.sin(now * CONFIG.pulseSpeedRadPerMs * 1.25);
         const gridLineW = Math.max(1.0, 1.15 / cam.scale);
@@ -1742,21 +1986,10 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
 
       ctx.restore();
 
-      // --- Screen-Space Dark Vignette framing the viewport ---
-      const vigRadius = Math.hypot(width, height) * 0.62;
-      const vignette = ctx.createRadialGradient(
-        width * 0.5,
-        height * 0.5,
-        vigRadius * 0.42,
-        width * 0.5,
-        height * 0.5,
-        vigRadius
-      );
-      vignette.addColorStop(0, 'rgba(6, 8, 12, 0)');
-      vignette.addColorStop(0.75, 'rgba(6, 8, 12, 0.22)');
-      vignette.addColorStop(1, 'rgba(4, 6, 10, 0.64)');
-      ctx.fillStyle = vignette;
-      ctx.fillRect(0, 0, width, height);
+      // --- Screen-Space Dark Vignette framing the viewport (cached offscreen; rebuilt only on resize) ---
+      if (vignetteCanvasRef.current) {
+        ctx.drawImage(vignetteCanvasRef.current, 0, 0, width, height);
+      }
 
       // --- Screen-Space Yeast Route Labels ("N turns", "zz · wake to continue") & tappable "✕ Stop" chips ---
       const nextStopChips: Array<{
@@ -1868,15 +2101,40 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       }
       stopChipRectsRef.current = nextStopChips;
 
-      rafId = requestAnimationFrame(render);
-    };
+      // Schedule next frame only when needed:
+      // - full refresh rate while dragging/pinching or running a timed animation
+      // - max 20 fps for ambient effects during active play
+      // - completely stopped when tab is hidden, game is over, or Reduce effects is on
+      const hasActiveTimedAnim =
+        panAnimRef.current !== null ||
+        transitions.size > 0 ||
+        moveAnimsRef.current.size > 0 ||
+        flashAnimsRef.current.length > 0 ||
+        evolutionPulsesRef.current.length > 0 ||
+        alertPulseAnimRef.current !== null ||
+        yeastWakeAnimsRef.current.size > 0 ||
+        pointersRef.current.size > 0;
 
-    rafId = requestAnimationFrame(render);
+      if (hasActiveTimedAnim) {
+        scheduleImmediateFrame();
+      } else if (!currentIsGameOver && !disableAmbient) {
+        scheduleAmbientFrame();
+      }
+    }
+
+    updateCanvasSize();
+    const resizeObserver = new ResizeObserver(updateCanvasSize);
+    resizeObserver.observe(canvas);
+    canvas.addEventListener('wheel', handleWheel, { passive: false });
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
-      cancelAnimationFrame(rafId);
+      isDestroyed = true;
+      requestRenderRef.current = null;
+      cancelScheduled();
       resizeObserver.disconnect();
       canvas.removeEventListener('wheel', handleWheel);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, []);
 
@@ -1912,6 +2170,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       gestureRef.current.prevPinchMidX = pinch.midX;
       gestureRef.current.prevPinchMidY = pinch.midY;
     }
+    requestRenderRef.current?.();
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -1940,11 +2199,15 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         const wy = (sy - height / 2) / cam.scale + cam.y;
         const axial = pixelToAxial(wx, wy, CONFIG.hexSize);
         const key = hexKey(axial.q, axial.r);
-        hoveredKeyRef.current = overStopChip
+        const nextHover = overStopChip
           ? null
           : propsRef.current.hexes.has(key)
             ? key
             : null;
+        if (nextHover !== hoveredKeyRef.current) {
+          hoveredKeyRef.current = nextHover;
+          requestRenderRef.current?.();
+        }
       }
       return;
     }
@@ -1965,6 +2228,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         cam.x -= dx / cam.scale;
         cam.y -= dy / cam.scale;
         clampCamera(cam);
+        requestRenderRef.current?.();
       }
     } else if (pointers.size >= 2) {
       panAnimRef.current = null;
@@ -1992,6 +2256,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       gestureRef.current.prevPinchDist = Math.max(1, pinch.dist);
       gestureRef.current.prevPinchMidX = pinch.midX;
       gestureRef.current.prevPinchMidY = pinch.midY;
+      requestRenderRef.current?.();
     }
   };
 
@@ -2028,6 +2293,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         );
         if (hitChip) {
           propsRef.current.onClearYeastTarget(hitChip.cellId);
+          requestRenderRef.current?.();
           return;
         }
       }
@@ -2050,10 +2316,14 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       gestureRef.current.prevPinchMidX = pinch.midX;
       gestureRef.current.prevPinchMidY = pinch.midY;
     }
+    requestRenderRef.current?.();
   };
 
   const handlePointerLeave = () => {
-    hoveredKeyRef.current = null;
+    if (hoveredKeyRef.current !== null) {
+      hoveredKeyRef.current = null;
+      requestRenderRef.current?.();
+    }
   };
 
   return (

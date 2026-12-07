@@ -1,23 +1,44 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { AlertPulseTarget, CameraFocusTarget, HexCanvas } from './HexCanvas';
-import { FeedbackModal } from './FeedbackModal';
-import { FieldGuide, GuideTabId } from './FieldGuide';
-import { SaveModal } from './SaveModal';
+import type { GuideTabId } from './FieldGuide';
 import { RivalChoice, StartScreen } from './StartScreen';
-import {
+import type {
   CoordProjector,
   TutorialAnchorSpec,
-  TutorialTipCard,
   TutorialTipId,
 } from './Tutorial';
-import { WelcomeModal } from './WelcomeModal';
 import {
   getInitialDevMode,
+  getInitialReduceEffects,
   hasSeenWelcome,
   markWelcomeSeen,
   persistDevMode,
+  persistReduceEffects,
 } from './testerTools';
-import { generateMap, generateRandomSeed } from './mapgen';
+import { GeneratedMap, generateMap, generateRandomSeed } from './mapgen';
+
+const LazyFieldGuide = React.lazy(() =>
+  import('./FieldGuide').then((m) => ({ default: m.FieldGuide }))
+);
+const LazyTutorialTipCard = React.lazy(() =>
+  import('./Tutorial').then((m) => ({ default: m.TutorialTipCard }))
+);
+const LazySaveModal = React.lazy(() =>
+  import('./SaveModal').then((m) => ({ default: m.SaveModal }))
+);
+const LazyFeedbackModal = React.lazy(() =>
+  import('./FeedbackModal').then((m) => ({ default: m.FeedbackModal }))
+);
+const LazyWelcomeModal = React.lazy(() =>
+  import('./WelcomeModal').then((m) => ({ default: m.WelcomeModal }))
+);
 import { advanceTurnsInstant, planRivalTurnActions } from './ai';
 import {
   deserializeGameState,
@@ -555,9 +576,28 @@ export default function App() {
     createInitialTutorialState()
   );
 
+  // Shared initial map so StartScreen backdrop and first match reuse the exact same terrain canvas
+  const [preparedMap, setPreparedMap] = useState<{
+    seed: number;
+    mapType: MapTypeId;
+    map: GeneratedMap;
+  }>(() => {
+    const seed = generateRandomSeed();
+    return {
+      seed,
+      mapType: initialChoices.mapType,
+      map: generateMap(seed, CONFIG.mapRadius, initialChoices.mapType),
+    };
+  });
+  const preparedMapConsumedRef = useRef<boolean>(false);
+
   const [gameState, setGameState] = useState<GameState>(() =>
-    startMatchWithOptions(
-      generateRandomSeed(),
+    createInitialGameState(
+      preparedMap.seed,
+      preparedMap.map.hexes,
+      preparedMap.map.nests,
+      preparedMap.map.playerCapitalCoord,
+      preparedMap.map.rivalCapitalCoord,
       initialChoices.playerMold,
       resolveRivalMold(initialChoices.playerMold, initialChoices.rivalChoice),
       initialChoices.difficulty,
@@ -569,6 +609,9 @@ export default function App() {
   const [focusTarget, setFocusTarget] = useState<CameraFocusTarget | null>(null);
   const [devMode, setDevMode] = useState<boolean>(() => getInitialDevMode());
   const [showDebug, setShowDebug] = useState<boolean>(() => getInitialDevMode());
+  const [reduceEffects, setReduceEffects] = useState<boolean>(() =>
+    getInitialReduceEffects()
+  );
   const [startView, setStartView] = useState<'welcome' | 'setup'>('welcome');
   const [showWelcome, setShowWelcome] = useState<boolean>(false);
   const [welcomeOpenedByPlay, setWelcomeOpenedByPlay] = useState<boolean>(false);
@@ -602,6 +645,27 @@ export default function App() {
     setDevMode(enabled);
     setShowDebug(enabled);
     persistDevMode(enabled);
+  }, []);
+
+  const handleToggleReduceEffects = useCallback((enabled: boolean) => {
+    setReduceEffects(enabled);
+    persistReduceEffects(enabled);
+  }, []);
+
+  const handleSelectMapType = useCallback((nextMapType: MapTypeId) => {
+    setSelectedMapType(nextMapType);
+    setPreparedMap((prev) => {
+      if (prev.mapType === nextMapType && !preparedMapConsumedRef.current) {
+        return prev;
+      }
+      const nextSeed = generateRandomSeed(prev.seed);
+      preparedMapConsumedRef.current = false;
+      return {
+        seed: nextSeed,
+        mapType: nextMapType,
+        map: generateMap(nextSeed, CONFIG.mapRadius, nextMapType),
+      };
+    });
   }, []);
 
   const handleLandingPlayPress = useCallback(() => {
@@ -752,16 +816,40 @@ export default function App() {
     cancelRivalPlayback();
     setShowEvolve(false);
     const resolvedRival = resolveRivalMold(selectedPlayerMold, rivalChoice);
-    const nextSeed = generateRandomSeed(gameStateRef.current.seed);
-    setGameState(
-      startMatchWithOptions(
-        nextSeed,
-        selectedPlayerMold,
-        resolvedRival,
-        selectedDifficulty,
-        selectedMapType
-      )
-    );
+    const canReusePrepared =
+      screen === 'start' &&
+      !preparedMapConsumedRef.current &&
+      preparedMap.mapType === selectedMapType;
+
+    let nextSeed: number;
+    if (canReusePrepared) {
+      preparedMapConsumedRef.current = true;
+      nextSeed = preparedMap.seed;
+      setGameState(
+        createInitialGameState(
+          preparedMap.seed,
+          preparedMap.map.hexes,
+          preparedMap.map.nests,
+          preparedMap.map.playerCapitalCoord,
+          preparedMap.map.rivalCapitalCoord,
+          selectedPlayerMold,
+          resolvedRival,
+          selectedDifficulty,
+          selectedMapType
+        )
+      );
+    } else {
+      nextSeed = generateRandomSeed(gameStateRef.current.seed);
+      setGameState(
+        startMatchWithOptions(
+          nextSeed,
+          selectedPlayerMold,
+          resolvedRival,
+          selectedDifficulty,
+          selectedMapType
+        )
+      );
+    }
     setTutorial(createInitialTutorialState());
     lastFocusedTipRef.current = null;
     lastRecordedLogKeyRef.current = '';
@@ -779,6 +867,8 @@ export default function App() {
     triggerMatchBanner();
   }, [
     cancelRivalPlayback,
+    screen,
+    preparedMap,
     selectedPlayerMold,
     rivalChoice,
     selectedDifficulty,
@@ -799,9 +889,19 @@ export default function App() {
     setShowFeedback(false);
     setSelectedKey(null);
     setSavesVersion((n) => n + 1);
+    // Prepare a fresh preview map for the next match if the previous one was already played
+    if (preparedMapConsumedRef.current) {
+      const nextSeed = generateRandomSeed(gameStateRef.current.seed);
+      preparedMapConsumedRef.current = false;
+      setPreparedMap({
+        seed: nextSeed,
+        mapType: selectedMapType,
+        map: generateMap(nextSeed, CONFIG.mapRadius, selectedMapType),
+      });
+    }
     setStartView('welcome');
     setScreen('start');
-  }, [cancelRivalPlayback, clearMatchBannerTimer]);
+  }, [cancelRivalPlayback, clearMatchBannerTimer, selectedMapType]);
 
   const handleLoadSavedState = useCallback(
     (loaded: GameState, label: string) => {
@@ -2213,12 +2313,14 @@ export default function App() {
     return (
       <>
         <StartScreen
+          previewMap={preparedMap.map}
           playerMold={selectedPlayerMold}
           rivalChoice={rivalChoice}
           difficulty={selectedDifficulty}
           mapType={selectedMapType}
           tutorialEnabled={tutorialEnabled}
           devMode={devMode}
+          reduceEffects={reduceEffects}
           autosave={startScreenAutosave}
           hasAnySaves={startScreenHasSaves}
           view={startView}
@@ -2227,7 +2329,7 @@ export default function App() {
           onSelectPlayerMold={handleSelectPlayerMold}
           onSelectRivalChoice={setRivalChoice}
           onSelectDifficulty={setSelectedDifficulty}
-          onSelectMapType={setSelectedMapType}
+          onSelectMapType={handleSelectMapType}
           onToggleTutorial={setTutorialEnabled}
           onToggleDevMode={handleToggleDevMode}
           onOpenFieldGuide={() => setShowFieldGuide(true)}
@@ -2235,31 +2337,43 @@ export default function App() {
           onOpenSaves={() => setShowSaves(true)}
           onStart={handleStartMatch}
         />
-        <SaveModal
-          open={showSaves}
-          mode="start"
-          currentState={null}
-          accentColor={startMoldDef.color}
-          accentTextColor={startMoldDef.textColor}
-          accentContrastText={startMoldDef.contrastText}
-          onLoadState={handleLoadSavedState}
-          onSavesChanged={() => setSavesVersion((n) => n + 1)}
-          onClose={() => setShowSaves(false)}
-        />
-        <FieldGuide
-          open={showFieldGuide}
-          playerMold={selectedPlayerMold}
-          currentMapType={selectedMapType}
-          onReopenWelcome={handleReopenWelcome}
-          onClose={() => setShowFieldGuide(false)}
-        />
-        <WelcomeModal
-          open={showWelcome}
-          accentColor={startMoldDef.color}
-          accentTextColor={startMoldDef.textColor}
-          accentContrastText={startMoldDef.contrastText}
-          onFinish={handleFinishWelcome}
-        />
+        {showSaves && (
+          <Suspense fallback={null}>
+            <LazySaveModal
+              open={showSaves}
+              mode="start"
+              currentState={null}
+              accentColor={startMoldDef.color}
+              accentTextColor={startMoldDef.textColor}
+              accentContrastText={startMoldDef.contrastText}
+              onLoadState={handleLoadSavedState}
+              onSavesChanged={() => setSavesVersion((n) => n + 1)}
+              onClose={() => setShowSaves(false)}
+            />
+          </Suspense>
+        )}
+        {showFieldGuide && (
+          <Suspense fallback={null}>
+            <LazyFieldGuide
+              open={showFieldGuide}
+              playerMold={selectedPlayerMold}
+              currentMapType={selectedMapType}
+              onReopenWelcome={handleReopenWelcome}
+              onClose={() => setShowFieldGuide(false)}
+            />
+          </Suspense>
+        )}
+        {showWelcome && (
+          <Suspense fallback={null}>
+            <LazyWelcomeModal
+              open={showWelcome}
+              accentColor={startMoldDef.color}
+              accentTextColor={startMoldDef.textColor}
+              accentContrastText={startMoldDef.contrastText}
+              onFinish={handleFinishWelcome}
+            />
+          </Suspense>
+        )}
       </>
     );
   }
@@ -2291,6 +2405,8 @@ export default function App() {
         projectCoordRef={projectCoordRef}
         canClearYeastTarget={!isRivalTurn && !gameState.isGameOver}
         onClearYeastTarget={handleClearYeastTargetById}
+        isGameOver={gameState.isGameOver}
+        reduceEffects={reduceEffects}
         onSelectHex={handleSelectHex}
       />
 
@@ -3399,16 +3515,18 @@ export default function App() {
 
       {/* Interactive Tutorial Tip Card (one at a time, never blocks pan/zoom) */}
       {visibleTutorialTip !== null && tutorialAnchor && (
-        <TutorialTipCard
-          tipId={visibleTutorialTip}
-          moldDef={playerMoldDef}
-          anchor={tutorialAnchor}
-          projectCoordRef={projectCoordRef}
-          headerRef={headerRef}
-          bottomHudRef={bottomHudRef}
-          onGotIt={handleTutorialGotIt}
-          onSkipTutorial={handleSkipTutorial}
-        />
+        <Suspense fallback={null}>
+          <LazyTutorialTipCard
+            tipId={visibleTutorialTip}
+            moldDef={playerMoldDef}
+            anchor={tutorialAnchor}
+            projectCoordRef={projectCoordRef}
+            headerRef={headerRef}
+            bottomHudRef={bottomHudRef}
+            onGotIt={handleTutorialGotIt}
+            onSkipTutorial={handleSkipTutorial}
+          />
+        </Suspense>
       )}
 
       {/* Evolution Traits Modal (3 columns: Digest, Defend, Disperse) */}
@@ -3601,20 +3719,26 @@ export default function App() {
       )}
 
       {/* Game Menu & Save / Load Modal */}
-      <SaveModal
-        open={showSaves}
-        mode="ingame"
-        currentState={gameState}
-        accentColor={playerMoldDef.color}
-        accentTextColor={playerMoldDef.textColor}
-        accentContrastText={playerMoldDef.contrastText}
-        onLoadState={handleLoadSavedState}
-        onSavesChanged={() => setSavesVersion((n) => n + 1)}
-        onReturnToMenu={handleChangeMold}
-        onOpenFeedback={() => setShowFeedback(true)}
-        onOpenFieldGuide={() => setShowFieldGuide(true)}
-        onClose={() => setShowSaves(false)}
-      />
+      {showSaves && (
+        <Suspense fallback={null}>
+          <LazySaveModal
+            open={showSaves}
+            mode="ingame"
+            currentState={gameState}
+            accentColor={playerMoldDef.color}
+            accentTextColor={playerMoldDef.textColor}
+            accentContrastText={playerMoldDef.contrastText}
+            onLoadState={handleLoadSavedState}
+            onSavesChanged={() => setSavesVersion((n) => n + 1)}
+            onReturnToMenu={handleChangeMold}
+            onOpenFeedback={() => setShowFeedback(true)}
+            onOpenFieldGuide={() => setShowFieldGuide(true)}
+            reduceEffects={reduceEffects}
+            onToggleReduceEffects={handleToggleReduceEffects}
+            onClose={() => setShowSaves(false)}
+          />
+        </Suspense>
+      )}
 
       {/* Victory / Defeat Endgame Panel */}
       {gameState.isGameOver && gameOverSummary && (
@@ -3718,32 +3842,44 @@ export default function App() {
       )}
 
       {/* Field Guide, Welcome Replay & Feedback Sheets */}
-      <FieldGuide
-        open={showFieldGuide}
-        playerMold={gameState.playerMold}
-        currentMapType={gameState.mapType}
-        initialTab={fieldGuideInitialTab}
-        onReopenWelcome={handleReopenWelcome}
-        onClose={() => {
-          setShowFieldGuide(false);
-          setFieldGuideInitialTab(undefined);
-        }}
-      />
-      <WelcomeModal
-        open={showWelcome}
-        accentColor={playerMoldDef.color}
-        accentTextColor={playerMoldDef.textColor}
-        accentContrastText={playerMoldDef.contrastText}
-        onFinish={handleFinishWelcome}
-      />
-      <FeedbackModal
-        open={showFeedback}
-        gameState={gameState}
-        logLines={logHistory.map((e) => `T${e.turn}: ${e.text}`)}
-        accentColor={playerMoldDef.color}
-        accentContrastText={playerMoldDef.contrastText}
-        onClose={() => setShowFeedback(false)}
-      />
+      {showFieldGuide && (
+        <Suspense fallback={null}>
+          <LazyFieldGuide
+            open={showFieldGuide}
+            playerMold={gameState.playerMold}
+            currentMapType={gameState.mapType}
+            initialTab={fieldGuideInitialTab}
+            onReopenWelcome={handleReopenWelcome}
+            onClose={() => {
+              setShowFieldGuide(false);
+              setFieldGuideInitialTab(undefined);
+            }}
+          />
+        </Suspense>
+      )}
+      {showWelcome && (
+        <Suspense fallback={null}>
+          <LazyWelcomeModal
+            open={showWelcome}
+            accentColor={playerMoldDef.color}
+            accentTextColor={playerMoldDef.textColor}
+            accentContrastText={playerMoldDef.contrastText}
+            onFinish={handleFinishWelcome}
+          />
+        </Suspense>
+      )}
+      {showFeedback && (
+        <Suspense fallback={null}>
+          <LazyFeedbackModal
+            open={showFeedback}
+            gameState={gameState}
+            logLines={logHistory.map((e) => `T${e.turn}: ${e.text}`)}
+            accentColor={playerMoldDef.color}
+            accentContrastText={playerMoldDef.contrastText}
+            onClose={() => setShowFeedback(false)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

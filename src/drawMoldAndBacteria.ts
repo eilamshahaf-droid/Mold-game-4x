@@ -1888,7 +1888,8 @@ function drawOrganicMyceliumThreads(
   colony: ColonyId,
   mold: MoldId,
   size: number,
-  hasHyphalFusion: boolean
+  hasHyphalFusion: boolean,
+  subsetKeys?: ReadonlySet<string>
 ): void {
   const pal = MOLD_PALETTES[mold];
 
@@ -1896,7 +1897,16 @@ function drawOrganicMyceliumThreads(
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  for (const hex of hexes.values()) {
+  const hexIterable: Iterable<HexTile> = subsetKeys
+    ? (function* () {
+        for (const k of subsetKeys) {
+          const h = hexes.get(k);
+          if (h) yield h;
+        }
+      })()
+    : hexes.values();
+
+  for (const hex of hexIterable) {
     if (
       hex.owner !== colony ||
       hex.terrain === 'counter' ||
@@ -2080,7 +2090,8 @@ function drawStaticTerritoryBordersAndBattleLines(
   animatingKeys: ReadonlySet<string>,
   size: number,
   playerMold: MoldId,
-  rivalMold: MoldId
+  rivalMold: MoldId,
+  subsetKeys?: ReadonlySet<string>
 ): void {
   const playerPal = MOLD_PALETTES[playerMold];
   const rivalPal = MOLD_PALETTES[rivalMold];
@@ -2091,7 +2102,16 @@ function drawStaticTerritoryBordersAndBattleLines(
   };
   const battleEdges: Array<{ pts: Array<{ x: number; y: number }>; seed: number }> = [];
 
-  for (const hex of hexes.values()) {
+  const hexIterable: Iterable<HexTile> = subsetKeys
+    ? (function* () {
+        for (const k of subsetKeys) {
+          const h = hexes.get(k);
+          if (h) yield h;
+        }
+      })()
+    : hexes.values();
+
+  for (const hex of hexIterable) {
     if (hex.owner === null || animatingKeys.has(hex.key)) continue;
     const isBridge = hex.terrain === 'counter';
     for (let i = 0; i < 6; i++) {
@@ -2333,6 +2353,180 @@ export function renderStaticMoldCanvas(
 
   ctx.restore();
   return canvas;
+}
+
+/**
+ * Incrementally updates the cached static mold canvas ONLY around the changed hexes
+ * (plus a 2-hex margin clip rect) instead of rebuilding the entire 2287x2287 canvas.
+ * Draws local hexes within a 3-hex neighborhood into the 2-hex clip rect so fuzzy petals
+ * and wobbly borders at the clip edge remain completely seamless.
+ */
+export function updateStaticMoldCanvasRegion(
+  canvas: HTMLCanvasElement,
+  hexes: Map<string, HexTile>,
+  dirtyHexKeys: Iterable<string>,
+  animatingKeys: ReadonlySet<string>,
+  playerCapitalCoord: AxialCoord,
+  rivalCapitalCoord: AxialCoord,
+  playerTraits: readonly TraitId[],
+  rivalTraits: readonly TraitId[],
+  playerMold: MoldId = 'penicillium',
+  rivalMold: MoldId = 'neurospora'
+): void {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  // Expand dirty hexes to a 2-hex clip neighborhood, and 3-hex draw neighborhood for seamless edge bleed
+  const clipKeys = new Set<string>();
+  const drawKeys = new Set<string>();
+  const frontier: Array<{ hex: HexTile; depth: number }> = [];
+
+  for (const key of dirtyHexKeys) {
+    const hex = hexes.get(key);
+    if (!hex || drawKeys.has(key)) continue;
+    clipKeys.add(key);
+    drawKeys.add(key);
+    frontier.push({ hex, depth: 0 });
+  }
+  if (clipKeys.size === 0) return;
+
+  let head = 0;
+  while (head < frontier.length) {
+    const { hex, depth } = frontier[head++];
+    if (depth >= 3) continue;
+    for (const dir of HEX_DIRECTIONS) {
+      const nKey = hexKey(hex.q + dir.q, hex.r + dir.r);
+      if (drawKeys.has(nKey)) continue;
+      const neighbor = hexes.get(nKey);
+      if (!neighbor) continue;
+      drawKeys.add(nKey);
+      if (depth + 1 <= 2) {
+        clipKeys.add(nKey);
+      }
+      frontier.push({ hex: neighbor, depth: depth + 1 });
+    }
+  }
+
+  const size = CONFIG.hexSize;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const key of clipKeys) {
+    const hex = hexes.get(key);
+    if (!hex) continue;
+    const pt = axialToPixel(hex.q, hex.r, size);
+    if (pt.x < minX) minX = pt.x;
+    if (pt.x > maxX) maxX = pt.x;
+    if (pt.y < minY) minY = pt.y;
+    if (pt.y > maxY) maxY = pt.y;
+  }
+  if (!Number.isFinite(minX)) return;
+
+  // Pad world bounds to encompass fuzzy petals, outer borders, and organic thread overhangs
+  const worldPad = size * 1.45;
+  const px0 = Math.max(
+    0,
+    Math.floor((minX - worldPad + TERRAIN_WORLD_HALF) * TERRAIN_PIXEL_SCALE)
+  );
+  const py0 = Math.max(
+    0,
+    Math.floor((minY - worldPad + TERRAIN_WORLD_HALF) * TERRAIN_PIXEL_SCALE)
+  );
+  const px1 = Math.min(
+    TERRAIN_CANVAS_SIZE,
+    Math.ceil((maxX + worldPad + TERRAIN_WORLD_HALF) * TERRAIN_PIXEL_SCALE)
+  );
+  const py1 = Math.min(
+    TERRAIN_CANVAS_SIZE,
+    Math.ceil((maxY + worldPad + TERRAIN_WORLD_HALF) * TERRAIN_PIXEL_SCALE)
+  );
+  const pw = px1 - px0;
+  const ph = py1 - py0;
+  if (pw <= 0 || ph <= 0) return;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(px0, py0, pw, ph);
+  ctx.clip();
+  ctx.clearRect(px0, py0, pw, ph);
+
+  ctx.scale(TERRAIN_PIXEL_SCALE, TERRAIN_PIXEL_SCALE);
+  ctx.translate(TERRAIN_WORLD_HALF, TERRAIN_WORLD_HALF);
+
+  for (const key of drawKeys) {
+    const hex = hexes.get(key);
+    if (!hex || hex.owner === null || animatingKeys.has(hex.key)) continue;
+    const capCoord =
+      hex.owner === 'player' ? playerCapitalCoord : rivalCapitalCoord;
+    const traits = hex.owner === 'player' ? playerTraits : rivalTraits;
+    const mold = hex.owner === 'player' ? playerMold : rivalMold;
+    drawFuzzyMoldHex(
+      ctx,
+      hex,
+      hexes,
+      size,
+      1,
+      hex.owner,
+      capCoord,
+      traits,
+      mold
+    );
+  }
+
+  drawOrganicMyceliumThreads(
+    ctx,
+    hexes,
+    animatingKeys,
+    'player',
+    playerMold,
+    size,
+    playerTraits.includes('hyphal_fusion'),
+    drawKeys
+  );
+  drawOrganicMyceliumThreads(
+    ctx,
+    hexes,
+    animatingKeys,
+    'rival',
+    rivalMold,
+    size,
+    rivalTraits.includes('hyphal_fusion'),
+    drawKeys
+  );
+
+  if (playerTraits.includes('rhizomorph_cords')) {
+    drawRhizomorphCords(
+      ctx,
+      hexes,
+      animatingKeys,
+      'player',
+      playerCapitalCoord,
+      size
+    );
+  }
+  if (rivalTraits.includes('rhizomorph_cords')) {
+    drawRhizomorphCords(
+      ctx,
+      hexes,
+      animatingKeys,
+      'rival',
+      rivalCapitalCoord,
+      size
+    );
+  }
+
+  drawStaticTerritoryBordersAndBattleLines(
+    ctx,
+    hexes,
+    animatingKeys,
+    size,
+    playerMold,
+    rivalMold,
+    drawKeys
+  );
+
+  ctx.restore();
 }
 
 /**

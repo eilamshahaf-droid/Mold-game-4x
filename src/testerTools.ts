@@ -12,6 +12,25 @@ export const BUILD_VERSION_SHORT = '0.9';
 
 const DEV_MODE_STORAGE_KEY = 'mold_city_dev_mode_v1';
 const WELCOME_SEEN_STORAGE_KEY = 'mold_city_welcome_seen_v1';
+const REDUCE_EFFECTS_STORAGE_KEY = 'mold_city_reduce_effects_v1';
+
+export function getInitialReduceEffects(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(REDUCE_EFFECTS_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function persistReduceEffects(enabled: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(REDUCE_EFFECTS_STORAGE_KEY, enabled ? '1' : '0');
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 export function getInitialDevMode(): boolean {
   if (typeof window === 'undefined') return false;

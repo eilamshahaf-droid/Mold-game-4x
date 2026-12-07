@@ -1604,6 +1604,38 @@ export interface TerrainRenderOptions {
   lowDetail?: boolean;
 }
 
+const MAX_TERRAIN_CACHE_ENTRIES = 4;
+const terrainCanvasCache = new Map<string, HTMLCanvasElement>();
+
+/**
+ * Returns a cached offscreen terrain canvas for this map & detail level,
+ * building it once on first request and reusing it across screens (e.g. StartScreen -> Game).
+ */
+export function getCachedTerrainCanvas(
+  hexes: Map<string, HexTile>,
+  options: TerrainRenderOptions = {}
+): HTMLCanvasElement {
+  const lowDetail = options.lowDetail ?? false;
+  const cacheKey = `${computeTerrainSignature(hexes)}:${lowDetail ? 'low' : 'full'}`;
+  const existing = terrainCanvasCache.get(cacheKey);
+  if (existing) {
+    // Refresh LRU order
+    terrainCanvasCache.delete(cacheKey);
+    terrainCanvasCache.set(cacheKey, existing);
+    return existing;
+  }
+
+  const built = renderStaticTerrainCanvas(hexes, { lowDetail });
+  terrainCanvasCache.set(cacheKey, built);
+  if (terrainCanvasCache.size > MAX_TERRAIN_CACHE_ENTRIES) {
+    const oldestKey = terrainCanvasCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      terrainCanvasCache.delete(oldestKey);
+    }
+  }
+  return built;
+}
+
 /**
  * Bakes the entire continuous bread landscape once into an offscreen HTMLCanvasElement.
  * Layer order:

@@ -17,3 +17,38 @@ body,
   overscroll-behavior: none;
   -webkit-tap-highlight-color: transparent;
 }
+
+@keyframes moldBackdropDrift {
+  0% {
+    transform: translate3d(-4%, -2.5%, 0) scale(1.16);
+  }
+  25% {
+    transform: translate3d(3.5%, -3.5%, 0) scale(1.18);
+  }
+  50% {
+    transform: translate3d(4%, 3%, 0) scale(1.15);
+  }
+  75% {
+    transform: translate3d(-3.5%, 3.5%, 0) scale(1.17);
+  }
+  100% {
+    transform: translate3d(-4%, -2.5%, 0) scale(1.16);
+  }
+}
+
+.mold-backdrop-drift {
+  animation: moldBackdropDrift 96s ease-in-out infinite;
+  will-change: transform;
+}
+
+.mold-backdrop-drift-paused {
+  animation: none;
+  transform: translate3d(0, 0, 0) scale(1.16);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mold-backdrop-drift {
+    animation: none;
+    transform: translate3d(0, 0, 0) scale(1.16);
+  }
+}

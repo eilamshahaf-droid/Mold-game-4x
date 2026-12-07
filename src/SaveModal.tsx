@@ -33,6 +33,8 @@ interface SaveModalProps {
   onReturnToMenu?: () => void;
   onOpenFeedback?: () => void;
   onOpenFieldGuide?: () => void;
+  reduceEffects?: boolean;
+  onToggleReduceEffects?: (enabled: boolean) => void;
   onClose: () => void;
 }
 
@@ -64,6 +66,8 @@ export const SaveModal: React.FC<SaveModalProps> = ({
   onReturnToMenu,
   onOpenFeedback,
   onOpenFieldGuide,
+  reduceEffects = false,
+  onToggleReduceEffects,
   onClose,
 }) => {
   const [store, setStore] = useState<SaveStoreMap>(() => loadSaveStore());
@@ -314,6 +318,40 @@ export const SaveModal: React.FC<SaveModalProps> = ({
             >
               {feedback.text}
             </div>
+          )}
+
+          {mode === 'ingame' && onToggleReduceEffects && (
+            <section className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#151b28] px-3 py-2.5">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-100">
+                  Reduce effects
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  Turns off ambient spores, breathing, and water shimmer to save battery.
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={reduceEffects}
+                onClick={() => onToggleReduceEffects(!reduceEffects)}
+                className="relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors"
+                style={{
+                  backgroundColor: reduceEffects
+                    ? accentColor
+                    : 'rgba(255, 255, 255, 0.12)',
+                  borderColor: reduceEffects
+                    ? accentColor
+                    : 'rgba(255, 255, 255, 0.2)',
+                }}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                    reduceEffects ? 'translate-x-5.5' : 'translate-x-0.5'
+                  }`}
+                />
+              </button>
+            </section>
           )}
 
           {/* Autosave Slot */}

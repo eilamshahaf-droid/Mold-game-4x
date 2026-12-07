@@ -1,9 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { generateMap, generateRandomSeed } from './mapgen';
-import {
-  TERRAIN_WORLD_HALF,
-  renderStaticTerrainCanvas,
-} from './drawTerrain';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import type { GeneratedMap } from './mapgen';
+import { getCachedTerrainCanvas } from './drawTerrain';
 import {
   drawMoldPatchPreview,
   renderStaticMoldCanvas,
@@ -20,19 +17,24 @@ import {
   getMapTypeDefinition,
   getMoldDefinition,
 } from './rules';
-import { HowToPlayModal } from './Tutorial';
 import { SaveRecord, formatSavedTimestamp } from './saves';
 import { BUILD_VERSION_LABEL } from './testerTools';
+
+const LazyHowToPlayModal = React.lazy(() =>
+  import('./Tutorial').then((m) => ({ default: m.HowToPlayModal }))
+);
 
 export type RivalChoice = 'random' | MoldId;
 
 interface StartScreenProps {
+  previewMap: GeneratedMap;
   playerMold: MoldId;
   rivalChoice: RivalChoice;
   difficulty: DifficultyId;
   mapType: MapTypeId;
   tutorialEnabled: boolean;
   devMode: boolean;
+  reduceEffects?: boolean;
   autosave: SaveRecord | null;
   hasAnySaves: boolean;
   view: 'welcome' | 'setup';
@@ -50,17 +52,20 @@ interface StartScreenProps {
   onStart: () => void;
 }
 
+const BACKDROP_BAKE_SIZE = 960;
+
+/**
+ * Renders the shared map terrain + starting molds ONCE into a pre-blurred static image,
+ * then drifts that image slowly using a GPU-composited CSS transform (zero per-frame canvas work,
+ * zero runtime CSS blur filter).
+ */
 const DriftingMapBackdrop: React.FC<{
+  previewMap: GeneratedMap;
   playerMold: MoldId;
   rivalChoice: RivalChoice;
-  mapType: MapTypeId;
-}> = ({ playerMold, rivalChoice, mapType }) => {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const previewSeedRef = useRef<number>(generateRandomSeed());
-
-  const previewMap = useMemo(() => {
-    return generateMap(previewSeedRef.current, CONFIG.mapRadius, mapType);
-  }, [mapType]);
+  reduceEffects?: boolean;
+}> = ({ previewMap, playerMold, rivalChoice, reduceEffects = false }) => {
+  const [backdropSrc, setBackdropSrc] = useState<string | null>(null);
 
   const previewRivalMold: MoldId = useMemo(() => {
     if (rivalChoice !== 'random' && rivalChoice !== playerMold) {
@@ -69,17 +74,13 @@ const DriftingMapBackdrop: React.FC<{
     return MOLD_ORDER.find((m) => m !== playerMold) ?? 'neurospora';
   }, [playerMold, rivalChoice]);
 
-  const terrainCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const moldCanvasRef = useRef<HTMLCanvasElement | null>(null);
-
   useEffect(() => {
-    terrainCanvasRef.current = renderStaticTerrainCanvas(previewMap.hexes);
-  }, [previewMap]);
-
-  useEffect(() => {
+    const terrainCanvas = getCachedTerrainCanvas(previewMap.hexes, {
+      lowDetail: false,
+    });
     const pTrait = CONFIG.molds[playerMold].startingTrait;
     const rTrait = CONFIG.molds[previewRivalMold].startingTrait;
-    moldCanvasRef.current = renderStaticMoldCanvas(
+    const moldCanvas = renderStaticMoldCanvas(
       previewMap.hexes,
       new Set<string>(),
       previewMap.playerCapitalCoord,
@@ -89,99 +90,90 @@ const DriftingMapBackdrop: React.FC<{
       playerMold,
       previewRivalMold
     );
+
+    const out = document.createElement('canvas');
+    out.width = BACKDROP_BAKE_SIZE;
+    out.height = BACKDROP_BAKE_SIZE;
+    const bCtx = out.getContext('2d', { alpha: false });
+    if (!bCtx) return;
+
+    bCtx.fillStyle = CONFIG.colors.background;
+    bCtx.fillRect(0, 0, BACKDROP_BAKE_SIZE, BACKDROP_BAKE_SIZE);
+
+    // Crop slightly inward from the outer void margin so the bread fills the viewport
+    const cropPad = Math.round(terrainCanvas.width * 0.14);
+    const cropSpan = terrainCanvas.width - cropPad * 2;
+    const supportsFilter = typeof bCtx.filter === 'string';
+
+    bCtx.save();
+    if (supportsFilter) {
+      bCtx.filter = 'blur(7px) brightness(0.58) saturate(1.08)';
+      bCtx.drawImage(
+        terrainCanvas,
+        cropPad,
+        cropPad,
+        cropSpan,
+        cropSpan,
+        0,
+        0,
+        BACKDROP_BAKE_SIZE,
+        BACKDROP_BAKE_SIZE
+      );
+      bCtx.drawImage(
+        moldCanvas,
+        cropPad,
+        cropPad,
+        cropSpan,
+        cropSpan,
+        0,
+        0,
+        BACKDROP_BAKE_SIZE,
+        BACKDROP_BAKE_SIZE
+      );
+    } else {
+      // Fallback for engines without Canvas2D filter: downsample & upscale for smooth blur
+      const small = document.createElement('canvas');
+      small.width = 160;
+      small.height = 160;
+      const sCtx = small.getContext('2d', { alpha: false });
+      if (sCtx) {
+        sCtx.fillStyle = CONFIG.colors.background;
+        sCtx.fillRect(0, 0, 160, 160);
+        sCtx.drawImage(terrainCanvas, cropPad, cropPad, cropSpan, cropSpan, 0, 0, 160, 160);
+        sCtx.drawImage(moldCanvas, cropPad, cropPad, cropSpan, cropSpan, 0, 0, 160, 160);
+        bCtx.imageSmoothingEnabled = true;
+        bCtx.drawImage(small, 0, 0, BACKDROP_BAKE_SIZE, BACKDROP_BAKE_SIZE);
+        bCtx.fillStyle = 'rgba(11, 13, 18, 0.42)';
+        bCtx.fillRect(0, 0, BACKDROP_BAKE_SIZE, BACKDROP_BAKE_SIZE);
+      }
+    }
+    bCtx.restore();
+
+    setBackdropSrc(out.toDataURL('image/jpeg', 0.84));
   }, [previewMap, playerMold, previewRivalMold]);
 
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d', { alpha: false });
-    if (!ctx) return;
-
-    const prefersReducedMotion =
-      typeof window !== 'undefined' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-    let width = 1;
-    let height = 1;
-    let dpr = 1;
-
-    const resize = () => {
-      const rect = canvas.getBoundingClientRect();
-      width = Math.max(1, Math.round(rect.width));
-      height = Math.max(1, Math.round(rect.height));
-      dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-      canvas.width = Math.round(width * dpr);
-      canvas.height = Math.round(height * dpr);
-    };
-
-    resize();
-    const ro = new ResizeObserver(resize);
-    ro.observe(canvas);
-
-    let rafId = 0;
-    const startMs = performance.now();
-
-    const draw = (now: number) => {
-      const elapsedSec = prefersReducedMotion ? 0 : (now - startMs) / 1000;
-      const driftRadius = 190;
-      const speedRad = CONFIG.startScreenDriftSpeedPxPerSec / driftRadius;
-      const camX = Math.sin(elapsedSec * speedRad) * driftRadius;
-      const camY = Math.cos(elapsedSec * speedRad * 0.73) * driftRadius * 0.78;
-      const scale = Math.max(width, height) / (TERRAIN_WORLD_HALF * 1.18);
-
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.fillStyle = CONFIG.colors.background;
-      ctx.fillRect(0, 0, width, height);
-
-      ctx.save();
-      ctx.translate(width / 2, height / 2);
-      ctx.scale(scale, scale);
-      ctx.translate(-camX, -camY);
-
-      if (terrainCanvasRef.current) {
-        ctx.drawImage(
-          terrainCanvasRef.current,
-          -TERRAIN_WORLD_HALF,
-          -TERRAIN_WORLD_HALF,
-          TERRAIN_WORLD_HALF * 2,
-          TERRAIN_WORLD_HALF * 2
-        );
-      }
-      if (moldCanvasRef.current) {
-        ctx.drawImage(
-          moldCanvasRef.current,
-          -TERRAIN_WORLD_HALF,
-          -TERRAIN_WORLD_HALF,
-          TERRAIN_WORLD_HALF * 2,
-          TERRAIN_WORLD_HALF * 2
-        );
-      }
-      ctx.restore();
-
-      if (!prefersReducedMotion) {
-        rafId = requestAnimationFrame(draw);
-      }
-    };
-
-    rafId = requestAnimationFrame(draw);
-    return () => {
-      cancelAnimationFrame(rafId);
-      ro.disconnect();
-    };
-  }, []);
-
   return (
-    <div className="pointer-events-none fixed inset-0 overflow-hidden" aria-hidden="true">
-      <canvas
-        ref={canvasRef}
-        className="h-full w-full scale-105 blur-[7px] brightness-[0.58] saturate-[1.08]"
-      />
+    <div className="pointer-events-none fixed inset-0 overflow-hidden bg-[#0b0d12]" aria-hidden="true">
+      {backdropSrc && (
+        <img
+          src={backdropSrc}
+          alt=""
+          decoding="async"
+          className={`h-full w-full object-cover ${
+            reduceEffects ? 'mold-backdrop-drift-paused' : 'mold-backdrop-drift'
+          }`}
+        />
+      )}
       <div className="absolute inset-0 bg-gradient-to-b from-[#0b0d12]/72 via-[#0b0d12]/58 to-[#0b0d12]/88" />
     </div>
   );
 };
 
-const MoldPatchCanvas: React.FC<{ mold: MoldId }> = ({ mold }) => {
+const MoldPatchCanvas: React.FC<{
+  mold: MoldId;
+  isSelected: boolean;
+  reduceEffects?: boolean;
+}> = ({ mold, isSelected, reduceEffects = false }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
@@ -193,40 +185,80 @@ const MoldPatchCanvas: React.FC<{ mold: MoldId }> = ({ mold }) => {
     const prefersReducedMotion =
       typeof window !== 'undefined' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const shouldAnimate = isSelected && !reduceEffects && !prefersReducedMotion;
 
     let rafId = 0;
+    let timerId = 0;
+    let isDestroyed = false;
     let width = 88;
     let height = 56;
     let dpr = 1;
+
+    const cancelScheduled = () => {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      if (timerId) {
+        window.clearTimeout(timerId);
+        timerId = 0;
+      }
+    };
+
+    const drawFrame = (now: number) => {
+      rafId = 0;
+      if (isDestroyed) return;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, width, height);
+      drawMoldPatchPreview(ctx, mold, width, height, now, !shouldAnimate);
+
+      if (shouldAnimate && !document.hidden) {
+        // Animate only the selected mold preview, capped at 20 fps (~50 ms)
+        timerId = window.setTimeout(() => {
+          timerId = 0;
+          if (!isDestroyed && !document.hidden && !rafId) {
+            rafId = requestAnimationFrame(drawFrame);
+          }
+        }, 50);
+      }
+    };
+
+    const scheduleNow = () => {
+      if (isDestroyed) return;
+      cancelScheduled();
+      rafId = requestAnimationFrame(drawFrame);
+    };
 
     const resize = () => {
       const rect = canvas.getBoundingClientRect();
       width = Math.max(48, Math.round(rect.width));
       height = Math.max(40, Math.round(rect.height));
-      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      dpr = Math.min(window.devicePixelRatio || 1, 1.5);
       canvas.width = Math.round(width * dpr);
       canvas.height = Math.round(height * dpr);
+      scheduleNow();
+    };
+
+    const handleVisibility = () => {
+      if (document.hidden) {
+        cancelScheduled();
+      } else if (shouldAnimate) {
+        scheduleNow();
+      }
     };
 
     resize();
     const ro = new ResizeObserver(resize);
     ro.observe(canvas);
+    document.addEventListener('visibilitychange', handleVisibility);
 
-    const render = (now: number) => {
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, width, height);
-      drawMoldPatchPreview(ctx, mold, width, height, now, prefersReducedMotion);
-      if (!prefersReducedMotion) {
-        rafId = requestAnimationFrame(render);
-      }
-    };
-
-    rafId = requestAnimationFrame(render);
     return () => {
-      cancelAnimationFrame(rafId);
+      isDestroyed = true;
+      cancelScheduled();
       ro.disconnect();
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [mold]);
+  }, [mold, isSelected, reduceEffects]);
 
   return (
     <canvas
@@ -287,12 +319,14 @@ function getMoldGuideEntry(moldId: MoldId): MoldGuideEntry {
 }
 
 export const StartScreen: React.FC<StartScreenProps> = ({
+  previewMap,
   playerMold,
   rivalChoice,
   difficulty,
   mapType,
   tutorialEnabled,
   devMode,
+  reduceEffects = false,
   autosave,
   hasAnySaves,
   view,
@@ -372,15 +406,16 @@ export const StartScreen: React.FC<StartScreenProps> = ({
     onChangeView('setup');
   };
 
-  if (view === 'welcome') {
-    return (
-      <div className="relative h-dvh w-screen overflow-hidden bg-[#0b0d12] font-sans text-slate-100">
-        <DriftingMapBackdrop
-          playerMold={playerMold}
-          rivalChoice={rivalChoice}
-          mapType={mapType}
-        />
+  return (
+    <div className="relative h-dvh w-screen overflow-hidden bg-[#0b0d12] font-sans text-slate-100">
+      <DriftingMapBackdrop
+        previewMap={previewMap}
+        playerMold={playerMold}
+        rivalChoice={rivalChoice}
+        reduceEffects={reduceEffects}
+      />
 
+      {view === 'welcome' ? (
         <main className="relative z-10 flex h-full w-full flex-col overflow-y-auto px-3.5 py-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:px-6 sm:py-6">
           <div className="mx-auto flex w-full max-w-2xl flex-col gap-5">
             {/* Hero Opening Cover Card */}
@@ -559,7 +594,11 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                           : 'rgba(255, 255, 255, 0.12)',
                       }}
                     >
-                      <MoldPatchCanvas mold={moldId} />
+                      <MoldPatchCanvas
+                        mold={moldId}
+                        isSelected={isCurrent}
+                        reduceEffects={reduceEffects}
+                      />
 
                       <div className="flex items-baseline justify-between gap-2 pt-0.5">
                         <span
@@ -611,36 +650,8 @@ export const StartScreen: React.FC<StartScreenProps> = ({
             </footer>
           </div>
         </main>
-
-        {devToast && (
-          <div
-            role="status"
-            className="pointer-events-none fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-full border border-white/20 bg-[#121826]/95 px-4 py-2 text-xs font-semibold text-white shadow-2xl backdrop-blur-md"
-          >
-            {devToast}
-          </div>
-        )}
-
-        <HowToPlayModal
-          open={showHowToPlay}
-          accentColor={selectedMoldDef.color}
-          accentTextColor={selectedMoldDef.textColor}
-          accentContrastText={selectedMoldDef.contrastText}
-          onClose={() => setShowHowToPlay(false)}
-        />
-      </div>
-    );
-  }
-
-  return (
-    <div className="relative h-dvh w-screen overflow-hidden bg-[#0b0d12] font-sans text-slate-100">
-      <DriftingMapBackdrop
-        playerMold={playerMold}
-        rivalChoice={rivalChoice}
-        mapType={mapType}
-      />
-
-      <main className="relative z-10 flex h-full w-full flex-col overflow-y-auto px-3.5 py-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:px-6 sm:py-7">
+      ) : (
+        <main className="relative z-10 flex h-full w-full flex-col overflow-y-auto px-3.5 py-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:px-6 sm:py-7">
         <div className="mx-auto flex w-full max-w-lg flex-1 flex-col justify-between gap-4">
           {/* Header with quick return to Opening Screen & Mold Guide */}
           <header className="relative flex items-center justify-center pt-1 text-center">
@@ -689,7 +700,11 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                         : undefined
                     }
                   >
-                    <MoldPatchCanvas mold={moldId} />
+                    <MoldPatchCanvas
+                      mold={moldId}
+                      isSelected={selected}
+                      reduceEffects={reduceEffects}
+                    />
 
                     <div className="flex items-baseline justify-between gap-1.5 pt-0.5">
                       <span
@@ -985,7 +1000,8 @@ export const StartScreen: React.FC<StartScreenProps> = ({
             </div>
           </div>
         </div>
-      </main>
+        </main>
+      )}
 
       {devToast && (
         <div
@@ -996,13 +1012,17 @@ export const StartScreen: React.FC<StartScreenProps> = ({
         </div>
       )}
 
-      <HowToPlayModal
-        open={showHowToPlay}
-        accentColor={selectedMoldDef.color}
-        accentTextColor={selectedMoldDef.textColor}
-        accentContrastText={selectedMoldDef.contrastText}
-        onClose={() => setShowHowToPlay(false)}
-      />
+      {showHowToPlay && (
+        <Suspense fallback={null}>
+          <LazyHowToPlayModal
+            open={showHowToPlay}
+            accentColor={selectedMoldDef.color}
+            accentTextColor={selectedMoldDef.textColor}
+            accentContrastText={selectedMoldDef.contrastText}
+            onClose={() => setShowHowToPlay(false)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };
