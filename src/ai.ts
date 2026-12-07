@@ -1,4 +1,5 @@
 import {
+  AxialCoord,
   BacteriaNest,
   BacteriaSwarm,
   CONFIG,
@@ -9,8 +10,6 @@ import {
   HexTile,
   TRAIT_ORDER,
   TraitId,
-  YeastCell,
-  YeastMode,
   applyRivalStartOfTurn,
   attackBacteriaForColony,
   buildDistrictForColony,
@@ -18,16 +17,13 @@ import {
   calculateTurnIncomeForColony,
   canAttackHexForColony,
   canBuildDistrictOnHexForColony,
-  canRaiseYeastForColony,
-  canSetYeastTargetHex,
-  canWakeYeastForColony,
+  canSpreadYeastForColony,
   claimHexForColony,
   conquerHexForColony,
   countColonyAntibioticSourcesInRange,
   countColonyHexes,
   countColonyHexesTouchingTerrain,
   countNeighborOwners,
-  findColonyStarterHex,
   finishTurnAfterRival,
   getClaimCostForHex,
   getClaimableHexKeysForColony,
@@ -42,24 +38,14 @@ import {
   getRivalAttacksPerTurn,
   getTerrainYieldForColony,
   getTraitCurrentCost,
-  getYeastPlannedPath,
-  getYeastReachableHexKeys,
-  hasColonyStarter,
+  hasAdjacentColonyLeech,
   hasColonyTrait,
-  hasFireWaker,
   hexDistance,
   hexKey,
   isColonyWithinDistance,
-  isDigestibleTerrainForYeast,
   isHabitableForColony,
-  isHexInColonyAntibioticRange,
   isTier2Unlocked,
-  moveYeastCellForColony,
-  planDormantYeastRoute,
-  raiseYeastForColony,
-  setYeastModeForColony,
-  setYeastTargetForColony,
-  wakeYeastCellForColony,
+  spreadYeastForColony,
 } from './rules';
 
 interface ResourceWeights {
@@ -83,24 +69,13 @@ interface PlannedConquestInfo {
   unlockableByLeech: boolean;
 }
 
-interface YeastPlan {
-  targetKey: string;
-  mode: YeastMode;
-  score: number;
-  dist: number;
-  unlocksConquestNow: boolean;
-}
-
 type CandidateActionKind =
   | 'conquer'
   | 'claim'
   | 'build'
   | 'buy_trait'
   | 'attack'
-  | 'raise_yeast'
-  | 'wake_yeast'
-  | 'yeast_travel'
-  | 'yeast_mode';
+  | 'raise_yeast';
 
 interface CandidateAction {
   kind: CandidateActionKind;
@@ -133,10 +108,13 @@ interface BoardContext {
   useSaving: boolean;
   useLookahead: boolean;
   pickTopN: number;
+  nestAware: number;
+  sporeFarm: number;
+  brushBias: number;
   isNearPlayer: boolean;
   isTouchingPlayer: boolean;
   minDistToPlayerCap: number;
-  hasStarterOrYeast: boolean;
+  hasYeastAvailable: boolean;
   threatenedRivalHexes: Map<string, ThreatenedHexInfo>;
   plannedConquests: PlannedConquestInfo[];
   leechUnlockableKeys: Set<string>;
@@ -145,7 +123,59 @@ interface BoardContext {
   rivalBrushRange: number;
   rivalBrushDamage: number;
   nearbyBacteriaCount: number;
-  nearbyPlayerYeastCount: number;
+  recentBacteriaEatenLast3Turns: number;
+  nestsWithin3OfRival: BacteriaNest[];
+}
+
+interface RivalBacteriaLossTracker {
+  seed: number;
+  mapType: string;
+  lastTurn: number;
+  lastNonConquestLosses: number;
+  recentByTurn: Array<{ turn: number; eaten: number }>;
+}
+
+let rivalBacteriaLossTracker: RivalBacteriaLossTracker | null = null;
+
+function getRecentRivalBacteriaLossesLast3Turns(state: GameState): number {
+  const nonConquestLosses = Math.max(
+    0,
+    state.rival.hexesLostTotal - state.rival.hexesLostToConquest
+  );
+  if (
+    !rivalBacteriaLossTracker ||
+    rivalBacteriaLossTracker.seed !== state.seed ||
+    rivalBacteriaLossTracker.mapType !== state.mapType ||
+    state.turn < rivalBacteriaLossTracker.lastTurn ||
+    nonConquestLosses < rivalBacteriaLossTracker.lastNonConquestLosses
+  ) {
+    rivalBacteriaLossTracker = {
+      seed: state.seed,
+      mapType: state.mapType,
+      lastTurn: state.turn,
+      lastNonConquestLosses: nonConquestLosses,
+      recentByTurn: [],
+    };
+  } else if (state.turn > rivalBacteriaLossTracker.lastTurn) {
+    const delta = nonConquestLosses - rivalBacteriaLossTracker.lastNonConquestLosses;
+    const droughtLoss = state.rival.lastDroughtLostKey ? 1 : 0;
+    const eaten = Math.max(0, delta - droughtLoss);
+    if (eaten > 0) {
+      rivalBacteriaLossTracker.recentByTurn.push({ turn: state.turn, eaten });
+    }
+    rivalBacteriaLossTracker.lastTurn = state.turn;
+    rivalBacteriaLossTracker.lastNonConquestLosses = nonConquestLosses;
+  }
+
+  const minTurn = state.turn - 2;
+  rivalBacteriaLossTracker.recentByTurn =
+    rivalBacteriaLossTracker.recentByTurn.filter((e) => e.turn >= minTurn);
+
+  let total = 0;
+  for (const entry of rivalBacteriaLossTracker.recentByTurn) {
+    total += entry.eaten;
+  }
+  return total;
 }
 
 function deterministicHash(seed: number, turn: number, step: number): number {
@@ -202,8 +232,6 @@ function weightedYield(
 function getDistrictStrategicBonus(district: DistrictType | null): number {
   if (!district) return 0;
   switch (district) {
-    case 'starter':
-      return 14;
     case 'pin_forest':
       return 10;
     case 'spore_head':
@@ -420,7 +448,6 @@ function findThreatenedRivalHexes(
 
     let importance = 6;
     if (hex.isCapital) importance = 48;
-    else if (hex.district === 'starter') importance = 26;
     else if (hex.district !== null) importance = 18;
 
     if (diff >= reqMargin) {
@@ -573,8 +600,8 @@ function buildBoardContext(state: GameState): BoardContext {
       }
     }
   }
-  const hasStarterOrYeast =
-    hasColonyStarter(state.hexes, 'rival') ||
+  const hasYeastAvailable =
+    state.rival.yeastSpreadThisTurn < 1 ||
     state.yeastCells.some((c) => c.owner === 'rival');
 
   let nearbyBacteriaCount = 0;
@@ -583,18 +610,16 @@ function buildBoardContext(state: GameState): BoardContext {
       nearbyBacteriaCount++;
     }
   }
+  const nestsWithin3OfRival: BacteriaNest[] = [];
   for (const nest of state.nests) {
     if (isColonyWithinDistance(state.hexes, nest, 'rival', 3)) {
       nearbyBacteriaCount++;
+      nestsWithin3OfRival.push(nest);
     }
   }
 
-  let nearbyPlayerYeastCount = 0;
-  for (const cell of state.yeastCells) {
-    if (cell.owner === 'player' && isColonyWithinDistance(state.hexes, cell, 'rival', 2)) {
-      nearbyPlayerYeastCount++;
-    }
-  }
+  const recentBacteriaEatenLast3Turns =
+    getRecentRivalBacteriaLossesLast3Turns(state);
 
   const threatenedRivalHexes = diffDef.aiUseDefence
     ? findThreatenedRivalHexes(state)
@@ -625,14 +650,7 @@ function buildBoardContext(state: GameState): BoardContext {
       state.rival.mold
     );
 
-    // Check if an awake rival leech yeast isn't already covering this hex
-    const alreadyLeeched = state.yeastCells.some(
-      (c) =>
-        c.owner === 'rival' &&
-        !c.dormant &&
-        c.mode === 'leech' &&
-        hexDistance(c, hex) <= 1
-    );
+    const alreadyLeeched = hasAdjacentColonyLeech(state.yeastCells, 'rival', hex);
     const unlockableByLeech =
       !alreadyLeeched &&
       diff < reqMargin &&
@@ -681,10 +699,13 @@ function buildBoardContext(state: GameState): BoardContext {
     useSaving: diffDef.aiUseSaving,
     useLookahead: diffDef.aiUseLookahead,
     pickTopN: diffDef.aiPickTopN,
+    nestAware: diffDef.aiNestAware,
+    sporeFarm: diffDef.aiSporeFarm,
+    brushBias: diffDef.aiBrushBias,
     isNearPlayer,
     isTouchingPlayer,
     minDistToPlayerCap,
-    hasStarterOrYeast,
+    hasYeastAvailable,
     threatenedRivalHexes,
     plannedConquests,
     leechUnlockableKeys,
@@ -693,461 +714,72 @@ function buildBoardContext(state: GameState): BoardContext {
     rivalBrushRange,
     rivalBrushDamage,
     nearbyBacteriaCount,
-    nearbyPlayerYeastCount,
+    recentBacteriaEatenLast3Turns,
+    nestsWithin3OfRival,
   };
 }
 
-/**
- * Evaluates all legal yeast destinations for a specific rival yeast cell,
- * returning its highest-value plan (`targetKey` + `mode`).
- */
-function planBestYeastDestination(
-  state: GameState,
-  ctx: BoardContext,
-  cell: YeastCell,
-  reservedTargets: Set<string>
-): YeastPlan | null {
-  const startHex = state.hexes.get(cell.key);
-  if (!startHex) return null;
-
-  // BFS up to 12 steps across non-Crust hexes to compute shortest travel distances
-  const maxSearch = 12;
-  const distMap = new Map<string, number>([[cell.key, 0]]);
-  const queue: HexTile[] = [startHex];
-  let head = 0;
-
-  while (head < queue.length) {
-    const cur = queue[head++];
-    const d = distMap.get(cur.key) ?? 0;
-    if (d >= maxSearch) continue;
-    for (const dir of HEX_DIRECTIONS) {
-      const nKey = hexKey(cur.q + dir.q, cur.r + dir.r);
-      if (distMap.has(nKey)) continue;
-      const nb = state.hexes.get(nKey);
-      if (!nb || nb.terrain === 'crust') continue;
-      distMap.set(nKey, d + 1);
-      queue.push(nb);
-    }
-  }
-
-  const ignoreBurnt = hasFireWaker(state.rival.mold);
-  const canConquerThisTurn =
-    state.rival.conquestsThisTurn < getMaxConquestsPerTurn(state, 'rival');
-
-  let best: YeastPlan | null = null;
-
-  for (const [candKey, dist] of distMap.entries()) {
-    if (reservedTargets.has(candKey)) continue;
-    const candHex = state.hexes.get(candKey);
-    if (!candHex || candHex.terrain === 'crust') continue;
-    if (!isColonyWithinDistance(state.hexes, candHex, 'rival', CONFIG.yeastOutRange)) {
-      continue;
-    }
-    const inEnemyAntibiotic = isHexInColonyAntibioticRange(state, 'player', candHex);
-    // Don't pick a hex occupied by another yeast cell
-    if (state.yeastCells.some((other) => other.id !== cell.id && other.key === candKey)) {
-      continue;
-    }
-
-    const turnsToReach = Math.ceil(dist / CONFIG.yeastMove);
-    const outsidePenalty = candHex.owner !== 'rival' ? 0.9 : 0;
-    const hysteresis = cell.targetKey === candKey ? 2.2 : 0;
-
-    // --- 1. LEECH score ---
-    let leechScore = -Infinity;
-    let unlocksConquestNow = false;
-    const touchedPlayerHexes: HexTile[] = [];
-    if (candHex.owner === 'player') {
-      touchedPlayerHexes.push(candHex);
-    }
-    for (const dir of HEX_DIRECTIONS) {
-      const nb = state.hexes.get(hexKey(candHex.q + dir.q, candHex.r + dir.r));
-      if (nb && nb.owner === 'player') {
-        touchedPlayerHexes.push(nb);
-      }
-    }
-
-    if (touchedPlayerHexes.length > 0) {
-      let rawLeech = 4.0;
-
-      for (const pHex of touchedPlayerHexes) {
-        rawLeech += 1.8;
-
-        // Check if this hex is one of our planned conquests (or Leech-unlockable!)
-        const pc = ctx.plannedConquests.find((p) => p.hex.key === pHex.key);
-        if (pc) {
-          if (pc.unlockableByLeech) {
-            // Huge priority: Leech unlocks a conquest!
-            const conquestNet = Math.max(6, pc.value - pc.cost * 0.5);
-            rawLeech += 20 + Math.min(24, conquestNet * 0.5);
-            if (
-              canConquerThisTurn &&
-              dist <= CONFIG.yeastMove &&
-              ctx.sugar >= pc.cost
-            ) {
-              unlocksConquestNow = true;
-              rawLeech += 18;
-            }
-          } else if (ctx.plannedConquestTopKeys.has(pHex.key)) {
-            rawLeech += 8.5;
-          } else {
-            rawLeech += 4.0;
-          }
-        }
-
-        // Leeching Sugar & Spores from rich player hexes
-        const pTerrainY = getTerrainYieldForColony(
-          'player',
-          pHex.terrain,
-          state.playerTraits,
-          state.playerMold
-        );
-        const pDistrictY = pHex.district
-          ? getDistrictYield(pHex.district, pHex.terrain, state.playerTraits)
-          : { sugar: 0, moisture: 0, spores: 0 };
-        const ss =
-          pTerrainY.sugar + pDistrictY.sugar + pTerrainY.spores + pDistrictY.spores;
-        rawLeech += ss * 1.4;
-      }
-
-      // Only step into enemy antibiotic range when Leech actually unlocks an affordable conquest RIGHT NOW!
-      const leechAntibioticPenalty = inEnemyAntibiotic
-        ? unlocksConquestNow
-          ? 1.0
-          : 30.0
-        : 0;
-
-      leechScore =
-        rawLeech -
-        dist * 1.0 -
-        turnsToReach * 0.7 -
-        outsidePenalty -
-        leechAntibioticPenalty +
-        hysteresis;
-    } else if (!inEnemyAntibiotic && ctx.plannedConquests.length > 0) {
-      // Safe staging hex just behind the frontline (within 2 steps of a Leech-unlockable or top planned conquest)
-      // Lets the yeast wait outside enemy antibiotic range and dash in on the exact turn conquest is ready!
-      let bestStage = 0;
-      for (const pc of ctx.plannedConquests.slice(0, 4)) {
-        const dToPc = hexDistance(candHex, pc.hex);
-        if (dToPc === 2) {
-          const val = pc.unlockableByLeech ? 15.5 : 9.5;
-          if (val > bestStage) bestStage = val;
-        }
-      }
-      if (bestStage > 0) {
-        leechScore =
-          bestStage - dist * 0.9 - turnsToReach * 0.6 - outsidePenalty + hysteresis;
-      }
-    }
-
-    // --- 2. DIGEST score ---
-    let digestScore = -Infinity;
-    let rawDigest = -Infinity;
-
-    if (!inEnemyAntibiotic) {
-      if (candHex.terrain === 'flour_dunes') {
-        // +2 Sugar/turn while standing on Flour
-        rawDigest = Math.max(rawDigest, 11.5);
-      }
-
-      let bestObstacleBonus = 0;
-      for (const dir of HEX_DIRECTIONS) {
-        const nb = state.hexes.get(hexKey(candHex.q + dir.q, candHex.r + dir.r));
-        if (!nb || !isDigestibleTerrainForYeast(nb, ignoreBurnt)) continue;
-
-        // Check if digesting this Crust / Burnt opens expansion toward food or player
-        let opensPath = false;
-        for (const dir2 of HEX_DIRECTIONS) {
-          const beyond = state.hexes.get(hexKey(nb.q + dir2.q, nb.r + dir2.r));
-          if (!beyond) continue;
-          if (
-            beyond.owner === 'player' ||
-            (beyond.owner === null &&
-              beyond.terrain !== 'crust' &&
-              beyond.terrain !== 'counter')
-          ) {
-            opensPath = true;
-            break;
-          }
-        }
-        bestObstacleBonus = Math.max(bestObstacleBonus, opensPath ? 10.0 : 6.0);
-      }
-
-      if (bestObstacleBonus > 0) {
-        rawDigest = Math.max(rawDigest, bestObstacleBonus);
-      }
-    }
-
-    if (rawDigest > -Infinity) {
-      digestScore =
-        rawDigest - dist * 1.05 - turnsToReach * 0.8 - outsidePenalty + hysteresis;
-    }
-
-    let chosenMode: YeastMode = 'digest';
-    let chosenScore = -Infinity;
-    let chosenUnlocks = false;
-
-    if (leechScore >= digestScore && leechScore > 0) {
-      chosenMode = 'leech';
-      chosenScore = leechScore;
-      chosenUnlocks = unlocksConquestNow;
-    } else if (digestScore > 0) {
-      chosenMode = 'digest';
-      chosenScore = digestScore;
-      chosenUnlocks = false;
-    }
-
-    if (chosenScore <= 0) continue;
-
-    if (
-      !best ||
-      chosenScore > best.score + 1e-6 ||
-      (Math.abs(chosenScore - best.score) <= 1e-6 &&
-        (dist < best.dist || (dist === best.dist && candKey < best.targetKey)))
-    ) {
-      best = {
-        targetKey: candKey,
-        mode: chosenMode,
-        score: chosenScore,
-        dist,
-        unlocksConquestNow: chosenUnlocks,
-      };
-    }
-  }
-
-  return best;
-}
-
-/**
- * Checks if any rival yeast cell can immediately enable a better conquest this turn
- * by moving onto/adjacent to a Leech-unlockable player hex.
- */
 function generateYeastCandidates(
   state: GameState,
   ctx: BoardContext,
-  candidates: CandidateAction[],
-  unaffordable: UnaffordableOpportunity[]
+  candidates: CandidateAction[]
 ): void {
-  const rivalYeast = state.yeastCells.filter((c) => c.owner === 'rival');
-
-  // 1. Raising a new Yeast cell at Starter
-  const starter = findColonyStarterHex(state.hexes, 'rival');
-  if (starter && rivalYeast.length < CONFIG.yeastMaxAlive && ctx.turnsLeft >= 6) {
-    const canAfford = canRaiseYeastForColony(state, 'rival', starter.key);
-    // Value is highest when near player (for Leech) or Flour/blocking Crust
-    let hasGoodRole = ctx.isNearPlayer || ctx.plannedConquests.length > 0;
-    if (!hasGoodRole) {
-      for (const h of state.hexes.values()) {
-        if (
-          h.terrain === 'flour_dunes' &&
-          isColonyWithinDistance(state.hexes, h, 'rival', CONFIG.yeastOutRange + 2)
-        ) {
-          hasGoodRole = true;
-          break;
-        }
-      }
-    }
-
-    const baseRaiseValue =
-      (rivalYeast.length === 0 ? 18 : 12.5) +
-      (ctx.leechUnlockableKeys.size > 0 ? 7 : 0) +
-      (ctx.isTouchingPlayer ? 4 : 0) -
-      (hasGoodRole ? 0 : 8) -
-      CONFIG.yeastCellCost * 0.85;
-
-    if (baseRaiseValue > 0) {
-      if (canAfford) {
-        candidates.push({
-          kind: 'raise_yeast',
-          score: baseRaiseValue,
-          sugarCost: CONFIG.yeastCellCost,
-          tieKey: `raise_yeast:${starter.key}`,
-          apply: (s) => raiseYeastForColony(s, 'rival', starter.key),
-        });
-      } else if (
-        state.rival.resources.sugar < CONFIG.yeastCellCost &&
-        !state.yeastCells.some((c) => c.key === starter.key)
-      ) {
-        unaffordable.push({
-          score: baseRaiseValue,
-          sugarCost: CONFIG.yeastCellCost,
-        });
-      }
-    }
+  if (state.rival.conquestsThisTurn >= getMaxConquestsPerTurn(state, 'rival')) {
+    return;
   }
 
-  // 2. Plan & score actions for each existing rival yeast cell
-  const reservedTargets = new Set<string>();
-  for (const cell of rivalYeast) {
-    const plan = planBestYeastDestination(state, ctx, cell, reservedTargets);
-    if (!plan) continue;
-    reservedTargets.add(plan.targetKey);
+  const costFactor = Math.max(
+    0.22,
+    Math.min(1.0, 12 / Math.max(8, ctx.income.sugar))
+  );
 
-    // Case A: Already standing on its target hex
-    if (cell.key === plan.targetKey) {
-      if (cell.dormant) {
-        if (canWakeYeastForColony(state, 'rival', cell.id)) {
-          const moistureGuard =
-            ctx.moisture <= CONFIG.yeastWakeMoisture + 1 && ctx.netMoisture <= 0
-              ? -8
-              : 0;
-          const score =
-            plan.score + (plan.unlocksConquestNow ? 22 : 5) + moistureGuard;
-          if (score > 0) {
-            candidates.push({
-              kind: 'wake_yeast',
-              score,
-              sugarCost: 0,
-              tieKey: `wake_at:${cell.id}`,
-              apply: (s) => wakeYeastCellForColony(s, 'rival', cell.id, plan.mode),
-            });
-          }
-        }
-      } else if (cell.mode !== plan.mode) {
-        const score = plan.score + (plan.unlocksConquestNow ? 28 : 10);
-        candidates.push({
-          kind: 'yeast_mode',
-          score,
-          sugarCost: 0,
-          tieKey: `mode:${cell.id}:${plan.mode}`,
-          apply: (s) => setYeastModeForColony(s, 'rival', cell.id, plan.mode),
-        });
-      }
-      continue;
-    }
+  for (const hex of state.hexes.values()) {
+    if (hex.owner !== 'rival') continue;
+    if (!canSpreadYeastForColony(state, 'rival', hex.key)) continue;
 
-    // Case B: Not yet at targetKey and has not moved this turn
-    if (cell.movedThisTurn) {
-      continue;
-    }
+    let best = 0;
+    for (const dir of HEX_DIRECTIONS) {
+      const nb = state.hexes.get(hexKey(hex.q + dir.q, hex.r + dir.r));
+      if (!nb || nb.owner !== 'player') continue;
+      if (hasAdjacentColonyLeech(state.yeastCells, 'rival', nb)) continue;
 
-    // If dormant, consider waking FIRST when moisture permits and waking lets us head directly toward target
-    if (cell.dormant) {
-      const targetHex = state.hexes.get(plan.targetKey);
-      const canWake = canWakeYeastForColony(state, 'rival', cell.id);
-      const dormantRoute = planDormantYeastRoute(
-        state.hexes,
-        state.yeastCells,
-        { ...cell, targetKey: plan.targetKey },
-        state.playerTraits,
-        true
+      const counts = countNeighborOwners(state.hexes, nb);
+      const reqMargin = getRequiredConquestMarginForHex(
+        state,
+        'rival',
+        'player',
+        nb
       );
-      const atBorderExit =
-        !dormantRoute ||
-        dormantRoute.ownPath.length < 2 ||
-        (targetHex !== undefined && targetHex.owner !== 'rival' && plan.dist <= CONFIG.yeastMove);
+      const missingNow = Math.max(0, reqMargin - (counts.rival - counts.player));
+      if (missingNow <= 0 || missingNow > CONFIG.yeastLeechDiscount) continue;
 
-      const safeToSpendMoisture =
-        ctx.moisture >= CONFIG.yeastWakeMoisture + 2 ||
-        ctx.netMoisture >= 1 ||
-        plan.unlocksConquestNow;
-
-      if (canWake && safeToSpendMoisture && (atBorderExit || plan.unlocksConquestNow)) {
-        const wakeScore = plan.score + (plan.unlocksConquestNow ? 26 : 8);
-        if (wakeScore > 0) {
-          candidates.push({
-            kind: 'wake_yeast',
-            score: wakeScore,
-            sugarCost: 0,
-            tieKey: `wake_move:${cell.id}`,
-            apply: (s) => {
-              let next = setYeastTargetForColony(
-                s,
-                'rival',
-                cell.id,
-                plan.targetKey,
-                plan.mode
-              );
-              next = wakeYeastCellForColony(next, 'rival', cell.id, plan.mode);
-              return next;
-            },
-          });
-        }
-      }
-
-      // Dormant movement inside rival land toward nearest border exit (persisting targetKey!)
-      if (dormantRoute && dormantRoute.ownPath.length >= 2) {
-        const reachableNow = getYeastReachableHexKeys(state, cell.id);
-        const maxStepIdx = Math.min(CONFIG.yeastMove, dormantRoute.ownPath.length - 1);
-        let chosenStepKey: string | null = null;
-        for (let idx = maxStepIdx; idx >= 1; idx--) {
-          if (reachableNow.has(dormantRoute.ownPath[idx])) {
-            chosenStepKey = dormantRoute.ownPath[idx];
-            break;
-          }
-        }
-        if (chosenStepKey) {
-          const stepKey = chosenStepKey;
-          candidates.push({
-            kind: 'yeast_travel',
-            score: plan.score + 3,
-            sugarCost: 0,
-            tieKey: `yeast_dormant:${cell.id}:${stepKey}`,
-            apply: (s) => {
-              let next = canSetYeastTargetHex(s.hexes, 'rival', plan.targetKey, cell.key)
-                ? setYeastTargetForColony(s, 'rival', cell.id, plan.targetKey, plan.mode)
-                : s;
-              next = moveYeastCellForColony(next, 'rival', cell.id, stepKey, true);
-              return next;
-            },
-          });
-        }
-      }
-      continue;
-    }
-
-    // Awake cell: set targetKey + arrivalMode and step along shortest safe planned path
-    const plannedPath = getYeastPlannedPath(
-      state.hexes,
-      state.yeastCells,
-      { ...cell, targetKey: plan.targetKey },
-      state.playerTraits,
-      true,
-      false
-    );
-    if (plannedPath.length < 2) continue;
-
-    const reachableNow = getYeastReachableHexKeys(state, cell.id);
-    const maxStepIdx = Math.min(CONFIG.yeastMove, plannedPath.length - 1);
-    let chosenStepKey: string | null = null;
-    for (let idx = maxStepIdx; idx >= 1; idx--) {
-      const candidateStep = plannedPath[idx];
-      if (!reachableNow.has(candidateStep)) continue;
-      const stepHex = state.hexes.get(candidateStep);
-      if (stepHex && isHexInColonyAntibioticRange(state, 'player', stepHex)) {
-        continue;
-      }
-      chosenStepKey = candidateStep;
-      break;
-    }
-    if (!chosenStepKey && plan.unlocksConquestNow) {
-      // Only step directly into enemy antibiotic range when unlocking a conquest this exact turn
-      for (let idx = maxStepIdx; idx >= 1; idx--) {
-        if (reachableNow.has(plannedPath[idx])) {
-          chosenStepKey = plannedPath[idx];
-          break;
-        }
+      const conquestCost = getConquestCostForColony(
+        'rival',
+        nb.terrain,
+        ctx.ownedCount,
+        state.rival.isDrought,
+        state.rival.traits,
+        state.playerTraits,
+        state.rival.mold
+      );
+      const value =
+        evaluatePlayerHexValueForRival(state, nb, ctx.turnsLeft, ctx.weights) *
+        (ctx.sugar - CONFIG.yeastSpreadCost >= conquestCost ? 0.9 : 0.45);
+      if (value > best) {
+        best = value;
       }
     }
 
-    if (chosenStepKey) {
-      const stepKey = chosenStepKey;
-      const arrivesNow = stepKey === plan.targetKey;
-      const moveScore =
-        plan.score + (plan.unlocksConquestNow && arrivesNow ? 28 : 6);
+    if (best <= 0) continue;
+    const score = best - CONFIG.yeastSpreadCost * costFactor;
+    if (score > 0) {
+      const targetKey = hex.key;
       candidates.push({
-        kind: 'yeast_travel',
-        score: moveScore,
-        sugarCost: 0,
-        tieKey: `yeast_move:${cell.id}:${stepKey}`,
-        apply: (s) => {
-          let next = canSetYeastTargetHex(s.hexes, 'rival', plan.targetKey, cell.key)
-            ? setYeastTargetForColony(s, 'rival', cell.id, plan.targetKey, plan.mode)
-            : s;
-          next = moveYeastCellForColony(next, 'rival', cell.id, stepKey, true);
-          return next;
-        },
+        kind: 'raise_yeast',
+        score,
+        sugarCost: CONFIG.yeastSpreadCost,
+        tieKey: `spread_yeast:${targetKey}`,
+        apply: (s) => spreadYeastForColony(s, 'rival', targetKey),
       });
     }
   }
@@ -1165,24 +797,6 @@ function generateConquestCandidates(
 
   const conquerableKeys = getConquerableHexKeysForColony(state, 'rival');
   const costFactor = Math.max(0.22, Math.min(1.0, 12 / Math.max(8, ctx.income.sugar)));
-
-  // Also register Leech-unlockable planned conquests as saving targets when a rival yeast is staged within dash range
-  if (ctx.useSaving && ctx.leechUnlockableKeys.size > 0) {
-    const rivalYeast = state.yeastCells.filter((c) => c.owner === 'rival');
-    if (rivalYeast.length > 0) {
-      for (const pc of ctx.plannedConquests) {
-        if (!pc.unlockableByLeech || ctx.sugar >= pc.cost) continue;
-        const hasStagedYeast = rivalYeast.some(
-          (c) => hexDistance(c, pc.hex) <= CONFIG.yeastMove + 1
-        );
-        if (!hasStagedYeast) continue;
-        const netScore = pc.value - pc.cost * 0.85 * costFactor;
-        if (netScore > 0) {
-          unaffordable.push({ score: netScore + 6, sugarCost: pc.cost });
-        }
-      }
-    }
-  }
 
   if (conquerableKeys.size === 0) return;
 
@@ -1325,7 +939,7 @@ function generateClaimCandidates(
           blockingAndEncircle += nb.isCapital ? 30 : nb.district ? 12 : 8.5;
         } else if (pDiffAfter === pReq - 1) {
           // Makes nb immediately Leech-unlockable (or 1 hex from encirclement)!
-          blockingAndEncircle += ctx.hasStarterOrYeast ? 11.5 : 5.5;
+          blockingAndEncircle += ctx.hasYeastAvailable ? 11.5 : 5.5;
         }
       } else if (nb.owner === null && nb.terrain !== 'counter' && nb.terrain !== 'crust') {
         const nbY = getTerrainYieldForColony('rival', nb.terrain, state.rival.traits, state.rival.mold);
@@ -1347,6 +961,24 @@ function generateClaimCandidates(
       blockingAndEncircle += 4.2;
     }
     value += blockingAndEncircle;
+
+    if (ctx.nestAware > 0 || ctx.sporeFarm > 0) {
+      for (const nest of state.nests) {
+        if (hexDistance(nest, hex) > CONFIG.nestWakeRange) continue;
+        let dUs = Infinity, dEnemy = Infinity;
+        for (const h of state.hexes.values()) {
+          if (h.owner === 'rival') dUs = Math.min(dUs, hexDistance(h, nest));
+          else if (h.owner === 'player') dEnemy = Math.min(dEnemy, hexDistance(h, nest));
+        }
+        const dNew = hexDistance(hex, nest);
+        if (!nest.awake && Math.min(dUs, dEnemy) <= CONFIG.nestWakeRange) continue; // waking anyway
+        if (nest.awake && dNew >= Math.min(dUs, dEnemy)) continue;                 // not the new nearest target
+        const covered = ctx.existingRivalBrushes.some((b) => hexDistance(b, nest) <= ctx.rivalBrushRange)
+          || hexDistance(state.rival.capitalCoord, nest) <= ctx.rivalBrushRange;
+        if (covered) value += ctx.sporeFarm * 10;            // our Brush farms its swarms for Spores
+        else value -= ctx.nestAware * (nest.awake ? 9 : 12); // don't wake / feed bacteria next to us
+      }
+    }
 
     // Defence bonus: claiming adjacent to a threatened rival hex boosts its defense margin by +1
     let isUrgentDefence = false;
@@ -1381,6 +1013,26 @@ function generateClaimCandidates(
       value -= 2.2;
     }
 
+    // Swarm danger penalty: avoid claiming a hex right next to a living swarm we cannot kill this turn
+    if (!isUrgentDefence && state.swarms.length > 0) {
+      for (const swarm of state.swarms) {
+        if (hexDistance(hex, swarm) !== 1) continue;
+        const passiveHits = countColonyAntibioticSourcesInRange(
+          state.hexes,
+          'rival',
+          state.rival.traits,
+          swarm
+        );
+        const remHp = swarm.hp - passiveHits * ctx.rivalBrushDamage;
+        if (remHp <= 0) continue;
+        const neededSugar = Math.ceil(remHp / CONFIG.attackDamage) * CONFIG.attackCost;
+        if (ctx.sugar - cost < neededSugar) {
+          value -= 22;
+          break;
+        }
+      }
+    }
+
     // Moisture upkeep / drought guard
     const netMoistureAfter =
       ctx.income.moisture + tileYield.moisture - upkeepAfter;
@@ -1402,6 +1054,24 @@ function generateClaimCandidates(
     if (distToPlayerCap < ctx.minDistToPlayerCap && ctx.ownedCount >= 9) {
       // Spearhead bonus: strictly pushing our frontier closer to the player's Capital!
       value += ctx.income.sugar >= 18 ? 9.5 : 6.0;
+    }
+
+    // Close in on nearby awake nests sitting just out of attack range (distance 2) so we can kill them
+    if (ctx.ownedCount >= 9 && ctx.nestsWithin3OfRival.length > 0) {
+      for (const nest of ctx.nestsWithin3OfRival) {
+        if (!nest.awake) continue;
+        if (hexDistance(hex, nest) !== 1) continue;
+        const alreadyAdjacent = isColonyWithinDistance(
+          state.hexes,
+          nest,
+          'rival',
+          1
+        );
+        if (!alreadyAdjacent) {
+          value += ctx.recentBacteriaEatenLast3Turns >= 1 ? 14 : 9.5;
+          break;
+        }
+      }
     }
 
     const score = value - cost * costFactor;
@@ -1531,64 +1201,74 @@ function generateDistrictCandidates(
     }
   }
 
-  // 2. Brush district: scores strongly when bacteria nests or swarms (or player yeast) are near rival land
+  // 2. Brush district: scores high when 2+ rival hexes were eaten in the last 3 turns,
+  // or a nest is within 3 hexes of rival land (plus active swarms / enemy yeast in range).
   {
     const cost = getDistrictCost('brush', state.rival.districtsBuiltCount);
     const range = ctx.rivalBrushRange;
     const dmg = ctx.rivalBrushDamage;
+    const underHeavyBacteriaPressure = ctx.recentBacteriaEatenLast3Turns >= 2;
+    const hasNearbyNest = ctx.nestsWithin3OfRival.length > 0;
+    const antibioticSources: AxialCoord[] = [
+      state.rival.capitalCoord,
+      ...ctx.existingRivalBrushes,
+    ];
 
     let bestBrushHex: HexTile | null = null;
     let bestBrushScore = -Infinity;
+    let bestBrushUrgent = false;
 
     for (const hex of freeRivalHexes) {
       let tacticalValue = 0;
+      let uncoveredDirectTargets = 0;
       let directTargets = 0;
+      let coversUncoveredNearbyNest = false;
+      let interceptsUncoveredNearbyNest = false;
+      let coversUncoveredSwarm = false;
 
       // Evaluate swarms in or approaching range
       for (const swarm of state.swarms) {
         const d = hexDistance(hex, swarm);
+        const alreadyCovered = antibioticSources.some(
+          (src) => hexDistance(src, swarm) <= range
+        );
         if (d <= range) {
-          const alreadyCovered = ctx.existingRivalBrushes.some(
-            (b) => hexDistance(b, swarm) <= range
-          );
-          tacticalValue += (alreadyCovered ? 5.5 : 13.5) * dmg;
+          tacticalValue += (alreadyCovered ? 4.0 : 20.0) * dmg;
           directTargets++;
-        } else if (d === range + 1) {
-          const alreadyCovered = ctx.existingRivalBrushes.some(
-            (b) => hexDistance(b, swarm) <= range
-          );
-          tacticalValue += alreadyCovered ? 2.0 : 6.0;
+          if (!alreadyCovered) {
+            uncoveredDirectTargets++;
+            coversUncoveredSwarm = true;
+          }
+        } else if (d === range + 1 && !alreadyCovered) {
+          tacticalValue += 7.0;
         }
       }
 
       // Evaluate bacteria nests in or near range
       for (const nest of state.nests) {
         const d = hexDistance(hex, nest);
+        const alreadyDirectlyCovered = antibioticSources.some(
+          (src) => hexDistance(src, nest) <= range
+        );
+        const alreadyGuarded = antibioticSources.some(
+          (src) => hexDistance(src, nest) <= range + 1
+        );
+        const nestNearRival = ctx.nestsWithin3OfRival.some(
+          (n) => n.id === nest.id
+        );
         if (d <= range) {
-          const alreadyCovered = ctx.existingRivalBrushes.some(
-            (b) => hexDistance(b, nest) <= range
-          );
-          // Awake nests spawn swarms continuously — Brushes are the #1 counter
-          const nestVal = nest.awake ? 18 : 13;
-          tacticalValue += (alreadyCovered ? nestVal * 0.45 : nestVal) * dmg;
+          // Awake nests spawn swarms continuously — a Brush in direct range kills both nest and spawns
+          const nestVal = nest.awake ? 26 : 18;
+          tacticalValue += (alreadyDirectlyCovered ? nestVal * 0.2 : nestVal) * dmg;
           directTargets++;
-        } else if (d === range + 1) {
-          const alreadyCovered = ctx.existingRivalBrushes.some(
-            (b) => hexDistance(b, nest) <= range
-          );
-          tacticalValue += alreadyCovered ? 2.0 : nest.awake ? 7.5 : 4.5;
-        }
-      }
-
-      // Evaluate enemy yeast cells in range
-      for (const cell of state.yeastCells) {
-        if (cell.owner !== 'player') continue;
-        const d = hexDistance(hex, cell);
-        if (d <= range) {
-          tacticalValue += 9.5 * dmg;
-          directTargets++;
-        } else if (d === range + 1) {
-          tacticalValue += 3.5;
+          if (!alreadyDirectlyCovered) {
+            uncoveredDirectTargets++;
+            if (nestNearRival) coversUncoveredNearbyNest = true;
+          }
+        } else if (d === range + 1 && nestNearRival && !alreadyGuarded) {
+          // Guard hex 1 step outside range facing an unguarded nearby nest intercepts incoming swarms
+          tacticalValue += nest.awake ? 11.0 : 6.0;
+          interceptsUncoveredNearbyNest = true;
         }
       }
 
@@ -1597,14 +1277,74 @@ function generateDistrictCandidates(
       // Avoid putting a Brush where the player can instantly conquer it
       const threat = ctx.threatenedRivalHexes.get(hex.key);
       if (threat && threat.directlyConquerable) {
-        tacticalValue -= 14;
+        tacticalValue -= 16;
       }
 
-      const brushCostFactor = Math.max(0.25, Math.min(0.85, 10 / Math.max(8, ctx.income.sugar)));
+      // Never feed a fresh Brush directly to an adjacent swarm that will survive and eat it this turn
+      let willBeEatenBySwarm = false;
+      for (const swarm of state.swarms) {
+        if (hexDistance(hex, swarm) !== 1) continue;
+        const existingPassive =
+          countColonyAntibioticSourcesInRange(
+            state.hexes,
+            'rival',
+            state.rival.traits,
+            swarm
+          ) * dmg;
+        const remHpAfterBrush = swarm.hp - (existingPassive + dmg);
+        if (remHpAfterBrush > 0) {
+          const attacksNeeded = Math.ceil(remHpAfterBrush / CONFIG.attackDamage);
+          if (ctx.sugar - cost < attacksNeeded * CONFIG.attackCost) {
+            willBeEatenBySwarm = true;
+            break;
+          }
+        }
+      }
+      if (willBeEatenBySwarm) continue;
+
+      // Avoid clustering redundant Brushes right on top of each other unless directly covering a new target
+      if (
+        uncoveredDirectTargets === 0 &&
+        antibioticSources.some((src) => hexDistance(src, hex) <= 1)
+      ) {
+        tacticalValue -= 10;
+      }
+
+      // High urgency bonus when a nest is within 3 hexes of rival land or 2+ hexes were recently eaten.
+      // Pace urgency on turns 1-2 (before first spawns) and after 3+ Brushes so economy still snowballs.
+      const earlyCalm = state.turn <= 2 && state.swarms.length === 0;
+      const existingBrushCount = ctx.existingRivalBrushes.length;
+      let urgencyBonus = 0;
+      if (coversUncoveredNearbyNest) {
+        if (earlyCalm) {
+          urgencyBonus += 10;
+        } else if (existingBrushCount < 3) {
+          urgencyBonus += 32;
+        } else if (existingBrushCount < 5) {
+          urgencyBonus += 18;
+        } else {
+          urgencyBonus += 8;
+        }
+      } else if (hasNearbyNest && interceptsUncoveredNearbyNest) {
+        if (!earlyCalm && existingBrushCount < 3) {
+          urgencyBonus += 16;
+        }
+      }
+      if (underHeavyBacteriaPressure) {
+        if (coversUncoveredSwarm || coversUncoveredNearbyNest) {
+          urgencyBonus += 34;
+        } else if (uncoveredDirectTargets > 0 || interceptsUncoveredNearbyNest) {
+          urgencyBonus += 22;
+        }
+      }
+
+      // Scale cost penalty realistically so early Brushes (8-12 Sugar) beat claims when needed,
+      // while 4th+ Brushes only trigger under real multi-target or sustained pressure.
       const brushScore =
-        (tacticalValue / Math.max(3, cost)) * 5.2 +
-        (directTargets > 0 ? 7.5 : 1.5) -
-        cost * 0.45 * brushCostFactor;
+        (tacticalValue / Math.max(4, cost)) * 6.0 +
+        (uncoveredDirectTargets > 0 ? 10.0 : directTargets > 0 ? 3.0 : 0) +
+        urgencyBonus -
+        cost * 2.15;
 
       if (
         brushScore > bestBrushScore + 1e-6 ||
@@ -1614,6 +1354,10 @@ function generateDistrictCandidates(
       ) {
         bestBrushScore = brushScore;
         bestBrushHex = hex;
+        bestBrushUrgent =
+          (!earlyCalm && coversUncoveredNearbyNest && existingBrushCount < 4) ||
+          (underHeavyBacteriaPressure &&
+            (coversUncoveredSwarm || interceptsUncoveredNearbyNest));
       }
     }
 
@@ -1625,68 +1369,11 @@ function generateDistrictCandidates(
           score: bestBrushScore,
           sugarCost: cost,
           tieKey: `build:brush:${chosenKey}`,
+          isUrgentDefence: bestBrushUrgent,
           apply: (s) => buildDistrictForColony(s, 'rival', chosenKey, 'brush'),
         });
       } else {
         unaffordable.push({ score: bestBrushScore, sugarCost: cost });
-      }
-    }
-  }
-
-  // 3. Starter district (unlocks Yeast cells at >= 15 hexes)
-  if (
-    !hasColonyStarter(state.hexes, 'rival') &&
-    ctx.ownedCount >= CONFIG.yeastUnlockHexes &&
-    ctx.turnsLeft >= 8
-  ) {
-    const cost = getDistrictCost('starter', state.rival.districtsBuiltCount);
-    let bestStarterHex: HexTile | null = null;
-    let bestStarterScore = -Infinity;
-
-    for (const hex of freeRivalHexes) {
-      const threat = ctx.threatenedRivalHexes.get(hex.key);
-      if (threat && threat.directlyConquerable) continue;
-
-      const distToPlayerCap = hexDistance(hex, state.playerCapitalCoord);
-      const counts = countNeighborOwners(state.hexes, hex);
-      // Prefer safe hex close to the frontline (distance 1-2 behind border)
-      let placement = Math.max(0, 14 - distToPlayerCap) * 0.45;
-      if (counts.player > 0) {
-        placement -= 3.5; // slightly safer 1 hex back from enemy border
-      } else if (isColonyWithinDistance(state.hexes, hex, 'player', 2)) {
-        placement += 2.5;
-      }
-
-      const baseStarterVal =
-        18.5 +
-        (ctx.isNearPlayer ? 4.5 : 0) +
-        (ctx.leechUnlockableKeys.size > 0 ? 4.0 : 0) +
-        placement -
-        cost * 0.65;
-
-      if (
-        baseStarterVal > bestStarterScore + 1e-6 ||
-        (Math.abs(baseStarterVal - bestStarterScore) <= 1e-6 &&
-          bestStarterHex !== null &&
-          hex.key < bestStarterHex.key)
-      ) {
-        bestStarterScore = baseStarterVal;
-        bestStarterHex = hex;
-      }
-    }
-
-    if (bestStarterHex && bestStarterScore > 0) {
-      if (ctx.sugar >= cost) {
-        const chosenKey = bestStarterHex.key;
-        candidates.push({
-          kind: 'build',
-          score: bestStarterScore,
-          sugarCost: cost,
-          tieKey: `build:starter:${chosenKey}`,
-          apply: (s) => buildDistrictForColony(s, 'rival', chosenKey, 'starter'),
-        });
-      } else {
-        unaffordable.push({ score: bestStarterScore, sugarCost: cost });
       }
     }
   }
@@ -1795,13 +1482,12 @@ function generateEvolutionCandidates(
       case 'antibiotic_halo':
         rawValue =
           ctx.nearbyBacteriaCount * 4.5 +
-          ctx.existingRivalBrushes.length * 4.0 +
-          ctx.nearbyPlayerYeastCount * 5.0;
+          ctx.existingRivalBrushes.length * 4.0;
         break;
       case 'antibiotic_surge':
         rawValue =
           ctx.existingRivalBrushes.length > 0
-            ? ctx.nearbyBacteriaCount * 5.0 + ctx.nearbyPlayerYeastCount * 5.5
+            ? ctx.nearbyBacteriaCount * 5.0
             : 0;
         break;
     }
@@ -1826,6 +1512,65 @@ function generateEvolutionCandidates(
   }
 }
 
+/**
+ * Estimates how many rival hexes a swarm can eat over the next 2 turns if not killed,
+ * and whether it is currently touching the rival's Capital, Starter, or a district.
+ */
+function estimateSwarmThreatToRival(
+  state: GameState,
+  swarm: BacteriaSwarm,
+  passiveDmg: number
+): { eatableIn2Turns: number; touchesImportant: boolean } {
+  let touchesImportant = false;
+  let firstEat: HexTile | null = null;
+  let bestCapDist = Infinity;
+
+  for (const dir of HEX_DIRECTIONS) {
+    const nb = state.hexes.get(hexKey(swarm.q + dir.q, swarm.r + dir.r));
+    if (!nb || nb.owner !== 'rival') continue;
+    if (nb.isCapital || nb.district !== null) {
+      touchesImportant = true;
+    }
+    const capDist = hexDistance(nb, state.rival.capitalCoord);
+    if (
+      capDist < bestCapDist ||
+      (capDist === bestCapDist &&
+        firstEat !== null &&
+        (nb.q < firstEat.q || (nb.q === firstEat.q && nb.r < firstEat.r)))
+    ) {
+      bestCapDist = capDist;
+      firstEat = nb;
+    }
+  }
+
+  if (passiveDmg >= swarm.hp) {
+    return { eatableIn2Turns: 0, touchesImportant };
+  }
+
+  if (!firstEat) {
+    return { eatableIn2Turns: 0, touchesImportant };
+  }
+
+  let eatableIn2Turns = 1;
+  const hasMycotoxin = hasColonyTrait(state, 'rival', 'mycotoxin');
+  const hpAfterTurn1 =
+    swarm.hp - passiveDmg - (hasMycotoxin ? CONFIG.mycotoxinSwarmDamage : 0);
+
+  if (hpAfterTurn1 > 0) {
+    // Check if from the first eaten hex it can eat a second rival hex on the next turn
+    for (const dir of HEX_DIRECTIONS) {
+      const nb2 = state.hexes.get(
+        hexKey(firstEat.q + dir.q, firstEat.r + dir.r)
+      );
+      if (!nb2 || nb2.owner !== 'rival' || nb2.key === firstEat.key) continue;
+      eatableIn2Turns = 2;
+      break;
+    }
+  }
+
+  return { eatableIn2Turns, touchesImportant };
+}
+
 function generateAttackCandidates(
   state: GameState,
   ctx: BoardContext,
@@ -1834,6 +1579,8 @@ function generateAttackCandidates(
   candidates: CandidateAction[]
 ): void {
   if (attacksUsed >= maxAttacks || ctx.sugar < CONFIG.attackCost) return;
+
+  const CLAIM_VALUE_SAVED = 28;
 
   const evalTarget = (
     entity: BacteriaSwarm | BacteriaNest,
@@ -1848,38 +1595,60 @@ function generateAttackCandidates(
       entity
     );
     const passiveDmg = passiveHits * ctx.rivalBrushDamage;
-    const killsNow = entity.hp <= CONFIG.attackDamage;
-    const willDiePassively = passiveDmg >= entity.hp;
+    const effectiveHpAfterPassive = entity.hp - passiveDmg;
+    const willDiePassively = effectiveHpAfterPassive <= 0;
+    const killsWithAttackAndPassive =
+      !willDiePassively && effectiveHpAfterPassive <= CONFIG.attackDamage;
 
     let value = 0;
+    let isUrgentDefence = false;
+
     if (isSwarm) {
+      const swarm = entity as BacteriaSwarm;
       if (willDiePassively) {
-        // Rival Brush/Capital will kill it for free at end of turn!
-        value = 1.5;
-      } else {
-        value = killsNow ? 12.5 : 8.5;
-        // Bonus if swarm touches rival Capital, Starter, or district
-        for (const dir of HEX_DIRECTIONS) {
-          const nb = state.hexes.get(hexKey(entity.q + dir.q, entity.r + dir.r));
-          if (nb && nb.owner === 'rival') {
-            if (nb.isCapital) value += 9;
-            else if (nb.district !== null) value += 5;
-          }
-        }
+        // Rival Brush/Capital will kill it for free BEFORE swarms eat this turn
+        return;
       }
+
+      const { eatableIn2Turns, touchesImportant } = estimateSwarmThreatToRival(
+        state,
+        swarm,
+        passiveDmg
+      );
+      // Score by what killing this swarm saves: (hexes eaten in next 2 turns) * ~28, x2 if touching Capital/district/Starter
+      value = Math.max(1, eatableIn2Turns) * CLAIM_VALUE_SAVED;
+      if (touchesImportant) {
+        value *= 2;
+      }
+      // Focus-fire bonus: finish off 1-HP swarms immediately before poking multi-HP nests
+      if (killsWithAttackAndPassive) {
+        value += eatableIn2Turns >= 1 ? 38 : 20;
+      } else if (effectiveHpAfterPassive <= CONFIG.attackDamage * 2) {
+        value += 14;
+      }
+      if (ctx.recentBacteriaEatenLast3Turns >= 1 && eatableIn2Turns >= 1) {
+        value += 10;
+      }
+      isUrgentDefence = true;
     } else {
-      // Nest
+      // Nest: keeps spawning swarms, so scores higher than a healthy swarm when within 3 hexes of rival land
       const nest = entity as BacteriaNest;
       if (willDiePassively) {
-        value = 1.0;
-      } else if (killsNow) {
-        value = 15.0; // Instant +5 Spores & removes spawner!
-      } else if (nest.awake) {
-        // Better to build a Brush next to an awake 5-HP nest than burn 20 Sugar attacking,
-        // unless rival already has plenty of Sugar or Brush already hitting it
-        value = passiveDmg > 0 ? 5.5 : ctx.sugar >= 10 ? 7.5 : 4.2;
+        return;
+      }
+      const within3 = isColonyWithinDistance(state.hexes, nest, 'rival', 3);
+      if (within3) {
+        value = CLAIM_VALUE_SAVED * 2 + 8; // 64 base > standard 2-hex healthy swarm (56)
+        if (nest.awake) value += 6;
+        if (nest.spawnTimer <= 1) value += 8;
+        if (killsWithAttackAndPassive) {
+          value += 24; // Instant +5 Spores & permanently stops spawns
+        } else if (nest.hp < nest.maxHp) {
+          value += 6;
+        }
+        isUrgentDefence = true;
       } else {
-        value = 3.0;
+        value = killsWithAttackAndPassive ? 24 : 12;
       }
     }
 
@@ -1891,6 +1660,7 @@ function generateAttackCandidates(
       score,
       sugarCost: CONFIG.attackCost,
       tieKey: `attack:${isSwarm ? 'swarm' : 'nest'}:${entity.key}`,
+      isUrgentDefence,
       apply: (s) => attackBacteriaForColony(s, 'rival', entity.key),
     });
   };
@@ -1925,9 +1695,17 @@ export function planRivalTurnActions(stateAfterRivalStart: GameState): GameState
     generateDistrictCandidates(current, ctx, candidates, unaffordable);
     generateEvolutionCandidates(current, ctx, candidates);
     generateAttackCandidates(current, ctx, attacksUsed, maxAttacks, candidates);
-    generateYeastCandidates(current, ctx, candidates, unaffordable);
+    generateYeastCandidates(current, ctx, candidates);
 
     if (candidates.length === 0) break;
+
+    if (ctx.brushBias !== 0) {
+      for (const cand of candidates) {
+        if (cand.score > 0 && cand.tieKey.startsWith('build:brush')) {
+          cand.score += ctx.brushBias;
+        }
+      }
+    }
 
     // Sort by base score descending (deterministic tie-break)
     candidates.sort((a, b) => {

@@ -2255,26 +2255,17 @@ function drawStaticTerritoryBordersAndBattleLines(
   ctx.restore();
 }
 
-/**
- * Bakes all settled owned hexes' mycelium tints, hyphae networks, soft wobbly outer borders,
- * and shared battle lines for BOTH molds into an offscreen canvas (redrawn ONLY on ownership/trait change).
- */
-export function renderStaticMoldCanvas(
+function drawFullStaticMoldLayer(
+  ctx: CanvasRenderingContext2D,
   hexes: Map<string, HexTile>,
   animatingKeys: ReadonlySet<string>,
   playerCapitalCoord: AxialCoord,
   rivalCapitalCoord: AxialCoord,
   playerTraits: readonly TraitId[],
   rivalTraits: readonly TraitId[],
-  playerMold: MoldId = 'penicillium',
-  rivalMold: MoldId = 'neurospora'
-): HTMLCanvasElement {
-  const canvas = document.createElement('canvas');
-  canvas.width = TERRAIN_CANVAS_SIZE;
-  canvas.height = TERRAIN_CANVAS_SIZE;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return canvas;
-
+  playerMold: MoldId,
+  rivalMold: MoldId
+): void {
   const size = CONFIG.hexSize;
   ctx.save();
   ctx.scale(TERRAIN_PIXEL_SCALE, TERRAIN_PIXEL_SCALE);
@@ -2352,14 +2343,53 @@ export function renderStaticMoldCanvas(
   );
 
   ctx.restore();
-  return canvas;
 }
 
 /**
- * Incrementally updates the cached static mold canvas ONLY around the changed hexes
- * (plus a 2-hex margin clip rect) instead of rebuilding the entire 2287x2287 canvas.
- * Draws local hexes within a 3-hex neighborhood into the 2-hex clip rect so fuzzy petals
- * and wobbly borders at the clip edge remain completely seamless.
+ * Bakes all settled owned hexes' mycelium tints, hyphae networks, soft wobbly outer borders,
+ * and shared battle lines for BOTH molds into an offscreen canvas (redrawn ONLY on ownership/trait change).
+ */
+export function renderStaticMoldCanvas(
+  hexes: Map<string, HexTile>,
+  animatingKeys: ReadonlySet<string>,
+  playerCapitalCoord: AxialCoord,
+  rivalCapitalCoord: AxialCoord,
+  playerTraits: readonly TraitId[],
+  rivalTraits: readonly TraitId[],
+  playerMold: MoldId = 'penicillium',
+  rivalMold: MoldId = 'neurospora'
+): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  canvas.width = TERRAIN_CANVAS_SIZE;
+  canvas.height = TERRAIN_CANVAS_SIZE;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return canvas;
+
+  drawFullStaticMoldLayer(
+    ctx,
+    hexes,
+    animatingKeys,
+    playerCapitalCoord,
+    rivalCapitalCoord,
+    playerTraits,
+    rivalTraits,
+    playerMold,
+    rivalMold
+  );
+  return canvas;
+}
+
+const MAX_INCREMENTAL_DIRTY_HEXES = 12;
+const CLUSTER_MERGE_HEX_DIST = 4;
+const MAX_INCREMENTAL_AREA_FRACTION = 0.35;
+
+/**
+ * Incrementally updates the cached static mold canvas around changed hexes:
+ *  - Groups dirty hexes within 4 hex steps into separate spatial clusters so distant
+ *    changes (e.g. player + rival on opposite sides of the board) each get a small rect.
+ *  - Inside each cluster's clipped rect, redraws EVERY settled owned hex whose pixel
+ *    centre falls within (rect + 2.2 hex sizes) so pixels match a full redraw exactly.
+ *  - Falls back to one full redraw when >12 dirty hexes or >35% of the canvas is covered.
  */
 export function updateStaticMoldCanvasRegion(
   canvas: HTMLCanvasElement,
@@ -2376,157 +2406,262 @@ export function updateStaticMoldCanvasRegion(
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
 
-  // Expand dirty hexes to a 2-hex clip neighborhood, and 3-hex draw neighborhood for seamless edge bleed
-  const clipKeys = new Set<string>();
-  const drawKeys = new Set<string>();
-  const frontier: Array<{ hex: HexTile; depth: number }> = [];
-
+  const uniqueDirtyKeys = new Set<string>();
+  const dirtyHexes: HexTile[] = [];
   for (const key of dirtyHexKeys) {
+    if (uniqueDirtyKeys.has(key)) continue;
     const hex = hexes.get(key);
-    if (!hex || drawKeys.has(key)) continue;
-    clipKeys.add(key);
-    drawKeys.add(key);
-    frontier.push({ hex, depth: 0 });
+    if (!hex) continue;
+    uniqueDirtyKeys.add(key);
+    dirtyHexes.push(hex);
   }
-  if (clipKeys.size === 0) return;
+  if (dirtyHexes.length === 0) return;
 
-  let head = 0;
-  while (head < frontier.length) {
-    const { hex, depth } = frontier[head++];
-    if (depth >= 3) continue;
-    for (const dir of HEX_DIRECTIONS) {
-      const nKey = hexKey(hex.q + dir.q, hex.r + dir.r);
-      if (drawKeys.has(nKey)) continue;
-      const neighbor = hexes.get(nKey);
-      if (!neighbor) continue;
-      drawKeys.add(nKey);
-      if (depth + 1 <= 2) {
-        clipKeys.add(nKey);
+  const doFullRedraw = () => {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    drawFullStaticMoldLayer(
+      ctx,
+      hexes,
+      animatingKeys,
+      playerCapitalCoord,
+      rivalCapitalCoord,
+      playerTraits,
+      rivalTraits,
+      playerMold,
+      rivalMold
+    );
+  };
+
+  if (dirtyHexes.length > MAX_INCREMENTAL_DIRTY_HEXES) {
+    doFullRedraw();
+    return;
+  }
+
+  // Group dirty hexes into connected clusters (distance <= 4 hex steps)
+  const visitedIdx = new Uint8Array(dirtyHexes.length);
+  const clusters: HexTile[][] = [];
+  for (let i = 0; i < dirtyHexes.length; i++) {
+    if (visitedIdx[i]) continue;
+    visitedIdx[i] = 1;
+    const cluster: HexTile[] = [dirtyHexes[i]];
+    const queue: number[] = [i];
+    let qHead = 0;
+    while (qHead < queue.length) {
+      const cur = dirtyHexes[queue[qHead++]];
+      for (let j = 0; j < dirtyHexes.length; j++) {
+        if (visitedIdx[j]) continue;
+        if (hexDistance(cur, dirtyHexes[j]) <= CLUSTER_MERGE_HEX_DIST) {
+          visitedIdx[j] = 1;
+          cluster.push(dirtyHexes[j]);
+          queue.push(j);
+        }
       }
-      frontier.push({ hex: neighbor, depth: depth + 1 });
     }
+    clusters.push(cluster);
   }
 
   const size = CONFIG.hexSize;
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
-  for (const key of clipKeys) {
-    const hex = hexes.get(key);
-    if (!hex) continue;
-    const pt = axialToPixel(hex.q, hex.r, size);
-    if (pt.x < minX) minX = pt.x;
-    if (pt.x > maxX) maxX = pt.x;
-    if (pt.y < minY) minY = pt.y;
-    if (pt.y > maxY) maxY = pt.y;
-  }
-  if (!Number.isFinite(minX)) return;
-
-  // Pad world bounds to encompass fuzzy petals, outer borders, and organic thread overhangs
   const worldPad = size * 1.45;
-  const px0 = Math.max(
-    0,
-    Math.floor((minX - worldPad + TERRAIN_WORLD_HALF) * TERRAIN_PIXEL_SCALE)
-  );
-  const py0 = Math.max(
-    0,
-    Math.floor((minY - worldPad + TERRAIN_WORLD_HALF) * TERRAIN_PIXEL_SCALE)
-  );
-  const px1 = Math.min(
-    TERRAIN_CANVAS_SIZE,
-    Math.ceil((maxX + worldPad + TERRAIN_WORLD_HALF) * TERRAIN_PIXEL_SCALE)
-  );
-  const py1 = Math.min(
-    TERRAIN_CANVAS_SIZE,
-    Math.ceil((maxY + worldPad + TERRAIN_WORLD_HALF) * TERRAIN_PIXEL_SCALE)
-  );
-  const pw = px1 - px0;
-  const ph = py1 - py0;
-  if (pw <= 0 || ph <= 0) return;
+  const canvasArea = TERRAIN_CANVAS_SIZE * TERRAIN_CANVAS_SIZE;
 
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(px0, py0, pw, ph);
-  ctx.clip();
-  ctx.clearRect(px0, py0, pw, ph);
-
-  ctx.scale(TERRAIN_PIXEL_SCALE, TERRAIN_PIXEL_SCALE);
-  ctx.translate(TERRAIN_WORLD_HALF, TERRAIN_WORLD_HALF);
-
-  for (const key of drawKeys) {
-    const hex = hexes.get(key);
-    if (!hex || hex.owner === null || animatingKeys.has(hex.key)) continue;
-    const capCoord =
-      hex.owner === 'player' ? playerCapitalCoord : rivalCapitalCoord;
-    const traits = hex.owner === 'player' ? playerTraits : rivalTraits;
-    const mold = hex.owner === 'player' ? playerMold : rivalMold;
-    drawFuzzyMoldHex(
-      ctx,
-      hex,
-      hexes,
-      size,
-      1,
-      hex.owner,
-      capCoord,
-      traits,
-      mold
-    );
+  interface ClusterRect {
+    px0: number;
+    py0: number;
+    px1: number;
+    py1: number;
+    pw: number;
+    ph: number;
   }
 
-  drawOrganicMyceliumThreads(
-    ctx,
-    hexes,
-    animatingKeys,
-    'player',
-    playerMold,
-    size,
-    playerTraits.includes('hyphal_fusion'),
-    drawKeys
-  );
-  drawOrganicMyceliumThreads(
-    ctx,
-    hexes,
-    animatingKeys,
-    'rival',
-    rivalMold,
-    size,
-    rivalTraits.includes('hyphal_fusion'),
-    drawKeys
-  );
+  const rects: ClusterRect[] = [];
+  let totalRectArea = 0;
 
-  if (playerTraits.includes('rhizomorph_cords')) {
-    drawRhizomorphCords(
+  for (const cluster of clusters) {
+    // Expand cluster by 2 hex steps to cover all adjacent borders & fuzzy overhangs of changed hexes
+    const clipKeys = new Set<string>();
+    const frontier: Array<{ hex: HexTile; depth: number }> = [];
+    for (const h of cluster) {
+      clipKeys.add(h.key);
+      frontier.push({ hex: h, depth: 0 });
+    }
+    let fHead = 0;
+    while (fHead < frontier.length) {
+      const { hex, depth } = frontier[fHead++];
+      if (depth >= 2) continue;
+      for (const dir of HEX_DIRECTIONS) {
+        const nKey = hexKey(hex.q + dir.q, hex.r + dir.r);
+        if (clipKeys.has(nKey)) continue;
+        const nb = hexes.get(nKey);
+        if (!nb) continue;
+        clipKeys.add(nKey);
+        frontier.push({ hex: nb, depth: depth + 1 });
+      }
+    }
+
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const key of clipKeys) {
+      const hex = hexes.get(key);
+      if (!hex) continue;
+      const pt = axialToPixel(hex.q, hex.r, size);
+      if (pt.x < minX) minX = pt.x;
+      if (pt.x > maxX) maxX = pt.x;
+      if (pt.y < minY) minY = pt.y;
+      if (pt.y > maxY) maxY = pt.y;
+    }
+    if (!Number.isFinite(minX)) continue;
+
+    const px0 = Math.max(
+      0,
+      Math.floor((minX - worldPad + TERRAIN_WORLD_HALF) * TERRAIN_PIXEL_SCALE)
+    );
+    const py0 = Math.max(
+      0,
+      Math.floor((minY - worldPad + TERRAIN_WORLD_HALF) * TERRAIN_PIXEL_SCALE)
+    );
+    const px1 = Math.min(
+      TERRAIN_CANVAS_SIZE,
+      Math.ceil((maxX + worldPad + TERRAIN_WORLD_HALF) * TERRAIN_PIXEL_SCALE)
+    );
+    const py1 = Math.min(
+      TERRAIN_CANVAS_SIZE,
+      Math.ceil((maxY + worldPad + TERRAIN_WORLD_HALF) * TERRAIN_PIXEL_SCALE)
+    );
+    const pw = px1 - px0;
+    const ph = py1 - py0;
+    if (pw <= 0 || ph <= 0) continue;
+
+    const area = pw * ph;
+    totalRectArea += area;
+    if (
+      area / canvasArea > MAX_INCREMENTAL_AREA_FRACTION ||
+      totalRectArea / canvasArea > MAX_INCREMENTAL_AREA_FRACTION
+    ) {
+      doFullRedraw();
+      return;
+    }
+
+    rects.push({ px0, py0, px1, py1, pw, ph });
+  }
+
+  const drawMargin = size * 2.2;
+  const hasPlayerFusion = playerTraits.includes('hyphal_fusion');
+  const hasRivalFusion = rivalTraits.includes('hyphal_fusion');
+  const hasPlayerRhizomorph = playerTraits.includes('rhizomorph_cords');
+  const hasRivalRhizomorph = rivalTraits.includes('rhizomorph_cords');
+
+  // Process each cluster rectangle independently
+  for (const rect of rects) {
+    const rectMinX = rect.px0 / TERRAIN_PIXEL_SCALE - TERRAIN_WORLD_HALF;
+    const rectMaxX = rect.px1 / TERRAIN_PIXEL_SCALE - TERRAIN_WORLD_HALF;
+    const rectMinY = rect.py0 / TERRAIN_PIXEL_SCALE - TERRAIN_WORLD_HALF;
+    const rectMaxY = rect.py1 / TERRAIN_PIXEL_SCALE - TERRAIN_WORLD_HALF;
+
+    const drawMinX = rectMinX - drawMargin;
+    const drawMaxX = rectMaxX + drawMargin;
+    const drawMinY = rectMinY - drawMargin;
+    const drawMaxY = rectMaxY + drawMargin;
+
+    // Collect EVERY settled owned hex whose centre lies within (rect + 2.2 hex sizes)
+    const drawKeys = new Set<string>();
+    for (const hex of hexes.values()) {
+      if (hex.owner === null || animatingKeys.has(hex.key)) continue;
+      const pt = axialToPixel(hex.q, hex.r, size);
+      if (
+        pt.x >= drawMinX &&
+        pt.x <= drawMaxX &&
+        pt.y >= drawMinY &&
+        pt.y <= drawMaxY
+      ) {
+        drawKeys.add(hex.key);
+      }
+    }
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(rect.px0, rect.py0, rect.pw, rect.ph);
+    ctx.clip();
+    ctx.clearRect(rect.px0, rect.py0, rect.pw, rect.ph);
+
+    ctx.scale(TERRAIN_PIXEL_SCALE, TERRAIN_PIXEL_SCALE);
+    ctx.translate(TERRAIN_WORLD_HALF, TERRAIN_WORLD_HALF);
+
+    for (const key of drawKeys) {
+      const hex = hexes.get(key);
+      if (!hex || hex.owner === null) continue;
+      const capCoord =
+        hex.owner === 'player' ? playerCapitalCoord : rivalCapitalCoord;
+      const traits = hex.owner === 'player' ? playerTraits : rivalTraits;
+      const mold = hex.owner === 'player' ? playerMold : rivalMold;
+      drawFuzzyMoldHex(
+        ctx,
+        hex,
+        hexes,
+        size,
+        1,
+        hex.owner,
+        capCoord,
+        traits,
+        mold
+      );
+    }
+
+    drawOrganicMyceliumThreads(
       ctx,
       hexes,
       animatingKeys,
       'player',
-      playerCapitalCoord,
-      size
+      playerMold,
+      size,
+      hasPlayerFusion,
+      drawKeys
     );
-  }
-  if (rivalTraits.includes('rhizomorph_cords')) {
-    drawRhizomorphCords(
+    drawOrganicMyceliumThreads(
       ctx,
       hexes,
       animatingKeys,
       'rival',
-      rivalCapitalCoord,
-      size
+      rivalMold,
+      size,
+      hasRivalFusion,
+      drawKeys
     );
+
+    if (hasPlayerRhizomorph) {
+      drawRhizomorphCords(
+        ctx,
+        hexes,
+        animatingKeys,
+        'player',
+        playerCapitalCoord,
+        size
+      );
+    }
+    if (hasRivalRhizomorph) {
+      drawRhizomorphCords(
+        ctx,
+        hexes,
+        animatingKeys,
+        'rival',
+        rivalCapitalCoord,
+        size
+      );
+    }
+
+    drawStaticTerritoryBordersAndBattleLines(
+      ctx,
+      hexes,
+      animatingKeys,
+      size,
+      playerMold,
+      rivalMold,
+      drawKeys
+    );
+
+    ctx.restore();
   }
-
-  drawStaticTerritoryBordersAndBattleLines(
-    ctx,
-    hexes,
-    animatingKeys,
-    size,
-    playerMold,
-    rivalMold,
-    drawKeys
-  );
-
-  ctx.restore();
 }
 
 /**
@@ -3460,20 +3595,6 @@ export function drawDistrictStructure(
         ctx.lineTo(Math.cos(a) * size * 0.52, size * 0.08 + Math.sin(a) * size * 0.52);
         ctx.stroke();
       }
-    } else if (district === 'starter') {
-      // Bubbling cream vat silhouette with owner rim (NO letter Y on map)
-      ctx.fillStyle = ownerColor;
-      ctx.strokeStyle = 'rgba(10, 12, 16, 0.85)';
-      ctx.lineWidth = 2.2;
-      ctx.beginPath();
-      ctx.arc(0, 0, size * 0.4, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.fillStyle = CONFIG.colors.yeastFill;
-      ctx.beginPath();
-      ctx.arc(0, -size * 0.03, size * 0.27, 0, Math.PI * 2);
-      ctx.fill();
     }
 
     ctx.restore();
@@ -3911,114 +4032,15 @@ export function drawDistrictStructure(
     for (const sp of spikes) {
       if (sp.front) drawSpike(sp);
     }
-  } else if (district === 'starter') {
-    // Small bubbling vat/mound of cream yeast with plump buds (NO letter 'Y' on the map!)
-    drawOrganicMycelialRootBase(ctx, 0, size * 0.1, size, pal, rng, 0.96);
-
-    const vatRx = size * 0.4;
-    const vatRy = size * 0.34;
-
-    // Grounded outer fleshy mycelial vat rim in the owner's colour
-    const rimGrad = ctx.createLinearGradient(-vatRx, -vatRy, vatRx, vatRy);
-    rimGrad.addColorStop(0, pal.distRimStops[0]);
-    rimGrad.addColorStop(0.5, ownerColor);
-    rimGrad.addColorStop(1, pal.distRimStops[2]);
-    ctx.fillStyle = rimGrad;
-    ctx.beginPath();
-    ctx.ellipse(0, size * 0.03, vatRx, vatRy, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(10, 8, 8, 0.48)';
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
-
-    // Dark recessed vat interior shadow
-    ctx.fillStyle = '#241c14';
-    ctx.beginPath();
-    ctx.ellipse(0, size * 0.01, vatRx * 0.78, vatRy * 0.76, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Plump, frothy bubbling mound of cream yeast rising out of the vat
-    const moundR = size * 0.29;
-    const yeastGrad = ctx.createRadialGradient(
-      -moundR * 0.34,
-      -moundR * 0.34,
-      moundR * 0.08,
-      moundR * 0.2,
-      moundR * 0.24,
-      moundR * 1.15
-    );
-    yeastGrad.addColorStop(0, '#fffaf0');
-    yeastGrad.addColorStop(0.5, CONFIG.colors.yeastFill);
-    yeastGrad.addColorStop(1, '#bfa56d');
-    ctx.fillStyle = yeastGrad;
-    ctx.beginPath();
-    ctx.ellipse(0, -size * 0.02, moundR * 1.06, moundR * 0.92, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // 4 plump budding cream yeast globules clinging to the frothy mound
-    const buds = [
-      { ox: -0.22, oy: -0.14, r: 0.13 },
-      { ox: 0.22, oy: -0.1, r: 0.115 },
-      { ox: -0.14, oy: 0.12, r: 0.105 },
-      { ox: 0.15, oy: 0.13, r: 0.095 },
-    ];
-    for (const b of buds) {
-      const bx = b.ox * size;
-      const by = b.oy * size;
-      const br = b.r * size;
-      const bg = ctx.createRadialGradient(
-        bx - br * 0.32,
-        by - br * 0.32,
-        br * 0.08,
-        bx + br * 0.15,
-        by + br * 0.18,
-        br
-      );
-      bg.addColorStop(0, '#fffdf4');
-      bg.addColorStop(0.55, CONFIG.colors.yeastFill);
-      bg.addColorStop(1, '#c4ab74');
-      ctx.fillStyle = bg;
-      ctx.beginPath();
-      ctx.arc(bx, by, br, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(92, 72, 40, 0.28)';
-      ctx.lineWidth = 0.7;
-      ctx.stroke();
-
-      // Tiny glossy highlight on each bud
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
-      ctx.beginPath();
-      ctx.arc(bx - br * 0.3, by - br * 0.3, br * 0.26, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // Living rising fermentation bubbles popping on the cream mound
-    for (let b = 0; b < 4; b++) {
-      const ba = phase + (b / 4) * Math.PI * 2;
-      const bCycle = prefersReducedMotion
-        ? 0.55
-        : (now * 0.0009 + b * 0.25 + phase) % 1;
-      const bx = Math.cos(ba) * moundR * 0.45;
-      const by = Math.sin(ba) * moundR * 0.38 - bCycle * size * 0.06;
-      const br = size * (0.032 + Math.sin(bCycle * Math.PI) * 0.036);
-      ctx.fillStyle = `rgba(255, 250, 232, ${(0.38 + Math.sin(bCycle * Math.PI) * 0.42).toFixed(3)})`;
-      ctx.beginPath();
-      ctx.arc(bx, by, br, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = `rgba(176, 146, 92, ${(0.32 * Math.sin(bCycle * Math.PI)).toFixed(3)})`;
-      ctx.lineWidth = 0.65;
-      ctx.stroke();
-    }
   }
 
   ctx.restore();
 }
 
 /**
- * Draws a Yeast Cell as a soft 3D cream blob with an attached daughter bud,
- * grounded bottom-right shadow, subtle owner-colour collar (dashed when outside
- * its owner's territory), small 2-dot HP pips below, a small crisp tag ABOVE
- * showing real turns left, and a floating "+2" tag when digesting on Flour.
+ * Draws a Leech Yeast cell as a soft 3D cream blob with an attached daughter bud,
+ * grounded bottom-right shadow, subtle owner-colour collar, pulsing red leech ring,
+ * and a small crisp tag ABOVE showing turns left.
  */
 export function drawYeastCell(
   ctx: CanvasRenderingContext2D,
@@ -4028,276 +4050,120 @@ export function drawYeastCell(
   size: number,
   ownerMold: MoldId,
   now: number,
-  prefersReducedMotion: boolean,
-  isOutsideTerritory: boolean = false,
-  turnsLeft: number = Math.max(1, CONFIG.yeastLife - cell.age),
-  onFlourDigest: boolean = false,
-  wakeProgress: number = 1
+  prefersReducedMotion: boolean
 ): void {
   const ownerColor = CONFIG.molds[ownerMold].color;
-  const isDormant = Boolean(cell.dormant);
-  const isWaking = !isDormant && wakeProgress < 1;
+  const turnsLeft = Math.max(1, cell.turnsLeft);
 
-  const bob =
-    prefersReducedMotion || isDormant
-      ? 0
-      : Math.sin(now * 0.0036 + cell.q * 1.7 + cell.r * 2.3) * 1.2;
-
-  // Elastic swell during waking animation (dry grain plumping up into active cell)
-  const wakeT = Math.max(0, Math.min(1, wakeProgress));
-  const swellScale = isWaking
-    ? 0.88 + 0.12 * wakeT + Math.sin(wakeT * Math.PI) * 0.16
-    : 1;
+  const bob = prefersReducedMotion
+    ? 0
+    : Math.sin(now * 0.0036 + cell.q * 1.7 + cell.r * 2.3) * 1.2;
 
   const mainX = cx;
   const mainY = cy + size * 0.03 + bob;
-  const baseRx = size * 0.31;
-  const baseRy = size * 0.26;
-  const rx = (isDormant ? baseRx * 0.92 : baseRx) * swellScale;
-  const ry = (isDormant ? baseRy * 0.86 : baseRy) * swellScale;
+  const rx = size * 0.31;
+  const ry = size * 0.26;
 
-  // Daughter bud appears only when awake (pops out smoothly during wake animation)
-  const budScale = isWaking
-    ? Math.min(1, wakeT * 1.35) + Math.sin(Math.min(1, wakeT * 1.35) * Math.PI) * 0.14
-    : 1;
   const budX = mainX + rx * 0.84;
   const budY = mainY - ry * 0.66;
-  const budR = size * 0.14 * budScale;
-
-  // Helper to trace a slightly wrinkled, dry-grain silhouette for dormant cells
-  const traceDormantBody = (offsetX: number, offsetY: number, scaleX: number, scaleY: number) => {
-    const pts = 18;
-    const rot = -0.15;
-    const cosR = Math.cos(rot);
-    const sinR = Math.sin(rot);
-    ctx.beginPath();
-    for (let i = 0; i <= pts; i++) {
-      const a = (i / pts) * Math.PI * 2;
-      // Gentle organic crinkles around the perimeter
-      const crinkle =
-        1 +
-        0.055 * Math.sin(a * 5 + 0.8) +
-        0.035 * Math.cos(a * 3 - 0.5) -
-        0.025 * Math.sin(a * 7 + 1.4);
-      const lx = Math.cos(a) * rx * scaleX * crinkle;
-      const ly = Math.sin(a) * ry * scaleY * crinkle;
-      const px = mainX + offsetX + lx * cosR - ly * sinR;
-      const py = mainY + offsetY + lx * sinR + ly * cosR;
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    }
-    ctx.closePath();
-  };
+  const budR = size * 0.14;
 
   ctx.save();
 
   // Bottom-right directional cast shadow + soft contact shadow underneath
-  ctx.fillStyle = isDormant ? 'rgba(8, 6, 8, 0.36)' : 'rgba(8, 6, 8, 0.44)';
+  ctx.fillStyle = 'rgba(8, 6, 8, 0.44)';
   ctx.beginPath();
   ctx.ellipse(mainX + size * 0.11, mainY + ry * 0.56, rx * 1.15, ry * 0.72, 0.12, 0, Math.PI * 2);
   ctx.fill();
-  if (!isDormant && budR > 0.5) {
-    ctx.beginPath();
-    ctx.ellipse(budX + size * 0.08, budY + budR * 0.95, budR * 0.96, budR * 0.6, 0.1, 0, Math.PI * 2);
-    ctx.fill();
-  }
+  ctx.beginPath();
+  ctx.ellipse(budX + size * 0.08, budY + budR * 0.95, budR * 0.96, budR * 0.6, 0.1, 0, Math.PI * 2);
+  ctx.fill();
 
-  // Waking hydration ripple ring underneath the swelling cell
-  if (isWaking && !prefersReducedMotion) {
-    const rippleAlpha = (1 - wakeT) * 0.65;
-    const rippleR = rx * (1.05 + wakeT * 0.85);
-    ctx.strokeStyle = `rgba(248, 240, 212, ${rippleAlpha.toFixed(3)})`;
-    ctx.lineWidth = Math.max(1.2, size * 0.045 * (1 - wakeT * 0.5));
-    ctx.beginPath();
-    ctx.ellipse(mainX, mainY, rippleR, rippleR * 0.86, -0.15, 0, Math.PI * 2);
-    ctx.stroke();
-  }
+  // Leech thin red pulsing ring
+  const ringPulse = prefersReducedMotion ? 1 : 0.94 + 0.06 * Math.sin(now * 0.006);
+  ctx.strokeStyle = CONFIG.colors.yeastLeechRing;
+  ctx.lineWidth = Math.max(1.8, size * 0.056);
+  ctx.beginPath();
+  ctx.ellipse(
+    mainX + size * 0.05,
+    mainY - size * 0.03,
+    rx * 1.38 * ringPulse,
+    ry * 1.38 * ringPulse,
+    -0.3,
+    0,
+    Math.PI * 2
+  );
+  ctx.stroke();
 
-  // Optional Leech mode thin red pulsing ring (active cells only)
-  if (!isDormant && cell.mode === 'leech') {
-    const ringPulse = prefersReducedMotion ? 1 : 0.94 + 0.06 * Math.sin(now * 0.006);
-    ctx.strokeStyle = CONFIG.colors.yeastLeechRing;
-    ctx.lineWidth = Math.max(1.8, size * 0.056);
-    ctx.beginPath();
-    ctx.ellipse(
-      mainX + size * 0.05,
-      mainY - size * 0.03,
-      rx * 1.38 * ringPulse,
-      ry * 1.38 * ringPulse,
-      -0.3,
-      0,
-      Math.PI * 2
-    );
-    ctx.stroke();
-  }
-
-  // Subtle dark + owner-colour outline so ownership is unmistakable on every terrain.
-  // When outside its owner's territory, draw a dashed outline around the cell.
-  if (isOutsideTerritory && !isDormant) {
-    ctx.setLineDash([Math.max(3.2, size * 0.11), Math.max(2.6, size * 0.09)]);
-  }
+  // Subtle dark + owner-colour outline so ownership is unmistakable on every terrain
   ctx.strokeStyle = 'rgba(11, 13, 18, 0.82)';
   ctx.lineWidth = Math.max(3.6, size * 0.12);
-  if (isDormant) {
-    traceDormantBody(0, 0, 1, 1);
-    ctx.stroke();
-  } else {
-    ctx.beginPath();
-    ctx.ellipse(mainX, mainY, rx, ry, -0.15, 0, Math.PI * 2);
-    ctx.stroke();
-    if (budR > 0.5) {
-      ctx.beginPath();
-      ctx.arc(budX, budY, budR, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-  }
+  ctx.beginPath();
+  ctx.ellipse(mainX, mainY, rx, ry, -0.15, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(budX, budY, budR, 0, Math.PI * 2);
+  ctx.stroke();
 
   ctx.strokeStyle = ownerColor;
   ctx.lineWidth = Math.max(2.1, size * 0.072);
-  if (isDormant) {
-    ctx.globalAlpha = 0.84;
-    traceDormantBody(0, 0, 1, 1);
-    ctx.stroke();
-    ctx.globalAlpha = 1;
-  } else {
-    ctx.beginPath();
-    ctx.ellipse(mainX, mainY, rx, ry, -0.15, 0, Math.PI * 2);
-    ctx.stroke();
-    if (budR > 0.5) {
-      ctx.beginPath();
-      ctx.arc(budX, budY, budR, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-  }
-  if (isOutsideTerritory && !isDormant) {
-    ctx.setLineDash([]);
-  }
+  ctx.beginPath();
+  ctx.ellipse(mainX, mainY, rx, ry, -0.15, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(budX, budY, budR, 0, Math.PI * 2);
+  ctx.stroke();
 
-  if (isDormant) {
-    // Paler, matte, dry-looking cream grain with subtle wrinkle creases
-    const dryGrad = ctx.createRadialGradient(
-      mainX - rx * 0.25,
-      mainY - ry * 0.28,
-      rx * 0.06,
-      mainX + rx * 0.15,
-      mainY + ry * 0.22,
-      rx * 1.15
-    );
-    dryGrad.addColorStop(0, '#f3efe4');
-    dryGrad.addColorStop(0.52, '#dfd8c7');
-    dryGrad.addColorStop(0.86, '#c2b9a4');
-    dryGrad.addColorStop(1, '#9c927d');
-    ctx.fillStyle = dryGrad;
-    traceDormantBody(0, 0, 1, 1);
-    ctx.fill();
+  // Soft 3D cream main blob (lit top-left, warm shaded bottom-right)
+  const mainGrad = ctx.createRadialGradient(
+    mainX - rx * 0.34,
+    mainY - ry * 0.36,
+    rx * 0.08,
+    mainX + rx * 0.18,
+    mainY + ry * 0.24,
+    rx * 1.18
+  );
+  mainGrad.addColorStop(0, '#fffdf2');
+  mainGrad.addColorStop(0.45, CONFIG.colors.yeastFill);
+  mainGrad.addColorStop(0.84, '#d3bc84');
+  mainGrad.addColorStop(1, '#a9915c');
+  ctx.fillStyle = mainGrad;
+  ctx.beginPath();
+  ctx.ellipse(mainX, mainY, rx, ry, -0.15, 0, Math.PI * 2);
+  ctx.fill();
 
-    // Fine dry wrinkle lines across the dormant yeast grain
-    ctx.strokeStyle = 'rgba(110, 99, 78, 0.42)';
-    ctx.lineWidth = Math.max(0.9, size * 0.026);
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(mainX - rx * 0.46, mainY - ry * 0.22);
-    ctx.quadraticCurveTo(mainX - rx * 0.04, mainY - ry * 0.02, mainX + rx * 0.38, mainY - ry * 0.26);
-    ctx.moveTo(mainX - rx * 0.34, mainY + ry * 0.28);
-    ctx.quadraticCurveTo(mainX + rx * 0.06, mainY + ry * 0.1, mainX + rx * 0.42, mainY + ry * 0.26);
-    ctx.moveTo(mainX - rx * 0.14, mainY - ry * 0.42);
-    ctx.quadraticCurveTo(mainX + rx * 0.02, mainY - ry * 0.04, mainX - rx * 0.08, mainY + ry * 0.36);
-    ctx.stroke();
-  } else {
-    // Soft 3D cream main blob (lit top-left, warm shaded bottom-right)
-    const mainGrad = ctx.createRadialGradient(
-      mainX - rx * 0.34,
-      mainY - ry * 0.36,
-      rx * 0.08,
-      mainX + rx * 0.18,
-      mainY + ry * 0.24,
-      rx * 1.18
-    );
-    mainGrad.addColorStop(0, '#fffdf2');
-    mainGrad.addColorStop(0.45, CONFIG.colors.yeastFill);
-    mainGrad.addColorStop(0.84, '#d3bc84');
-    mainGrad.addColorStop(1, '#a9915c');
-    ctx.fillStyle = mainGrad;
-    ctx.beginPath();
-    ctx.ellipse(mainX, mainY, rx, ry, -0.15, 0, Math.PI * 2);
-    ctx.fill();
+  // Soft glossy highlight on main blob
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.68)';
+  ctx.beginPath();
+  ctx.ellipse(mainX - rx * 0.32, mainY - ry * 0.28, rx * 0.3, ry * 0.16, -0.45, 0, Math.PI * 2);
+  ctx.fill();
 
-    // Soft glossy highlight on main blob
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.68)';
-    ctx.beginPath();
-    ctx.ellipse(mainX - rx * 0.32, mainY - ry * 0.28, rx * 0.3, ry * 0.16, -0.45, 0, Math.PI * 2);
-    ctx.fill();
+  // Soft 3D attached cream daughter bud
+  const budGrad = ctx.createRadialGradient(
+    budX - budR * 0.34,
+    budY - budR * 0.34,
+    budR * 0.08,
+    budX + budR * 0.16,
+    budY + budR * 0.2,
+    budR * 1.08
+  );
+  budGrad.addColorStop(0, '#fffdf2');
+  budGrad.addColorStop(0.55, CONFIG.colors.yeastFill);
+  budGrad.addColorStop(1, '#b59d68');
+  ctx.fillStyle = budGrad;
+  ctx.beginPath();
+  ctx.arc(budX, budY, budR, 0, Math.PI * 2);
+  ctx.fill();
 
-    // Soft 3D attached cream daughter bud
-    if (budR > 0.5) {
-      const budGrad = ctx.createRadialGradient(
-        budX - budR * 0.34,
-        budY - budR * 0.34,
-        budR * 0.08,
-        budX + budR * 0.16,
-        budY + budR * 0.2,
-        budR * 1.08
-      );
-      budGrad.addColorStop(0, '#fffdf2');
-      budGrad.addColorStop(0.55, CONFIG.colors.yeastFill);
-      budGrad.addColorStop(1, '#b59d68');
-      ctx.fillStyle = budGrad;
-      ctx.beginPath();
-      ctx.arc(budX, budY, budR, 0, Math.PI * 2);
-      ctx.fill();
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.76)';
+  ctx.beginPath();
+  ctx.arc(budX - budR * 0.3, budY - budR * 0.3, budR * 0.28, 0, Math.PI * 2);
+  ctx.fill();
 
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.76)';
-      ctx.beginPath();
-      ctx.arc(budX - budR * 0.3, budY - budR * 0.3, budR * 0.28, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-
-  // Rising frothy bubbles during waking animation
-  if (isWaking && !prefersReducedMotion) {
-    const bubbleSeeds = [
-      { ax: -0.58, ay: -0.1, delay: 0.0, r: 0.085, lift: 0.72 },
-      { ax: 0.42, ay: -0.25, delay: 0.08, r: 0.075, lift: 0.82 },
-      { ax: -0.15, ay: -0.35, delay: 0.12, r: 0.095, lift: 0.9 },
-      { ax: 0.62, ay: 0.12, delay: 0.18, r: 0.068, lift: 0.68 },
-      { ax: -0.42, ay: 0.2, delay: 0.22, r: 0.065, lift: 0.62 },
-      { ax: 0.12, ay: -0.05, delay: 0.05, r: 0.08, lift: 0.88 },
-      { ax: 0.28, ay: 0.28, delay: 0.25, r: 0.06, lift: 0.58 },
-    ];
-    for (const b of bubbleSeeds) {
-      const localT = (wakeT - b.delay) / (1 - b.delay);
-      if (localT <= 0 || localT >= 1) continue;
-      const bx = mainX + b.ax * rx + Math.sin(localT * 6 + b.delay * 12) * size * 0.03;
-      const by = mainY + b.ay * ry - localT * size * b.lift;
-      const br = size * b.r * (0.65 + 0.55 * Math.sin(localT * Math.PI));
-      const bAlpha = (1 - localT) * 0.88;
-
-      ctx.fillStyle = `rgba(255, 250, 232, ${(bAlpha * 0.55).toFixed(3)})`;
-      ctx.strokeStyle = `rgba(255, 253, 245, ${bAlpha.toFixed(3)})`;
-      ctx.lineWidth = Math.max(0.9, size * 0.024);
-      ctx.beginPath();
-      ctx.arc(bx, by, br, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.fillStyle = `rgba(255, 255, 255, ${(bAlpha * 0.85).toFixed(3)})`;
-      ctx.beginPath();
-      ctx.arc(bx - br * 0.3, by - br * 0.3, br * 0.25, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-
-  // Small crisp tag ABOVE the yeast cell showing "zz" when dormant or turns left when awake (+ flag icon when travelling)
-  const hasTravelTarget = Boolean(cell.targetKey);
-  const tagText = isDormant ? 'zz' : String(turnsLeft);
+  // Small crisp tag ABOVE the yeast cell showing turns left
+  const tagText = String(turnsLeft);
   const tagY = mainY - ry - size * 0.18;
-  const tagW = hasTravelTarget
-    ? isDormant
-      ? size * 0.64
-      : size * 0.56
-    : isDormant
-      ? size * 0.42
-      : size * 0.34;
+  const tagW = size * 0.34;
   const tagH = size * 0.25;
   const tagR = tagH * 0.45;
   const tagX = mainX - tagW * 0.5;
@@ -4319,65 +4185,11 @@ export function drawYeastCell(
   ctx.fill();
   ctx.stroke();
 
-  ctx.font = `${isDormant ? 'italic ' : ''}800 ${Math.round(size * (isDormant ? 0.21 : 0.23))}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+  ctx.font = `800 ${Math.round(size * 0.23)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillStyle = isDormant ? '#d6cfc0' : '#fef6d8';
-  if (hasTravelTarget) {
-    ctx.fillText(tagText, mainX - size * (isDormant ? 0.1 : 0.11), tagY + 0.4);
-
-    // Small crisp flag icon on the right side of the tag
-    const fx = mainX + size * (isDormant ? 0.12 : 0.09);
-    const fTop = tagY - tagH * 0.28;
-    const fBot = tagY + tagH * 0.3;
-    const fLen = size * 0.12;
-    ctx.strokeStyle = '#fef6d8';
-    ctx.lineWidth = Math.max(1.1, size * 0.032);
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(fx, fBot);
-    ctx.lineTo(fx, fTop);
-    ctx.stroke();
-
-    ctx.fillStyle = ownerColor;
-    ctx.beginPath();
-    ctx.moveTo(fx, fTop);
-    ctx.lineTo(fx + fLen, fTop + tagH * 0.17);
-    ctx.lineTo(fx, fTop + tagH * 0.34);
-    ctx.closePath();
-    ctx.fill();
-  } else {
-    ctx.fillText(tagText, mainX, tagY + 0.4);
-  }
-
-  // Floating "+2" Sugar indicator above the cell when DIGESTing on Flour Dunes (active cells only)
-  if (!isDormant && onFlourDigest) {
-    const floatOffset = prefersReducedMotion
-      ? 0
-      : Math.sin(now * 0.004 + cell.q) * 1.4;
-    const bonusY = tagY - tagH * 0.95 + floatOffset;
-    const bonusText = `+${CONFIG.yeastFlourSugar}`;
-    ctx.font = `800 ${Math.round(size * 0.24)}px ui-sans-serif, system-ui, -apple-system, sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.lineWidth = Math.max(2.6, size * 0.085);
-    ctx.strokeStyle = 'rgba(11, 13, 18, 0.92)';
-    ctx.strokeText(bonusText, mainX, bonusY);
-    ctx.fillStyle = '#fde68a';
-    ctx.fillText(bonusText, mainX, bonusY);
-  }
-
-  // Small HP pips (2 dots) underneath the cell
-  const hpPipColor = cell.hp < CONFIG.yeastHp ? '#f87171' : '#f3e2b3';
-  drawHpPips(
-    ctx,
-    mainX,
-    mainY + ry + size * 0.14,
-    cell.hp,
-    CONFIG.yeastHp,
-    hpPipColor,
-    size * 0.72
-  );
+  ctx.fillStyle = '#fef6d8';
+  ctx.fillText(tagText, mainX, tagY + 0.4);
 
   ctx.restore();
 }

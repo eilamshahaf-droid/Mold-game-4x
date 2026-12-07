@@ -97,7 +97,6 @@ const DISTRICT_REAL_LIFE: Record<DistrictType, string> = {
   dew_tap: 'hyphae that pull water from the surface.',
   spore_head: 'the fuzzy tips that release spores into the air.',
   brush: 'many molds make antibiotics to keep bacteria away.',
-  starter: 'a jar of live yeast, like sourdough starter.',
 };
 
 const MOLD_BIOLOGY: Record<MoldId, string> = {
@@ -263,11 +262,7 @@ const UnitArtCanvas: React.FC<{
         q: 0,
         r: 0,
         key: '0,0',
-        age: 1,
-        hp: CONFIG.yeastHp,
-        mode: 'digest',
-        movedThisTurn: false,
-        digestCounter: 0,
+        turnsLeft: CONFIG.yeastSpreadTurns,
       };
       drawYeastCell(
         ctx,
@@ -277,9 +272,6 @@ const UnitArtCanvas: React.FC<{
         size * 0.46,
         mold,
         0,
-        true,
-        false,
-        CONFIG.yeastLife,
         true
       );
     } else if (kind === 'nest') {
@@ -684,16 +676,11 @@ export const FieldGuide: React.FC<FieldGuideProps> = ({
               {DISTRICT_ORDER.map((districtId) => {
                 const def = CONFIG.districts[districtId];
                 const backdrop: TerrainType = def.bonusTerrain ?? 'crumb';
-                const costLabel =
-                  districtId === 'starter'
-                    ? `${CONFIG.yeastStarterCost} Sugar (flat)`
-                    : `Base ${def.baseCost} Sugar (+${CONFIG.districtCostStep} each)`;
+                const costLabel = `Base ${def.baseCost} Sugar (+${CONFIG.districtCostStep} each)`;
 
                 let effectLine = '';
                 if (districtId === 'brush') {
-                  effectLine = `Antibiotics damage bacteria and enemy yeast within range ${CONFIG.baseBrushRange} (${CONFIG.antibioticHaloRange} with ${CONFIG.traits.antibiotic_halo.name}).`;
-                } else if (districtId === 'starter') {
-                  effectLine = `Raises Yeast Cells (${CONFIG.yeastCellCost} Sugar, max ${CONFIG.yeastMaxAlive} alive). Unlocks at ${CONFIG.yeastUnlockHexes} hexes; max 1 per mold.`;
+                  effectLine = `Antibiotics damage bacteria within range ${CONFIG.baseBrushRange} (${CONFIG.antibioticHaloRange} with ${CONFIG.traits.antibiotic_halo.name}).`;
                 } else {
                   const baseStr = formatYieldList(def.baseYield);
                   if (def.bonusTerrain && def.bonusYield) {
@@ -799,33 +786,9 @@ export const FieldGuide: React.FC<FieldGuideProps> = ({
               <div className="flex flex-col gap-3 rounded-xl border border-white/10 bg-[#111622] p-4 sm:flex-row sm:items-start">
                 <UnitArtCanvas kind="yeast" mold={playerMold} size={64} />
                 <div className="min-w-0 flex-1">
-                  <h3 className="text-base font-bold text-white">Yeast Cells</h3>
+                  <h3 className="text-base font-bold text-white">Yeast</h3>
                   <p className="mt-1.5 text-sm leading-relaxed text-slate-300">
-                    Yeast are single-celled fungi. Here they are short-lived units. New
-                    cells start dormant and don&apos;t age; tap{' '}
-                    <strong className="text-sky-200">WAKE</strong> when you&apos;re ready
-                    to use them ({CONFIG.yeastWakeMoisture} Moisture, not during drought).
-                    Tap a yeast to see where it can go: solid white outline moves now (up
-                    to {CONFIG.yeastMove} steps), faint dotted outline sets a destination
-                    for future turns (dormant cells walk to the nearest border exit and
-                    wait to be woken). Tap <strong className="text-rose-200">✕ Stop</strong>{' '}
-                    next to a travelling cell on the map to clear its destination. One{' '}
-                    <strong className="text-amber-200">Digest</strong> |{' '}
-                    <strong className="text-rose-300">Leech</strong> toggle controls its
-                    active mode when standing, arrival mode when travelling, or wake mode
-                    when dormant.{' '}
-                    <strong className="text-amber-200">DIGEST</strong>: sit on Flour for
-                    Sugar (+{CONFIG.yeastFlourSugar}), or next to Crust or Burnt Lands to
-                    break it into Crumb ({CONFIG.yeastDigestTurns} turns).{' '}
-                    <strong className="text-rose-300">LEECH</strong>: sit on or next to
-                    rival hexes: they make half and are easier to conquer. Once awake, a
-                    cell lives{' '}
-                    <span className="font-mono font-semibold text-white">
-                      {CONFIG.yeastLife}
-                    </span>{' '}
-                    turns, ages twice as fast outside your land ({CONFIG.yeastOutAge}/turn,
-                    max {CONFIG.yeastOutRange} steps from your border), has{' '}
-                    {CONFIG.yeastHp} HP, and can be shot by enemy Brushes.
+                    Spread Yeast on your border: enemy hexes next to it are 2 easier to conquer for 3 turns.
                   </p>
                 </div>
               </div>

@@ -12,10 +12,7 @@ export type TutorialTipId =
   | 8
   | 9
   | 10
-  | 11
-  | 12
-  | 13
-  | 14;
+  | 11;
 
 export interface TutorialTipDef {
   id: TutorialTipId;
@@ -91,23 +88,8 @@ export const TUTORIAL_TIPS: readonly TutorialTipDef[] = [
   },
   {
     id: 11,
-    title: 'Starter & Yeast',
-    text: 'You can build a Starter (Y). It raises Yeast Cells: short-lived units that eat hard ground or drain the rival.',
-  },
-  {
-    id: 12,
-    title: 'Dormant Yeast',
-    text: "New cells start dormant and don't age. Tap the cell to move it, set a destination, or tap WAKE when you're ready to use it.",
-  },
-  {
-    id: 13,
-    title: 'Yeast Controls',
-    text: 'White outline: move now. Dotted outline: send it there over turns. Use the Digest | Leech toggle to pick what it works in (or wakes / arrives into).',
-  },
-  {
-    id: 14,
-    title: 'Antibiotic Danger',
-    text: "Careful: the rival's Brushes and Capital shoot yeast too.",
+    title: 'Spread Yeast',
+    text: 'Spread Yeast on your border: enemy hexes next to it are 2 easier to conquer for 3 turns.',
   },
 ];
 

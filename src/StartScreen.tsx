@@ -283,7 +283,7 @@ function getMoldGuideEntry(moldId: MoldId): MoldGuideEntry {
       return {
         summary:
           'Turquoise velvety tufts beaded with amber droplets. Built to lock down territory and wipe out nearby bacteria.',
-        playstyle: `Capital and Brushes strike swarms and enemy yeast up to ${CONFIG.antibioticHaloRange} hexes away from turn 1.`,
+        playstyle: `Capital and Brushes strike swarms up to ${CONFIG.antibioticHaloRange} hex away from turn 1.`,
       };
     case 'neurospora':
       return {
@@ -449,7 +449,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
               <div className="flex flex-col gap-4 px-4 pb-4 pt-3 sm:px-5 sm:pb-5">
                 <p className="text-sm leading-relaxed text-slate-300">
                   Lead a living mold colony across slices of bread and kitchen counters.
-                  Harvest Sugar and Moisture, grow districts, raise yeast cells, evolve
+                  Harvest Sugar and Moisture, grow districts, spread yeast, evolve
                   traits, and outlast rival molds and invading bacteria.
                 </p>
 
@@ -848,6 +848,14 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                 );
               })}
             </div>
+
+            <p className="text-[11px] text-slate-300/90">
+              {difficulty === 'easy'
+                ? 'Rival gets -15% Sugar'
+                : difficulty === 'hard'
+                  ? 'Rival gets +15% Sugar and avoids bacteria'
+                  : 'Standard rival'}
+            </p>
           </section>
 
           {/* Tutorial switch & How to play */}

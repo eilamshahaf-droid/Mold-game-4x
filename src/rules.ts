@@ -15,10 +15,7 @@ export type DistrictType =
   | 'pin_forest'
   | 'dew_tap'
   | 'spore_head'
-  | 'brush'
-  | 'starter';
-
-export type YeastMode = 'digest' | 'leech';
+  | 'brush';
 
 export type ColonyId = 'player' | 'rival';
 export type MoldOwner = ColonyId | null;
@@ -116,6 +113,10 @@ export interface DifficultyDefinition {
   aiUseDefence: boolean;
   aiUseSaving: boolean;
   aiUseLookahead: boolean;
+  aiNestAware: number;
+  aiSporeFarm: number;
+  aiBrushBias: number;
+  aiSugarIncomeMult: number;
 }
 
 export interface MapTypeDefinition {
@@ -172,14 +173,7 @@ export interface YeastCell {
   q: number;
   r: number;
   key: string;
-  age: number;
-  hp: number;
-  mode: YeastMode;
-  movedThisTurn: boolean;
-  digestCounter: number;
-  dormant?: boolean;
-  targetKey?: string | null;
-  arrivalMode?: YeastMode;
+  turnsLeft: number;
 }
 
 export interface SwarmMoveEvent {
@@ -213,10 +207,12 @@ export interface RivalState {
   lastDroughtLostKey: string | null;
   districtsBuiltCount: Record<DistrictType, number>;
   conquestsThisTurn: number;
+  yeastSpreadThisTurn: number;
   capitalCoord: AxialCoord;
   capitalKey: string;
   traits: TraitId[];
   hexesLostToConquest: number;
+  hexesLostToBacteria: number;
   hexesLostTotal: number;
   hexesConquered: number;
   nestsDestroyed: number;
@@ -234,10 +230,12 @@ export interface GameState {
   isDrought: boolean;
   lastDroughtLostKey: string | null;
   playerConquestsThisTurn: number;
+  playerYeastSpreadThisTurn: number;
   playerCapitalCoord: AxialCoord;
   playerCapitalKey: string;
   playerTraits: TraitId[];
   playerHexesLostToConquest: number;
+  playerHexesLostToBacteria: number;
   playerHexesLostTotal: number;
   playerHexesConquered: number;
   resources: Resources;
@@ -286,7 +284,6 @@ export const DISTRICT_ORDER: readonly DistrictType[] = [
   'dew_tap',
   'spore_head',
   'brush',
-  'starter',
 ];
 
 export const TRAIT_CATEGORY_ORDER: readonly TraitCategory[] = [
@@ -341,7 +338,7 @@ export const CONFIG = {
   turnLimit: 50,
 
   startingResources: {
-    sugar: 6,
+    sugar: 10,
     moisture: 10,
     spores: 0,
   },
@@ -365,7 +362,7 @@ export const CONFIG = {
   claimBaseCost: 2,
   claimGrowthDivisor: 2,
   flourDunesDiscount: 1,
-  rivalClaimDiscount: 1,
+  rivalClaimDiscount: 0,
   bridgeExtra: 2,
   minClaimCost: 1,
   droughtCostMultiplier: 2,
@@ -378,6 +375,7 @@ export const CONFIG = {
   },
   conquestCostMultiplier: 2,
   baseConquestMargin: 1,
+  overextendGap: 10,
   maxConquestsPerTurn: 1,
   dominationFraction: 0.45,
 
@@ -395,13 +393,13 @@ export const CONFIG = {
     moisture: 0,
     spores: 2,
   },
-  melaninConquestMargin: 2,
+  melaninConquestMargin: 3,
   baseBrushRange: 1,
-  antibioticHaloRange: 2,
+  antibioticHaloRange: 1,
   airborneClaimRange: 2,
   airborneExtraSugarCost: 2,
   rhizomorphDistrictBonus: 1,
-  citricEtchExtraSugarCost: 4,
+  citricEtchExtraSugarCost: 2,
   antibioticSurgeBrushDamage: 2,
   mycotoxinConquestMultiplierBonus: 1,
   mycotoxinSwarmDamage: 1,
@@ -428,32 +426,12 @@ export const CONFIG = {
   aiActionDelayMs: 150,
   aiMaxActionsPerTurn: 60,
 
-  // Yeast cells & Starter district constants
-  yeastStarterCost: 6,
-  yeastUnlockHexes: 15,
-  yeastCellCost: 4,
-  yeastWakeMoisture: 2,
-  yeastLife: 8,
+  // Spread Yeast constants
+  yeastLeechDiscount: 2,
+  yeastSpreadCost: 4,
+  yeastSpreadTurns: 3,
   yeastMaxAlive: 2,
-  yeastMove: 2,
-  yeastOutRange: 2,
-  yeastOutAge: 2,
-  yeastHp: 2,
-  yeastFlourSugar: 2,
-  yeastDigestTurns: 2,
-  yeastLeechDiscount: 1,
   yeastLeechFactor: 0.5,
-
-  // Rival AI yeast constants
-  aiYeastMinSugar: 8,
-  aiYeastSearchSteps: 8,
-  aiYeastLeechNeighborBonus: 0.3,
-  aiYeastLeechConquerBonus: 2,
-  aiYeastLeechYieldWeight: 0.5,
-  aiYeastFirstCellLeechBonus: 1,
-  aiYeastDigestFlourScore: 2,
-  aiYeastDigestAdjacentScore: 1.5,
-  aiYeastDistPenalty: 0.1,
 
   // Start screen & match presentation constants
   matchStartBannerMs: 2000,
@@ -502,6 +480,10 @@ export const CONFIG = {
       aiUseDefence: false,
       aiUseSaving: false,
       aiUseLookahead: false,
+      aiNestAware: 0,
+      aiSporeFarm: 0,
+      aiBrushBias: 0,
+      aiSugarIncomeMult: 0.85,
     },
     normal: {
       id: 'normal',
@@ -511,6 +493,10 @@ export const CONFIG = {
       aiUseDefence: true,
       aiUseSaving: false,
       aiUseLookahead: false,
+      aiNestAware: 0.5,
+      aiSporeFarm: 0,
+      aiBrushBias: 0,
+      aiSugarIncomeMult: 1,
     },
     hard: {
       id: 'hard',
@@ -520,6 +506,10 @@ export const CONFIG = {
       aiUseDefence: true,
       aiUseSaving: true,
       aiUseLookahead: true,
+      aiNestAware: 1,
+      aiSporeFarm: 0.6,
+      aiBrushBias: 3,
+      aiSugarIncomeMult: 1.15,
     },
   } as Record<DifficultyId, DifficultyDefinition>,
 
@@ -531,7 +521,7 @@ export const CONFIG = {
       color: '#19e3c2',
       textColor: '#7afce8',
       contrastText: '#061714',
-      abilityText: 'Starts with Antibiotic Halo (range-2 Brushes)',
+      abilityText: 'Starts with Antibiotic Halo (range-1 Brushes)',
       startingTrait: 'antibiotic_halo',
       hasFireWaker: false,
     },
@@ -542,7 +532,7 @@ export const CONFIG = {
       color: '#ff6a1a',
       textColor: '#ff9a5c',
       contrastText: '#1a0902',
-      abilityText: 'Fire Waker: claims cost -1 Sugar; claims Burnt Lands',
+      abilityText: 'Fire Waker: claims Burnt Lands',
       startingTrait: null,
       hasFireWaker: true,
     },
@@ -795,7 +785,7 @@ export const CONFIG = {
       tier: 1,
       category: 'defend',
       name: 'Melanin Wall',
-      effectText: 'Enemy needs +2 more neighbours to conquer',
+      effectText: 'Enemy needs +3 more neighbours to conquer',
       baseCost: 25,
       adaptTarget: 2,
       adaptConditionLabel: 'lose 2 hexes to conquest',
@@ -805,7 +795,7 @@ export const CONFIG = {
       tier: 1,
       category: 'defend',
       name: 'Antibiotic Halo',
-      effectText: 'Brushes & Capital damage bacteria at range 2',
+      effectText: 'Brushes & Capital damage bacteria at range 1',
       baseCost: 25,
       adaptTarget: 1,
       adaptConditionLabel: 'destroy 1 nest',
@@ -845,7 +835,7 @@ export const CONFIG = {
       tier: 2,
       category: 'digest',
       name: 'Citric Etch',
-      effectText: 'Claim Crust (+4 Sugar); turns to Crumb (no Domination)',
+      effectText: 'Claim Crust (+2 Sugar); turns to Crumb (no Domination)',
       baseCost: 200,
       adaptTarget: 4,
       adaptConditionLabel: '4 hexes touch Crust',
@@ -928,15 +918,6 @@ export const CONFIG = {
       bonusTerrain: null,
       bonusYield: null,
       fightsBacteria: true,
-    },
-    starter: {
-      id: 'starter',
-      name: 'Starter',
-      baseCost: 6,
-      baseYield: { sugar: 0, moisture: 0, spores: 0 },
-      bonusTerrain: null,
-      bonusYield: null,
-      fightsBacteria: false,
     },
   } as Record<DistrictType, DistrictDefinition>,
 
@@ -1458,9 +1439,6 @@ export function getDistrictCost(
   district: DistrictType,
   districtsBuiltCount: Record<DistrictType, number>
 ): number {
-  if (district === 'starter') {
-    return CONFIG.yeastStarterCost;
-  }
   const def = CONFIG.districts[district];
   return def.baseCost + districtsBuiltCount[district] * CONFIG.districtCostStep;
 }
@@ -1617,21 +1595,14 @@ export function getRequiredConquestMargin(
     : CONFIG.baseConquestMargin;
 }
 
-export function isOuterEdgeCrust(coord: AxialCoord): boolean {
-  return hexDistance(coord, { q: 0, r: 0 }) >= CONFIG.mapRadius;
-}
-
-export function isDigestibleTerrainForYeast(
-  hex: HexTile,
-  ignoreBurnt: boolean = false
+export function isColonyOverextended(
+  hexes: Map<string, HexTile>,
+  colony: ColonyId
 ): boolean {
-  if (hex.terrain === 'crust') {
-    return !isOuterEdgeCrust(hex);
-  }
-  if (!ignoreBurnt && hex.terrain === 'burnt_lands' && hex.owner === null) {
-    return true;
-  }
-  return false;
+  const ownCount = countColonyHexes(hexes, colony);
+  const enemy: ColonyId = colony === 'player' ? 'rival' : 'player';
+  const enemyCount = countColonyHexes(hexes, enemy);
+  return ownCount - enemyCount >= CONFIG.overextendGap;
 }
 
 export function getYeastAtKey(
@@ -1650,42 +1621,6 @@ export function countColonyYeastCells(
     if (cell.owner === colony) count++;
   }
   return count;
-}
-
-export function findColonyStarterHex(
-  hexes: Map<string, HexTile>,
-  colony: ColonyId
-): HexTile | null {
-  for (const hex of hexes.values()) {
-    if (hex.owner === colony && hex.district === 'starter') {
-      return hex;
-    }
-  }
-  return null;
-}
-
-export function hasColonyStarter(
-  hexes: Map<string, HexTile>,
-  colony: ColonyId
-): boolean {
-  return findColonyStarterHex(hexes, colony) !== null;
-}
-
-export function isYeastOutsideTerritory(
-  hexes: Map<string, HexTile>,
-  cell: Pick<YeastCell, 'key' | 'owner'>
-): boolean {
-  const standingHex = hexes.get(cell.key);
-  return !standingHex || standingHex.owner !== cell.owner;
-}
-
-export function getYeastTurnsLeft(
-  hexes: Map<string, HexTile>,
-  cell: Pick<YeastCell, 'key' | 'owner' | 'age'>
-): number {
-  const remainingAge = Math.max(1, CONFIG.yeastLife - cell.age);
-  const ageRate = isYeastOutsideTerritory(hexes, cell) ? CONFIG.yeastOutAge : 1;
-  return Math.max(1, Math.ceil(remainingAge / ageRate));
 }
 
 export function countColonyAntibioticSourcesInRange(
@@ -1720,60 +1655,13 @@ export function isHexInColonyAntibioticRange(
   );
 }
 
-export function getYeastDigestTargetHex(
-  hexes: Map<string, HexTile>,
-  cell: Pick<YeastCell, 'q' | 'r' | 'mode' | 'dormant'>,
-  ignoreBurnt: boolean = false
-): HexTile | null {
-  if (cell.dormant || cell.mode !== 'digest') return null;
-  const candidates: HexTile[] = [];
-  for (const dir of HEX_DIRECTIONS) {
-    const nb = hexes.get(hexKey(cell.q + dir.q, cell.r + dir.r));
-    if (nb && isDigestibleTerrainForYeast(nb, ignoreBurnt)) {
-      candidates.push(nb);
-    }
-  }
-  if (candidates.length === 0) return null;
-  candidates.sort((a, b) => (a.q !== b.q ? a.q - b.q : a.r - b.r));
-  return candidates[0];
-}
-
-export function pruneOutOfContactYeastCells(
-  yeastCells: readonly YeastCell[],
-  hexes: Map<string, HexTile>
-): {
-  nextYeastCells: YeastCell[];
-  playerLostContact: boolean;
-  rivalLostContact: boolean;
-} {
-  const nextYeastCells: YeastCell[] = [];
-  let playerLostContact = false;
-  let rivalLostContact = false;
-
-  for (const cell of yeastCells) {
-    if (!isColonyWithinDistance(hexes, cell, cell.owner, CONFIG.yeastOutRange)) {
-      if (cell.owner === 'player') playerLostContact = true;
-      else rivalLostContact = true;
-      continue;
-    }
-    nextYeastCells.push(cell);
-  }
-
-  return { nextYeastCells, playerLostContact, rivalLostContact };
-}
-
 export function hasAdjacentColonyLeech(
   yeastCells: readonly YeastCell[],
   colony: ColonyId,
   coord: AxialCoord
 ): boolean {
   for (const cell of yeastCells) {
-    if (
-      !cell.dormant &&
-      cell.owner === colony &&
-      cell.mode === 'leech' &&
-      hexDistance(cell, coord) <= 1
-    ) {
+    if (cell.owner === colony && hexDistance(cell, coord) <= 1) {
       return true;
     }
   }
@@ -1790,16 +1678,17 @@ export function isHexLeechedByEnemy(
 }
 
 export function getRequiredConquestMarginForHex(
-  state: Pick<GameState, 'playerTraits' | 'rival' | 'yeastCells'>,
+  state: Pick<GameState, 'hexes' | 'playerTraits' | 'rival' | 'yeastCells'>,
   attacker: ColonyId,
   defender: ColonyId,
   coord: AxialCoord
 ): number {
   const base = getRequiredConquestMargin(state, defender);
-  const discount = hasAdjacentColonyLeech(state.yeastCells, attacker, coord)
+  const leechDiscount = hasAdjacentColonyLeech(state.yeastCells, attacker, coord)
     ? CONFIG.yeastLeechDiscount
     : 0;
-  return base - discount;
+  const overextendDiscount = isColonyOverextended(state.hexes, defender) ? 1 : 0;
+  return base - leechDiscount - overextendDiscount;
 }
 
 export function countNeighborOwners(
@@ -2055,534 +1944,90 @@ export function canBuildSpecificDistrictForColony(
   state: GameState,
   colony: ColonyId,
   key: string,
-  district: DistrictType
+  _district: DistrictType
 ): boolean {
-  if (!canBuildDistrictOnHexForColony(state, colony, key)) return false;
-  if (district === 'starter') {
-    if (countColonyHexes(state.hexes, colony) < CONFIG.yeastUnlockHexes) {
-      return false;
-    }
-    if (hasColonyStarter(state.hexes, colony)) {
-      return false;
-    }
-  }
-  return true;
+  return canBuildDistrictOnHexForColony(state, colony, key);
 }
 
 export function canBuildDistrictOnHex(state: GameState, key: string): boolean {
   return canBuildDistrictOnHexForColony(state, 'player', key);
 }
 
-export function canRaiseYeastForColony(
+export function canSpreadYeastForColony(
   state: GameState,
   colony: ColonyId,
   key: string
 ): boolean {
   if (state.isGameOver) return false;
   const hex = state.hexes.get(key);
-  if (!hex || hex.owner !== colony || hex.district !== 'starter') {
+  if (!hex || hex.owner !== colony) {
     return false;
   }
+
+  const enemy: ColonyId = colony === 'player' ? 'rival' : 'player';
+  let touchesEnemy = false;
+  for (const dir of HEX_DIRECTIONS) {
+    const nb = state.hexes.get(hexKey(hex.q + dir.q, hex.r + dir.r));
+    if (nb && nb.owner === enemy) {
+      touchesEnemy = true;
+      break;
+    }
+  }
+  if (!touchesEnemy) return false;
+
+  const spreadThisTurn =
+    colony === 'player'
+      ? state.playerYeastSpreadThisTurn
+      : state.rival.yeastSpreadThisTurn;
+  if (spreadThisTurn >= 1) return false;
+
   if (countColonyYeastCells(state.yeastCells, colony) >= CONFIG.yeastMaxAlive) {
     return false;
   }
   if (getYeastAtKey(state.yeastCells, key)) {
     return false;
   }
+
   const sugar =
     colony === 'player' ? state.resources.sugar : state.rival.resources.sugar;
-  return sugar >= CONFIG.yeastCellCost;
+  return sugar >= CONFIG.yeastSpreadCost;
 }
 
-export function canRaiseYeast(state: GameState, key: string): boolean {
-  return canRaiseYeastForColony(state, 'player', key);
+export function canSpreadYeast(state: GameState, key: string): boolean {
+  return canSpreadYeastForColony(state, 'player', key);
 }
 
-export function getYeastReachableHexKeys(
+export function getSpreadableYeastHexKeysForColony(
   state: GameState,
-  cellId: string
+  colony: ColonyId
 ): Set<string> {
   const result = new Set<string>();
   if (state.isGameOver) return result;
-  const cell = state.yeastCells.find((c) => c.id === cellId);
-  if (!cell || cell.movedThisTurn) return result;
 
-  const occupiedByOther = new Set<string>();
-  for (const other of state.yeastCells) {
-    if (other.id !== cell.id) occupiedByOther.add(other.key);
+  const spreadThisTurn =
+    colony === 'player'
+      ? state.playerYeastSpreadThisTurn
+      : state.rival.yeastSpreadThisTurn;
+  if (spreadThisTurn >= 1) return result;
+  if (countColonyYeastCells(state.yeastCells, colony) >= CONFIG.yeastMaxAlive) {
+    return result;
   }
+  const sugar =
+    colony === 'player' ? state.resources.sugar : state.rival.resources.sugar;
+  if (sugar < CONFIG.yeastSpreadCost) return result;
 
-  const visited = new Set<string>([cell.key]);
-  const queue: Array<{ q: number; r: number; dist: number }> = [
-    { q: cell.q, r: cell.r, dist: 0 },
-  ];
-
-  let head = 0;
-  while (head < queue.length) {
-    const cur = queue[head++];
-    if (cur.dist >= CONFIG.yeastMove) continue;
-
-    for (const dir of HEX_DIRECTIONS) {
-      const nq = cur.q + dir.q;
-      const nr = cur.r + dir.r;
-      const nKey = hexKey(nq, nr);
-      if (visited.has(nKey)) continue;
-      const neighbor = state.hexes.get(nKey);
-      if (!neighbor || neighbor.terrain === 'crust') continue;
-      if (cell.dormant && neighbor.owner !== cell.owner) continue;
-
-      visited.add(nKey);
-      if (
-        !occupiedByOther.has(nKey) &&
-        (cell.dormant ||
-          isColonyWithinDistance(state.hexes, neighbor, cell.owner, CONFIG.yeastOutRange))
-      ) {
-        result.add(nKey);
-      }
-      queue.push({ q: nq, r: nr, dist: cur.dist + 1 });
-    }
-  }
-
-  return result;
-}
-
-export function canSetYeastTargetHex(
-  hexes: Map<string, HexTile>,
-  owner: ColonyId,
-  targetKey: string,
-  excludeKey?: string
-): boolean {
-  if (excludeKey && targetKey === excludeKey) return false;
-  const hex = hexes.get(targetKey);
-  if (!hex || hex.terrain === 'crust') return false;
-  return isColonyWithinDistance(hexes, hex, owner, CONFIG.yeastOutRange);
-}
-
-export function getValidYeastTargetKeys(
-  state: GameState,
-  cellId: string
-): Set<string> {
-  const result = new Set<string>();
-  if (state.isGameOver) return result;
-  const cell = state.yeastCells.find((c) => c.id === cellId);
-  if (!cell) return result;
   for (const hex of state.hexes.values()) {
-    if (canSetYeastTargetHex(state.hexes, cell.owner, hex.key, cell.key)) {
+    if (canSpreadYeastForColony(state, colony, hex.key)) {
       result.add(hex.key);
     }
   }
   return result;
 }
 
-/**
- * Computes the shortest legal path from a yeast cell to its targetKey.
- * Prefers paths that completely avoid hexes inside enemy antibiotic range when one exists;
- * otherwise falls back to the shortest legal path minimizing antibiotic exposure.
- */
-export function getYeastPlannedPath(
-  hexes: Map<string, HexTile>,
-  yeastCells: readonly YeastCell[],
-  cell: Pick<YeastCell, 'id' | 'owner' | 'q' | 'r' | 'key' | 'targetKey'>,
-  enemyTraits: readonly TraitId[],
-  avoidOccupied: boolean = false,
-  ownTerritoryOnly: boolean = false
-): string[] {
-  const targetKey = cell.targetKey;
-  if (!targetKey || targetKey === cell.key) return [];
-  const targetHex = hexes.get(targetKey);
-  if (
-    !targetHex ||
-    targetHex.terrain === 'crust' ||
-    (ownTerritoryOnly && targetHex.owner !== cell.owner) ||
-    (!ownTerritoryOnly &&
-      !isColonyWithinDistance(hexes, targetHex, cell.owner, CONFIG.yeastOutRange))
-  ) {
-    return [];
-  }
-
-  const enemyColony: ColonyId = cell.owner === 'player' ? 'rival' : 'player';
-  const occupiedByOther = new Set<string>();
-  for (const other of yeastCells) {
-    if (other.id !== cell.id) occupiedByOther.add(other.key);
-  }
-
-  const dangerCache = new Map<string, boolean>();
-  const isDanger = (h: HexTile): boolean => {
-    const cached = dangerCache.get(h.key);
-    if (cached !== undefined) return cached;
-    const d =
-      countColonyAntibioticSourcesInRange(hexes, enemyColony, enemyTraits, h) > 0;
-    dangerCache.set(h.key, d);
-    return d;
-  };
-
-  const runSearch = (
-    forbidDanger: boolean,
-    forbidOccupied: boolean
-  ): string[] => {
-    if (forbidDanger && isDanger(targetHex)) return [];
-    if (forbidOccupied && occupiedByOther.has(targetKey)) return [];
-
-    const dist = new Map<string, number>();
-    const prev = new Map<string, string>();
-    const settled = new Set<string>();
-    dist.set(cell.key, 0);
-
-    const open: Array<{ key: string; cost: number }> = [
-      { key: cell.key, cost: 0 },
-    ];
-
-    while (open.length > 0) {
-      let bestIdx = 0;
-      for (let i = 1; i < open.length; i++) {
-        if (open[i].cost < open[bestIdx].cost) bestIdx = i;
-      }
-      const cur = open.splice(bestIdx, 1)[0];
-      if (settled.has(cur.key)) continue;
-      settled.add(cur.key);
-
-      if (cur.key === targetKey) break;
-
-      const curHex = hexes.get(cur.key);
-      if (!curHex) continue;
-
-      for (const dir of HEX_DIRECTIONS) {
-        const nKey = hexKey(curHex.q + dir.q, curHex.r + dir.r);
-        if (settled.has(nKey)) continue;
-        const nb = hexes.get(nKey);
-        if (!nb || nb.terrain === 'crust') continue;
-        if (ownTerritoryOnly) {
-          if (nb.owner !== cell.owner) continue;
-        } else if (
-          !isColonyWithinDistance(hexes, nb, cell.owner, CONFIG.yeastOutRange)
-        ) {
-          continue;
-        }
-        if (forbidOccupied && occupiedByOther.has(nKey)) continue;
-        const danger = isDanger(nb);
-        if (forbidDanger && danger) continue;
-
-        const stepCost = 1 + (danger ? 1000 : 0);
-        const nextCost = cur.cost + stepCost;
-        const prevBest = dist.get(nKey);
-        if (prevBest === undefined || nextCost < prevBest) {
-          dist.set(nKey, nextCost);
-          prev.set(nKey, cur.key);
-          open.push({ key: nKey, cost: nextCost });
-        }
-      }
-    }
-
-    if (!prev.has(targetKey)) return [];
-    const path: string[] = [];
-    let walk: string | undefined = targetKey;
-    while (walk !== undefined) {
-      path.push(walk);
-      if (walk === cell.key) break;
-      walk = prev.get(walk);
-    }
-    path.reverse();
-    return path[0] === cell.key ? path : [];
-  };
-
-  if (avoidOccupied) {
-    const safeFree = runSearch(true, true);
-    if (safeFree.length >= 2) return safeFree;
-    const safeAny = runSearch(true, false);
-    if (safeAny.length >= 2) return safeAny;
-    const anyFree = runSearch(false, true);
-    if (anyFree.length >= 2) return anyFree;
-    return runSearch(false, false);
-  }
-
-  const safePath = runSearch(true, false);
-  if (safePath.length >= 2) return safePath;
-  return runSearch(false, false);
+export function getSpreadableYeastHexKeys(state: GameState): Set<string> {
+  return getSpreadableYeastHexKeysForColony(state, 'player');
 }
 
-export interface DormantYeastRoute {
-  ownPath: string[];
-  exitKey: string;
-  afterWakePath: string[];
-  needsWakeToContinue: boolean;
-}
-
-/**
- * Plans the route for a dormant yeast cell toward its targetKey.
- * If the destination is inside own territory and reachable purely through own land,
- * routes directly through own land.
- * If the destination is outside own territory (or unreachable purely on own land):
- * a) BFS distance from the destination to every legal hex (same legality rules as getYeastPlannedPath);
- * b) Among unoccupied own-land hexes reachable by walking only on own land, pick the one with
- *    smallest distance to the destination (ties broken by closeness to the yeast, then q/r);
- * c) Walk there inside own land and wait there until woken, then continue along afterWakePath.
- */
-export function planDormantYeastRoute(
-  hexes: Map<string, HexTile>,
-  yeastCells: readonly YeastCell[],
-  cell: Pick<YeastCell, 'id' | 'owner' | 'q' | 'r' | 'key' | 'targetKey'>,
-  enemyTraits: readonly TraitId[],
-  avoidOccupied: boolean = false
-): DormantYeastRoute | null {
-  const targetKey = cell.targetKey;
-  if (!targetKey || targetKey === cell.key) return null;
-
-  const targetHex = hexes.get(targetKey);
-  if (
-    !targetHex ||
-    targetHex.terrain === 'crust' ||
-    !isColonyWithinDistance(hexes, targetHex, cell.owner, CONFIG.yeastOutRange)
-  ) {
-    return null;
-  }
-
-  // If destination is inside own land and directly reachable walking only on own land
-  if (targetHex.owner === cell.owner) {
-    const directOwn = getYeastPlannedPath(
-      hexes,
-      yeastCells,
-      cell,
-      enemyTraits,
-      avoidOccupied,
-      true
-    );
-    if (directOwn.length >= 2) {
-      return {
-        ownPath: directOwn,
-        exitKey: targetKey,
-        afterWakePath: [targetKey],
-        needsWakeToContinue: false,
-      };
-    }
-  }
-
-  // (a) BFS distance from destination to every legal hex (without own-land limit)
-  const distFromDest = new Map<string, number>([[targetKey, 0]]);
-  const destQueue: HexTile[] = [targetHex];
-  let destHead = 0;
-  while (destHead < destQueue.length) {
-    const cur = destQueue[destHead++];
-    const curDist = distFromDest.get(cur.key) ?? 0;
-    for (const dir of HEX_DIRECTIONS) {
-      const nKey = hexKey(cur.q + dir.q, cur.r + dir.r);
-      if (distFromDest.has(nKey)) continue;
-      const nb = hexes.get(nKey);
-      if (!nb || nb.terrain === 'crust') continue;
-      if (!isColonyWithinDistance(hexes, nb, cell.owner, CONFIG.yeastOutRange)) {
-        continue;
-      }
-      distFromDest.set(nKey, curDist + 1);
-      destQueue.push(nb);
-    }
-  }
-
-  // (b) BFS from yeast cell walking ONLY on owner's own land
-  const startHex = hexes.get(cell.key);
-  if (!startHex) return null;
-
-  const occupiedByOther = new Set<string>();
-  for (const other of yeastCells) {
-    if (other.id !== cell.id) occupiedByOther.add(other.key);
-  }
-
-  const distFromCell = new Map<string, number>([[cell.key, 0]]);
-  const cellQueue: HexTile[] = [startHex];
-  let cellHead = 0;
-  while (cellHead < cellQueue.length) {
-    const cur = cellQueue[cellHead++];
-    const curDist = distFromCell.get(cur.key) ?? 0;
-    for (const dir of HEX_DIRECTIONS) {
-      const nKey = hexKey(cur.q + dir.q, cur.r + dir.r);
-      if (distFromCell.has(nKey)) continue;
-      const nb = hexes.get(nKey);
-      if (!nb || nb.terrain === 'crust' || nb.owner !== cell.owner) continue;
-      distFromCell.set(nKey, curDist + 1);
-      cellQueue.push(nb);
-    }
-  }
-
-  let bestExitKey: string | null = null;
-  let bestExitHex: HexTile | null = null;
-  let bestDistToDest = Infinity;
-  let bestDistFromCell = Infinity;
-
-  for (const [candKey, dFromCell] of distFromCell.entries()) {
-    if (occupiedByOther.has(candKey)) continue;
-    const dToDest = distFromDest.get(candKey);
-    if (dToDest === undefined) continue;
-    const candHex = hexes.get(candKey);
-    if (!candHex) continue;
-
-    if (
-      dToDest < bestDistToDest ||
-      (dToDest === bestDistToDest && dFromCell < bestDistFromCell) ||
-      (dToDest === bestDistToDest &&
-        dFromCell === bestDistFromCell &&
-        bestExitHex !== null &&
-        (candHex.q < bestExitHex.q ||
-          (candHex.q === bestExitHex.q && candHex.r < bestExitHex.r)))
-    ) {
-      bestDistToDest = dToDest;
-      bestDistFromCell = dFromCell;
-      bestExitKey = candKey;
-      bestExitHex = candHex;
-    }
-  }
-
-  if (!bestExitKey || !bestExitHex) return null;
-
-  // (c) Path inside own land to the chosen exit hex
-  let ownPath: string[];
-  if (bestExitKey === cell.key) {
-    ownPath = [cell.key];
-  } else {
-    ownPath = getYeastPlannedPath(
-      hexes,
-      yeastCells,
-      { ...cell, targetKey: bestExitKey },
-      enemyTraits,
-      avoidOccupied,
-      true
-    );
-    if (ownPath.length < 2 && avoidOccupied) {
-      ownPath = getYeastPlannedPath(
-        hexes,
-        yeastCells,
-        { ...cell, targetKey: bestExitKey },
-        enemyTraits,
-        false,
-        true
-      );
-    }
-    if (ownPath.length < 2) {
-      ownPath = [cell.key];
-    }
-  }
-
-  // Continuation path from exit hex to destination once woken
-  let afterWakePath = getYeastPlannedPath(
-    hexes,
-    yeastCells,
-    {
-      id: cell.id,
-      owner: cell.owner,
-      q: bestExitHex.q,
-      r: bestExitHex.r,
-      key: bestExitKey,
-      targetKey,
-    },
-    enemyTraits,
-    false,
-    false
-  );
-  if (afterWakePath.length < 2) {
-    afterWakePath = [bestExitKey, targetKey];
-  }
-
-  return {
-    ownPath,
-    exitKey: bestExitKey,
-    afterWakePath,
-    needsWakeToContinue: bestExitKey !== targetKey,
-  };
-}
-
-function advanceTargetedYeastCellsForColony(
-  hexes: Map<string, HexTile>,
-  yeastCells: readonly YeastCell[],
-  colony: ColonyId,
-  enemyTraits: readonly TraitId[]
-): { nextYeastCells: YeastCell[]; anyArrived: boolean } {
-  const working = yeastCells.map((c) => ({ ...c }));
-  const enemyColony: ColonyId = colony === 'player' ? 'rival' : 'player';
-  let anyArrived = false;
-
-  for (let i = 0; i < working.length; i++) {
-    const cell = working[i];
-    if (cell.owner !== colony || !cell.targetKey || cell.movedThisTurn) {
-      continue;
-    }
-
-    if (cell.key === cell.targetKey) {
-      cell.mode = cell.arrivalMode ?? cell.mode;
-      cell.targetKey = null;
-      cell.arrivalMode = undefined;
-      anyArrived = true;
-      continue;
-    }
-
-    let path: string[] = [];
-    if (cell.dormant) {
-      const route = planDormantYeastRoute(
-        hexes,
-        working,
-        cell,
-        enemyTraits,
-        true
-      );
-      path = route ? route.ownPath : [];
-    } else {
-      path = getYeastPlannedPath(hexes, working, cell, enemyTraits, true, false);
-    }
-
-    if (path.length < 2) {
-      continue; // Blocked, unreachable, or dormant cell waiting at the border
-    }
-
-    const occupiedByOther = new Set<string>();
-    for (const other of working) {
-      if (other.id !== cell.id) occupiedByOther.add(other.key);
-    }
-
-    const maxStep = Math.min(CONFIG.yeastMove, path.length - 1);
-    const idealHex = hexes.get(path[maxStep]);
-    const idealIsSafe =
-      idealHex !== undefined &&
-      countColonyAntibioticSourcesInRange(hexes, enemyColony, enemyTraits, idealHex) === 0;
-
-    let chosenHex: HexTile | null = null;
-    for (let step = maxStep; step >= 1; step--) {
-      const candKey = path[step];
-      if (occupiedByOther.has(candKey)) continue;
-      const candHex = hexes.get(candKey);
-      if (!candHex || candHex.terrain === 'crust') continue;
-      if (cell.dormant) {
-        if (candHex.owner !== colony) continue;
-      } else if (
-        !isColonyWithinDistance(hexes, candHex, colony, CONFIG.yeastOutRange)
-      ) {
-        continue;
-      }
-      // Avoid parking inside enemy antibiotic range if the full planned move was safe
-      if (step < maxStep && idealIsSafe) {
-        const candDanger =
-          countColonyAntibioticSourcesInRange(hexes, enemyColony, enemyTraits, candHex) > 0;
-        if (candDanger) continue;
-      }
-      chosenHex = candHex;
-      break;
-    }
-
-    if (!chosenHex) {
-      continue; // Way is blocked -> wait
-    }
-
-    cell.q = chosenHex.q;
-    cell.r = chosenHex.r;
-    cell.key = chosenHex.key;
-    cell.movedThisTurn = true;
-    cell.digestCounter = 0;
-
-    if (chosenHex.key === cell.targetKey) {
-      cell.mode = cell.arrivalMode ?? cell.mode;
-      cell.targetKey = null;
-      cell.arrivalMode = undefined;
-      anyArrived = true;
-    }
-  }
-
-  return { nextYeastCells: working, anyArrived };
-}
 
 export function canAttackHexForColony(
   state: GameState,
@@ -2651,15 +2096,6 @@ export function calculateTurnIncomeForColony(
     sugar += hexSugar;
     moisture += hexMoisture;
     spores += hexSpores;
-  }
-
-  // DIGEST mode yeast cell standing on any Flour Dunes hex gives +2 Sugar (works anywhere it stands)
-  for (const cell of yeastCells) {
-    if (cell.dormant || cell.owner !== colony || cell.mode !== 'digest') continue;
-    const standingHex = hexes.get(cell.key);
-    if (standingHex && standingHex.terrain === 'flour_dunes') {
-      sugar += CONFIG.yeastFlourSugar;
-    }
   }
 
   return { sugar, moisture, spores };
@@ -2850,34 +2286,20 @@ function findBfsNextStepTowardAnyColony(
 }
 
 /**
- * Processes start-of-turn Yeast Cell lifecycle for a colony:
- * - Removes any owned cell more than CONFIG.yeastOutRange (2) steps from its owner's territory.
- * - Every enemy Brush and enemy Capital within antibiotic range (1, or 2 with Antibiotic Halo)
- *   deals 1 damage to each owned cell; cells at 0 HP die.
- * - Ages each owned cell by 1 inside territory or CONFIG.yeastOutAge (2) outside; cells reaching
- *   age >= CONFIG.yeastLife (8) die of old age.
- * - Resets movedThisTurn to false on surviving owned cells.
- * - For surviving owned cells in DIGEST mode standing next to inner Crust or unowned Burnt Lands,
- *   increments digestCounter; every CONFIG.yeastDigestTurns (2) turns converts one neighbour to unowned Crumb.
+ * Processes start-of-turn Yeast lifecycle for a colony:
+ * - Drops any yeast whose standing hex is no longer owned by its colony.
+ * - Decrements turnsLeft by 1 on each owned yeast; removes it once turnsLeft <= 0.
  */
 function processColonyYeastStartOfTurn(
   yeastCells: readonly YeastCell[],
   hexes: Map<string, HexTile>,
-  colony: ColonyId,
-  enemyTraits: readonly TraitId[]
+  colony: ColonyId
 ): {
   nextYeastCells: YeastCell[];
-  anyLostContact: boolean;
-  anyKilledByAntibiotics: boolean;
-  anyDiedOfOldAge: boolean;
-  anyDigestedObstacle: boolean;
+  anyExpired: boolean;
 } {
   const nextYeastCells: YeastCell[] = [];
-  const enemyColony: ColonyId = colony === 'player' ? 'rival' : 'player';
-  let anyLostContact = false;
-  let anyKilledByAntibiotics = false;
-  let anyDiedOfOldAge = false;
-  let anyDigestedObstacle = false;
+  let anyExpired = false;
 
   for (const raw of yeastCells) {
     if (raw.owner !== colony) {
@@ -2885,79 +2307,32 @@ function processColonyYeastStartOfTurn(
       continue;
     }
 
-    const cell: YeastCell = { ...raw };
-
-    if (!isColonyWithinDistance(hexes, cell, colony, CONFIG.yeastOutRange)) {
-      anyLostContact = true;
+    const standingHex = hexes.get(raw.key);
+    if (!standingHex || standingHex.owner !== colony) {
       continue;
     }
 
-    const hits = countColonyAntibioticSourcesInRange(
-      hexes,
-      enemyColony,
-      enemyTraits,
-      cell
-    );
-    if (hits > 0) {
-      cell.hp -= hits * CONFIG.brushDamage;
-      if (cell.hp <= 0) {
-        anyKilledByAntibiotics = true;
-        continue;
-      }
-    }
-
-    if (cell.dormant) {
-      cell.movedThisTurn = false;
-      cell.digestCounter = 0;
-      nextYeastCells.push(cell);
+    const nextTurnsLeft = raw.turnsLeft - 1;
+    if (nextTurnsLeft <= 0) {
+      anyExpired = true;
       continue;
     }
 
-    const ageStep = isYeastOutsideTerritory(hexes, cell)
-      ? CONFIG.yeastOutAge
-      : 1;
-    cell.age += ageStep;
-    if (cell.age >= CONFIG.yeastLife) {
-      anyDiedOfOldAge = true;
-      continue;
-    }
-
-    cell.movedThisTurn = false;
-
-    if (cell.mode === 'digest') {
-      const target = getYeastDigestTargetHex(hexes, cell, false);
-      if (target) {
-        cell.digestCounter += 1;
-        if (cell.digestCounter >= CONFIG.yeastDigestTurns) {
-          target.terrain = 'crumb';
-          setHexOwner(target, null);
-          target.district = null;
-          cell.digestCounter = 0;
-          anyDigestedObstacle = true;
-        }
-      } else {
-        cell.digestCounter = 0;
-      }
-    }
-
-    nextYeastCells.push(cell);
+    nextYeastCells.push({ ...raw, turnsLeft: nextTurnsLeft });
   }
 
   return {
     nextYeastCells,
-    anyLostContact,
-    anyKilledByAntibiotics,
-    anyDiedOfOldAge,
-    anyDigestedObstacle,
+    anyExpired,
   };
 }
 
 /**
  * Executes the start-of-turn sequence for the player:
- * 0. Contact, antibiotic damage, age & digest tick for player's yeast cells
- * 1. Income (+ Capital bonus + Districts + Traits + Yeast Flour / Enemy Leech)
+ * 0. Tick player's Leech yeast turnsLeft (expire after 3 turns)
+ * 1. Income (+ Capital bonus + Districts + Traits + Enemy Leech halving)
  * 2. Upkeep: Moisture -= ceil(ownedHexCount / 5)
- * 3. Drought: if Moisture < 0 -> set 0, drought turn, lose farthest owned hex (and its district & own yeast cell) if owned > 7
+ * 3. Drought: if Moisture < 0 -> set 0, drought turn, lose farthest owned hex (and its district & yeast) if owned > 7
  * 4. Cap Moisture at 30
  */
 export function applyStartOfTurn(state: GameState): GameState {
@@ -2966,8 +2341,7 @@ export function applyStartOfTurn(state: GameState): GameState {
   const yeastTick = processColonyYeastStartOfTurn(
     state.yeastCells,
     nextHexes,
-    'player',
-    state.rival.traits
+    'player'
   );
   let nextYeastCells = yeastTick.nextYeastCells;
 
@@ -2992,16 +2366,6 @@ export function applyStartOfTurn(state: GameState): GameState {
   let lastEvent = state.lastEvent;
   let lostCountDelta = 0;
 
-  if (yeastTick.anyKilledByAntibiotics) {
-    lastEvent = 'Your yeast cell was killed by antibiotics';
-  } else if (yeastTick.anyLostContact) {
-    lastEvent = 'Yeast cell lost contact and died';
-  } else if (yeastTick.anyDiedOfOldAge) {
-    lastEvent = 'Yeast cell died of old age';
-  } else if (yeastTick.anyDigestedObstacle && !lastEvent) {
-    lastEvent = 'Yeast digested terrain into Crumb';
-  }
-
   if (moisture < 0) {
     moisture = 0;
     isDrought = true;
@@ -3019,13 +2383,9 @@ export function applyStartOfTurn(state: GameState): GameState {
           nextYeastCells = nextYeastCells.filter(
             (c) => !(c.key === lostKey && c.owner === 'player')
           );
-          const pruned = pruneOutOfContactYeastCells(nextYeastCells, nextHexes);
-          nextYeastCells = pruned.nextYeastCells;
           lastDroughtLostKey = lostKey;
           lostCountDelta = 1;
-          if (pruned.playerLostContact) {
-            lastEvent = 'Yeast cell lost contact and died';
-          } else if (!lastEvent) {
+          if (!lastEvent) {
             lastEvent = 'Drought withered an outer hex';
           }
         }
@@ -3037,23 +2397,6 @@ export function applyStartOfTurn(state: GameState): GameState {
     moisture = CONFIG.moistureCap;
   }
 
-  // After ageing, damage, and drought resolution, auto-advance player yeast cells that have a travel target
-  const travelStep = advanceTargetedYeastCellsForColony(
-    nextHexes,
-    nextYeastCells,
-    'player',
-    state.rival.traits
-  );
-  nextYeastCells = travelStep.nextYeastCells;
-  if (
-    travelStep.anyArrived &&
-    !yeastTick.anyKilledByAntibiotics &&
-    !yeastTick.anyLostContact &&
-    !yeastTick.anyDiedOfOldAge
-  ) {
-    lastEvent = 'Yeast cell arrived';
-  }
-
   syncNestAwakeStates(nextNests, nextHexes);
 
   return {
@@ -3061,6 +2404,7 @@ export function applyStartOfTurn(state: GameState): GameState {
     isDrought,
     lastDroughtLostKey,
     playerConquestsThisTurn: 0,
+    playerYeastSpreadThisTurn: 0,
     playerHexesLostTotal: state.playerHexesLostTotal + lostCountDelta,
     lastEvent,
     resources: { sugar, moisture, spores },
@@ -3081,8 +2425,7 @@ export function applyRivalStartOfTurn(state: GameState): GameState {
   const yeastTick = processColonyYeastStartOfTurn(
     state.yeastCells,
     nextHexes,
-    'rival',
-    state.playerTraits
+    'rival'
   );
   let nextYeastCells = yeastTick.nextYeastCells;
 
@@ -3094,7 +2437,10 @@ export function applyRivalStartOfTurn(state: GameState): GameState {
     nextYeastCells
   );
 
-  const sugar = state.rival.resources.sugar + income.sugar;
+  const diffDef = getDifficultyDefinition(state.difficulty);
+  const sugar =
+    state.rival.resources.sugar +
+    Math.round(income.sugar * diffDef.aiSugarIncomeMult);
   let moisture = state.rival.resources.moisture + income.moisture;
   const spores = state.rival.resources.spores + income.spores;
 
@@ -3123,10 +2469,6 @@ export function applyRivalStartOfTurn(state: GameState): GameState {
           nextYeastCells = nextYeastCells.filter(
             (c) => !(c.key === lostKey && c.owner === 'rival')
           );
-          nextYeastCells = pruneOutOfContactYeastCells(
-            nextYeastCells,
-            nextHexes
-          ).nextYeastCells;
           lastDroughtLostKey = lostKey;
           lostCountDelta = 1;
         }
@@ -3147,6 +2489,7 @@ export function applyRivalStartOfTurn(state: GameState): GameState {
       isDrought,
       lastDroughtLostKey,
       conquestsThisTurn: 0,
+      yeastSpreadThisTurn: 0,
       hexesLostTotal: state.rival.hexesLostTotal + lostCountDelta,
       resources: { sugar, moisture, spores },
     },
@@ -3182,10 +2525,12 @@ export function createInitialGameState(
     isDrought: false,
     lastDroughtLostKey: null,
     playerConquestsThisTurn: 0,
+    playerYeastSpreadThisTurn: 0,
     playerCapitalCoord: { ...playerCapitalCoord },
     playerCapitalKey: hexKey(playerCapitalCoord.q, playerCapitalCoord.r),
     playerTraits: playerStartTrait ? [playerStartTrait] : [],
     playerHexesLostToConquest: 0,
+    playerHexesLostToBacteria: 0,
     playerHexesLostTotal: 0,
     playerHexesConquered: 0,
     resources: {
@@ -3207,13 +2552,14 @@ export function createInitialGameState(
         dew_tap: 0,
         spore_head: 0,
         brush: 0,
-        starter: 0,
       },
       conquestsThisTurn: 0,
+      yeastSpreadThisTurn: 0,
       capitalCoord: { ...rivalCapitalCoord },
       capitalKey: hexKey(rivalCapitalCoord.q, rivalCapitalCoord.r),
       traits: rivalStartTrait ? [rivalStartTrait] : [],
       hexesLostToConquest: 0,
+      hexesLostToBacteria: 0,
       hexesLostTotal: 0,
       hexesConquered: 0,
       nestsDestroyed: 0,
@@ -3224,7 +2570,6 @@ export function createInitialGameState(
       dew_tap: 0,
       spore_head: 0,
       brush: 0,
-      starter: 0,
     },
     nests: nests.map((n) => ({ ...n })),
     swarms: [],
@@ -3414,16 +2759,10 @@ export function conquerHexForColony(
   setHexOwner(nextTarget, attacker);
   nextTarget.district = null;
 
-  // Only the defender's own yeast cell standing on the lost hex dies; enemy cells standing on it survive.
-  // Also prune any yeast cell that is now > yeastOutRange steps from its owner's territory.
-  const survivingOnTile = state.yeastCells
+  // If the conquered hex had a yeast cell on it, that yeast dies early.
+  const nextYeastCells = state.yeastCells
     .filter((c) => !(c.key === key && c.owner === defender))
     .map((c) => ({ ...c }));
-  const prunedAfterConquest = pruneOutOfContactYeastCells(
-    survivingOnTile,
-    nextHexes
-  );
-  const nextYeastCells = prunedAfterConquest.nextYeastCells;
 
   const nextNests = state.nests.map((n) => ({ ...n }));
   syncNestAwakeStates(nextNests, nextHexes);
@@ -3494,9 +2833,7 @@ export function conquerHexForColony(
     yeastCells: nextYeastCells,
     lastEvent: capturedEnemyCapital
       ? `${rivalName} captured your Capital`
-      : prunedAfterConquest.playerLostContact
-        ? 'Yeast cell lost contact and died'
-        : `${rivalName} conquered a hex`,
+      : `${rivalName} conquered a hex`,
   };
 }
 
@@ -3570,12 +2907,12 @@ export function buildDistrict(
   return buildDistrictForColony(state, 'player', key, district);
 }
 
-export function raiseYeastForColony(
+export function spreadYeastForColony(
   state: GameState,
   colony: ColonyId,
   key: string
 ): GameState {
-  if (!canRaiseYeastForColony(state, colony, key)) return state;
+  if (!canSpreadYeastForColony(state, colony, key)) return state;
   const hex = state.hexes.get(key);
   if (!hex) return state;
 
@@ -3585,12 +2922,7 @@ export function raiseYeastForColony(
     q: hex.q,
     r: hex.r,
     key: hex.key,
-    age: 0,
-    hp: CONFIG.yeastHp,
-    mode: 'digest',
-    movedThisTurn: false,
-    digestCounter: 0,
-    dormant: true,
+    turnsLeft: CONFIG.yeastSpreadTurns,
   };
 
   if (colony === 'player') {
@@ -3598,11 +2930,12 @@ export function raiseYeastForColony(
       ...state,
       resources: {
         ...state.resources,
-        sugar: state.resources.sugar - CONFIG.yeastCellCost,
+        sugar: state.resources.sugar - CONFIG.yeastSpreadCost,
       },
+      playerYeastSpreadThisTurn: state.playerYeastSpreadThisTurn + 1,
       yeastCells: [...state.yeastCells, newCell],
       nextYeastSeq: state.nextYeastSeq + 1,
-      lastEvent: 'Raised a Yeast cell',
+      lastEvent: 'Spread Leech Yeast on your border',
     };
   }
 
@@ -3613,269 +2946,18 @@ export function raiseYeastForColony(
       ...state.rival,
       resources: {
         ...state.rival.resources,
-        sugar: state.rival.resources.sugar - CONFIG.yeastCellCost,
+        sugar: state.rival.resources.sugar - CONFIG.yeastSpreadCost,
       },
+      yeastSpreadThisTurn: state.rival.yeastSpreadThisTurn + 1,
     },
     yeastCells: [...state.yeastCells, newCell],
     nextYeastSeq: state.nextYeastSeq + 1,
-    lastEvent: `${rivalName} raised a Yeast cell`,
+    lastEvent: `${rivalName} spread Leech Yeast`,
   };
 }
 
-export function raiseYeast(state: GameState, key: string): GameState {
-  return raiseYeastForColony(state, 'player', key);
-}
-
-export function canWakeYeastForColony(
-  state: GameState,
-  colony: ColonyId,
-  cellId: string
-): boolean {
-  if (state.isGameOver) return false;
-  const cell = state.yeastCells.find((c) => c.id === cellId);
-  if (!cell || cell.owner !== colony || !cell.dormant) return false;
-  const isDrought = colony === 'player' ? state.isDrought : state.rival.isDrought;
-  if (isDrought) return false;
-  const moisture =
-    colony === 'player' ? state.resources.moisture : state.rival.resources.moisture;
-  return moisture >= CONFIG.yeastWakeMoisture;
-}
-
-export function canWakeYeast(state: GameState, cellId: string): boolean {
-  return canWakeYeastForColony(state, 'player', cellId);
-}
-
-export function wakeYeastCellForColony(
-  state: GameState,
-  colony: ColonyId,
-  cellId: string,
-  mode?: YeastMode
-): GameState {
-  if (!canWakeYeastForColony(state, colony, cellId)) return state;
-  const cell = state.yeastCells.find((c) => c.id === cellId);
-  if (!cell) return state;
-
-  const nextMode: YeastMode = mode ?? cell.mode;
-  const nextYeastCells = state.yeastCells.map((c) =>
-    c.id === cellId
-      ? {
-          ...c,
-          dormant: false,
-          mode: nextMode,
-          digestCounter: 0,
-        }
-      : c
-  );
-
-  if (colony === 'player') {
-    return {
-      ...state,
-      resources: {
-        ...state.resources,
-        moisture: state.resources.moisture - CONFIG.yeastWakeMoisture,
-      },
-      yeastCells: nextYeastCells,
-      lastEvent: 'Woke a Yeast cell',
-    };
-  }
-
-  const rivalName = CONFIG.molds[state.rival.mold].name;
-  return {
-    ...state,
-    rival: {
-      ...state.rival,
-      resources: {
-        ...state.rival.resources,
-        moisture: state.rival.resources.moisture - CONFIG.yeastWakeMoisture,
-      },
-    },
-    yeastCells: nextYeastCells,
-    lastEvent: `${rivalName} woke a Yeast cell`,
-  };
-}
-
-export function wakeYeastCell(
-  state: GameState,
-  cellId: string,
-  mode?: YeastMode
-): GameState {
-  return wakeYeastCellForColony(state, 'player', cellId, mode);
-}
-
-export function moveYeastCellForColony(
-  state: GameState,
-  colony: ColonyId,
-  cellId: string,
-  destKey: string,
-  preserveTarget = false
-): GameState {
-  if (state.isGameOver) return state;
-  const cell = state.yeastCells.find((c) => c.id === cellId);
-  if (!cell || cell.owner !== colony || cell.movedThisTurn) return state;
-  const reachable = getYeastReachableHexKeys(state, cellId);
-  if (!reachable.has(destKey)) return state;
-  const destHex = state.hexes.get(destKey);
-  if (!destHex) return state;
-
-  const arrivedAtTarget = preserveTarget && cell.targetKey === destHex.key;
-  const keepTarget = preserveTarget && Boolean(cell.targetKey) && !arrivedAtTarget;
-
-  const nextYeastCells = state.yeastCells.map((c) =>
-    c.id === cellId
-      ? {
-          ...c,
-          q: destHex.q,
-          r: destHex.r,
-          key: destHex.key,
-          movedThisTurn: true,
-          digestCounter: 0,
-          mode: arrivedAtTarget ? (c.arrivalMode ?? c.mode) : c.mode,
-          targetKey: keepTarget ? c.targetKey : null,
-          arrivalMode: keepTarget ? c.arrivalMode : undefined,
-        }
-      : c
-  );
-
-  return {
-    ...state,
-    yeastCells: nextYeastCells,
-  };
-}
-
-export function moveYeastCell(
-  state: GameState,
-  cellId: string,
-  destKey: string
-): GameState {
-  return moveYeastCellForColony(state, 'player', cellId, destKey);
-}
-
-export function setYeastTargetForColony(
-  state: GameState,
-  colony: ColonyId,
-  cellId: string,
-  targetKey: string,
-  arrivalMode?: YeastMode
-): GameState {
-  if (state.isGameOver) return state;
-  const cell = state.yeastCells.find((c) => c.id === cellId);
-  if (!cell || cell.owner !== colony) return state;
-  if (!canSetYeastTargetHex(state.hexes, colony, targetKey, cell.key)) {
-    return state;
-  }
-
-  const nextArrivalMode: YeastMode = arrivalMode ?? cell.arrivalMode ?? cell.mode;
-  const nextYeastCells = state.yeastCells.map((c) =>
-    c.id === cellId
-      ? {
-          ...c,
-          targetKey,
-          arrivalMode: nextArrivalMode,
-        }
-      : c
-  );
-
-  return {
-    ...state,
-    yeastCells: nextYeastCells,
-  };
-}
-
-export function setYeastTarget(
-  state: GameState,
-  cellId: string,
-  targetKey: string,
-  arrivalMode?: YeastMode
-): GameState {
-  return setYeastTargetForColony(state, 'player', cellId, targetKey, arrivalMode);
-}
-
-export function clearYeastTargetForColony(
-  state: GameState,
-  colony: ColonyId,
-  cellId: string
-): GameState {
-  if (state.isGameOver) return state;
-  const cell = state.yeastCells.find((c) => c.id === cellId);
-  if (!cell || cell.owner !== colony || !cell.targetKey) return state;
-
-  const nextYeastCells = state.yeastCells.map((c) =>
-    c.id === cellId
-      ? {
-          ...c,
-          targetKey: null,
-          arrivalMode: undefined,
-        }
-      : c
-  );
-
-  return {
-    ...state,
-    yeastCells: nextYeastCells,
-  };
-}
-
-export function clearYeastTarget(state: GameState, cellId: string): GameState {
-  return clearYeastTargetForColony(state, 'player', cellId);
-}
-
-export function setYeastArrivalMode(
-  state: GameState,
-  cellId: string,
-  arrivalMode: YeastMode
-): GameState {
-  if (state.isGameOver) return state;
-  const cell = state.yeastCells.find((c) => c.id === cellId);
-  if (!cell || cell.owner !== 'player') return state;
-  if (cell.arrivalMode === arrivalMode) return state;
-
-  const nextYeastCells = state.yeastCells.map((c) =>
-    c.id === cellId
-      ? {
-          ...c,
-          arrivalMode,
-        }
-      : c
-  );
-
-  return {
-    ...state,
-    yeastCells: nextYeastCells,
-  };
-}
-
-export function setYeastModeForColony(
-  state: GameState,
-  colony: ColonyId,
-  cellId: string,
-  mode: YeastMode
-): GameState {
-  if (state.isGameOver) return state;
-  const cell = state.yeastCells.find((c) => c.id === cellId);
-  if (!cell || cell.owner !== colony || cell.mode === mode) return state;
-
-  const nextYeastCells = state.yeastCells.map((c) =>
-    c.id === cellId
-      ? {
-          ...c,
-          mode,
-          digestCounter: mode === 'leech' ? 0 : c.digestCounter,
-        }
-      : c
-  );
-
-  return {
-    ...state,
-    yeastCells: nextYeastCells,
-  };
-}
-
-export function setYeastMode(
-  state: GameState,
-  cellId: string,
-  mode: YeastMode
-): GameState {
-  return setYeastModeForColony(state, 'player', cellId, mode);
+export function spreadYeast(state: GameState, key: string): GameState {
+  return spreadYeastForColony(state, 'player', key);
 }
 
 export function attackBacteriaForColony(
@@ -3991,6 +3073,8 @@ export function runBacteriaPhase(state: GameState): GameState {
   let rivalSpores = state.rival.resources.spores;
   let playerNestsDestroyed = state.nestsDestroyed;
   let rivalNestsDestroyed = state.rival.nestsDestroyed;
+  let playerHexesLostToBacteria = state.playerHexesLostToBacteria;
+  let rivalHexesLostToBacteria = state.rival.hexesLostToBacteria;
   let playerHexesLostTotal = state.playerHexesLostTotal;
   let rivalHexesLostTotal = state.rival.hexesLostTotal;
 
@@ -4116,18 +3200,18 @@ export function runBacteriaPhase(state: GameState): GameState {
       const victimOwner = eatTarget.owner;
       setHexOwner(eatTarget, null);
       eatTarget.district = null;
-      // Only the eaten hex's own colony loses its yeast cell standing there; enemy cells survive unless out of contact
+      // If the eaten hex had a yeast cell on it, it dies.
       nextYeastCells = nextYeastCells.filter(
         (c) => !(c.key === eatTarget.key && c.owner === victimOwner)
       );
-      const prunedAfterEat = pruneOutOfContactYeastCells(
-        nextYeastCells,
-        nextHexes
-      );
-      nextYeastCells = prunedAfterEat.nextYeastCells;
 
-      if (victimOwner === 'player') playerHexesLostTotal += 1;
-      else if (victimOwner === 'rival') rivalHexesLostTotal += 1;
+      if (victimOwner === 'player') {
+        playerHexesLostToBacteria += 1;
+        playerHexesLostTotal += 1;
+      } else if (victimOwner === 'rival') {
+        rivalHexesLostToBacteria += 1;
+        rivalHexesLostTotal += 1;
+      }
 
       swarm.q = eatTarget.q;
       swarm.r = eatTarget.r;
@@ -4162,8 +3246,6 @@ export function runBacteriaPhase(state: GameState): GameState {
             ? 'A swarm consumed your Capital'
             : `A swarm consumed ${rivalName}'s Capital`;
         break;
-      } else if (prunedAfterEat.playerLostContact) {
-        priorityEvent = 'Yeast cell lost contact and died';
       } else if (killedByMycotoxin) {
         priorityEvent =
           victimOwner === 'player'
@@ -4207,6 +3289,7 @@ export function runBacteriaPhase(state: GameState): GameState {
       isGameOver: true,
       gameOverReason: 'consumed',
       winner: consumedCapitalOwner === 'player' ? 'rival' : 'player',
+      playerHexesLostToBacteria,
       playerHexesLostTotal,
       resources: {
         ...state.resources,
@@ -4218,6 +3301,7 @@ export function runBacteriaPhase(state: GameState): GameState {
           ...state.rival.resources,
           spores: rivalSpores,
         },
+        hexesLostToBacteria: rivalHexesLostToBacteria,
         hexesLostTotal: rivalHexesLostTotal,
         nestsDestroyed: rivalNestsDestroyed,
       },
@@ -4293,6 +3377,7 @@ export function runBacteriaPhase(state: GameState): GameState {
 
   return {
     ...state,
+    playerHexesLostToBacteria,
     playerHexesLostTotal,
     resources: {
       ...state.resources,
@@ -4304,6 +3389,7 @@ export function runBacteriaPhase(state: GameState): GameState {
         ...state.rival.resources,
         spores: rivalSpores,
       },
+      hexesLostToBacteria: rivalHexesLostToBacteria,
       hexesLostTotal: rivalHexesLostTotal,
       nestsDestroyed: rivalNestsDestroyed,
     },
@@ -4480,18 +3566,6 @@ export function formatYieldParts(
   sugar += hexSugar;
   moisture += hexMoisture;
   spores += hexSpores;
-
-  if (hex.terrain === 'flour_dunes') {
-    const cell = getYeastAtKey(yeastCells, hex.key);
-    if (
-      cell &&
-      !cell.dormant &&
-      cell.mode === 'digest' &&
-      (hex.owner === null || cell.owner === hex.owner)
-    ) {
-      sugar += CONFIG.yeastFlourSugar;
-    }
-  }
 
   const parts: string[] = [];
   if (sugar > 0) parts.push(`+${sugar} Sugar`);

@@ -73,10 +73,12 @@ export interface SerializedGameState {
   isDrought: boolean;
   lastDroughtLostKey: string | null;
   playerConquestsThisTurn: number;
+  playerYeastSpreadThisTurn?: number;
   playerCapitalCoord: AxialCoord;
   playerCapitalKey: string;
   playerTraits: TraitId[];
   playerHexesLostToConquest: number;
+  playerHexesLostToBacteria?: number;
   playerHexesLostTotal: number;
   playerHexesConquered: number;
   resources: Resources;
@@ -152,7 +154,6 @@ function normalizeDistrictCounts(
     dew_tap: 0,
     spore_head: 0,
     brush: 0,
-    starter: 0,
   };
   if (raw && typeof raw === 'object') {
     const obj = raw as Record<string, unknown>;
@@ -201,10 +202,12 @@ export function serializeGameState(state: GameState): SerializedGameState {
     isDrought: state.isDrought,
     lastDroughtLostKey: state.lastDroughtLostKey,
     playerConquestsThisTurn: state.playerConquestsThisTurn,
+    playerYeastSpreadThisTurn: state.playerYeastSpreadThisTurn,
     playerCapitalCoord: { ...state.playerCapitalCoord },
     playerCapitalKey: state.playerCapitalKey,
     playerTraits: [...state.playerTraits],
     playerHexesLostToConquest: state.playerHexesLostToConquest,
+    playerHexesLostToBacteria: state.playerHexesLostToBacteria,
     playerHexesLostTotal: state.playerHexesLostTotal,
     playerHexesConquered: state.playerHexesConquered,
     resources: { ...state.resources },
@@ -365,7 +368,7 @@ export function deserializeGameState(raw: unknown): GameState | null {
 
   const yeastCells: YeastCell[] = Array.isArray(s.yeastCells)
     ? s.yeastCells
-        .filter((y): y is YeastCell => {
+        .filter((y): y is Record<string, unknown> => {
           if (!y || typeof y !== 'object') return false;
           const obj = y as Record<string, unknown>;
           return (
@@ -376,26 +379,15 @@ export function deserializeGameState(raw: unknown): GameState | null {
           );
         })
         .map((y) => ({
-          id: y.id,
-          owner: y.owner,
-          q: y.q,
-          r: y.r,
-          key: typeof y.key === 'string' ? y.key : hexKey(y.q, y.r),
-          age: typeof y.age === 'number' ? y.age : 0,
-          hp:
-            typeof y.hp === 'number' && Number.isFinite(y.hp)
-              ? y.hp
-              : CONFIG.yeastHp,
-          mode: y.mode === 'leech' ? 'leech' : 'digest',
-          movedThisTurn: Boolean(y.movedThisTurn),
-          digestCounter:
-            typeof y.digestCounter === 'number' ? y.digestCounter : 0,
-          dormant: Boolean(y.dormant),
-          targetKey: typeof y.targetKey === 'string' ? y.targetKey : null,
-          arrivalMode:
-            y.arrivalMode === 'leech' || y.arrivalMode === 'digest'
-              ? y.arrivalMode
-              : undefined,
+          id: y.id as string,
+          owner: y.owner as ColonyId,
+          q: y.q as number,
+          r: y.r as number,
+          key: typeof y.key === 'string' ? y.key : hexKey(y.q as number, y.r as number),
+          turnsLeft:
+            typeof y.turnsLeft === 'number' && Number.isFinite(y.turnsLeft) && y.turnsLeft >= 1
+              ? Math.floor(y.turnsLeft)
+              : CONFIG.yeastSpreadTurns,
         }))
     : [];
 
@@ -430,6 +422,10 @@ export function deserializeGameState(raw: unknown): GameState | null {
       typeof s.playerConquestsThisTurn === 'number'
         ? s.playerConquestsThisTurn
         : 0,
+    playerYeastSpreadThisTurn:
+      typeof s.playerYeastSpreadThisTurn === 'number'
+        ? s.playerYeastSpreadThisTurn
+        : 0,
     playerCapitalCoord: {
       q: s.playerCapitalCoord.q,
       r: s.playerCapitalCoord.r,
@@ -439,6 +435,10 @@ export function deserializeGameState(raw: unknown): GameState | null {
     playerHexesLostToConquest:
       typeof s.playerHexesLostToConquest === 'number'
         ? s.playerHexesLostToConquest
+        : 0,
+    playerHexesLostToBacteria:
+      typeof s.playerHexesLostToBacteria === 'number'
+        ? s.playerHexesLostToBacteria
         : 0,
     playerHexesLostTotal:
       typeof s.playerHexesLostTotal === 'number' ? s.playerHexesLostTotal : 0,
@@ -454,11 +454,15 @@ export function deserializeGameState(raw: unknown): GameState | null {
       districtsBuiltCount: normalizeDistrictCounts(r.districtsBuiltCount),
       conquestsThisTurn:
         typeof r.conquestsThisTurn === 'number' ? r.conquestsThisTurn : 0,
+      yeastSpreadThisTurn:
+        typeof r.yeastSpreadThisTurn === 'number' ? r.yeastSpreadThisTurn : 0,
       capitalCoord: { q: r.capitalCoord.q, r: r.capitalCoord.r },
       capitalKey: rivalCapitalKey,
       traits: rivalTraits,
       hexesLostToConquest:
         typeof r.hexesLostToConquest === 'number' ? r.hexesLostToConquest : 0,
+      hexesLostToBacteria:
+        typeof r.hexesLostToBacteria === 'number' ? r.hexesLostToBacteria : 0,
       hexesLostTotal:
         typeof r.hexesLostTotal === 'number' ? r.hexesLostTotal : 0,
       hexesConquered:
