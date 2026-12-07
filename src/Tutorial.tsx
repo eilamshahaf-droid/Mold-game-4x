@@ -97,12 +97,12 @@ export const TUTORIAL_TIPS: readonly TutorialTipDef[] = [
   {
     id: 12,
     title: 'Dormant Yeast',
-    text: "New cells are dormant and don't age. Tap WAKE when you're ready to use them.",
+    text: "New cells start dormant and don't age. Tap the cell to move it, set a destination, or tap WAKE when you're ready to use it.",
   },
   {
     id: 13,
-    title: 'Yeast Modes',
-    text: "DIGEST: sit on Flour for Sugar, or next to Crust to break it into Crumb. LEECH: sit on the rival's border or inside it: their hexes there make half and are easier to conquer.",
+    title: 'Yeast Controls',
+    text: 'White outline: move now. Dotted outline: send it there over turns. Use the Digest | Leech toggle to pick what it works in (or wakes / arrives into).',
   },
   {
     id: 14,

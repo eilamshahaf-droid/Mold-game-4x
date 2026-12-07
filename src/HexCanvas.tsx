@@ -20,6 +20,7 @@ import {
   hexKey,
   isHexLeechedByEnemy,
   isYeastOutsideTerritory,
+  planDormantYeastRoute,
 } from './rules';
 import {
   SQRT3,
@@ -92,6 +93,8 @@ interface HexCanvasProps {
   alertPulse?: AlertPulseTarget | null;
   brighterClaimablePulse?: boolean;
   projectCoordRef?: React.MutableRefObject<CoordProjector | null>;
+  canClearYeastTarget?: boolean;
+  onClearYeastTarget?: (cellId: string) => void;
   onSelectHex: (key: string | null) => void;
 }
 
@@ -216,6 +219,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   alertPulse = null,
   brighterClaimablePulse = false,
   projectCoordRef,
+  canClearYeastTarget = true,
+  onClearYeastTarget,
   onSelectHex,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -238,6 +243,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     yeastTargetValidKeys,
     selectedKey,
     brighterClaimablePulse,
+    canClearYeastTarget,
+    onClearYeastTarget,
     onSelectHex,
   });
   propsRef.current = {
@@ -257,6 +264,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     yeastTargetValidKeys,
     selectedKey,
     brighterClaimablePulse,
+    canClearYeastTarget,
+    onClearYeastTarget,
     onSelectHex,
   };
 
@@ -286,6 +295,9 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   const moldTransitionsRef = useRef<Map<string, MoldTransition>>(new Map());
   const prevYeastDormantRef = useRef<Map<string, boolean>>(new Map());
   const yeastWakeAnimsRef = useRef<Map<string, number>>(new Map());
+  const stopChipRectsRef = useRef<
+    Array<{ cellId: string; x: number; y: number; w: number; h: number }>
+  >([]);
   const lastResetTokenRef = useRef<number>(resetViewToken);
   const lastFocusTokenRef = useRef<number>(0);
 
@@ -1060,11 +1072,50 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         );
       }
 
-      // Pass 5c-pre: Planned dashed paths & small target flags for travelling Yeast Cells
+      // Pass 5c-pre: Planned dotted paths & small target flags for travelling Yeast Cells
+      interface YeastMapOverlay {
+        flagWorldX: number;
+        flagWorldY: number;
+        turnsLabel: string;
+        ownerColor: string;
+        wakeLabelWorldX: number | null;
+        wakeLabelWorldY: number | null;
+      }
+      const yeastMapOverlays: YeastMapOverlay[] = [];
+
       if (currentYeastCells.length > 0) {
         ctx.save();
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
+
+        const dotLen = Math.max(1.8, 2.2 / cam.scale);
+        const dotGap = Math.max(4.8, 5.8 / cam.scale);
+
+        const strokeDottedKeys = (
+          keys: readonly string[],
+          color: string,
+          alpha: number
+        ) => {
+          if (keys.length < 2) return;
+          ctx.save();
+          ctx.beginPath();
+          for (let i = 0; i < keys.length; i++) {
+            const pt = parseKeyToPixel(keys[i], size);
+            if (i === 0) ctx.moveTo(pt.x, pt.y);
+            else ctx.lineTo(pt.x, pt.y);
+          }
+          ctx.setLineDash([dotLen, dotGap]);
+          ctx.globalAlpha = alpha;
+          ctx.strokeStyle = 'rgba(11, 13, 18, 0.78)';
+          ctx.lineWidth = Math.max(3.2, 4.0 / cam.scale);
+          ctx.stroke();
+
+          ctx.strokeStyle = color;
+          ctx.lineWidth = Math.max(1.8, 2.3 / cam.scale);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.restore();
+        };
 
         for (const cell of currentYeastCells) {
           if (!cell.targetKey) continue;
@@ -1076,34 +1127,82 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           const ownerColor = CONFIG.molds[ownerMold].color;
           const enemyTraits =
             cell.owner === 'player' ? currentRivalTraits : currentPlayerTraits;
-          const plannedPath = getYeastPlannedPath(
-            currentHexes,
-            currentYeastCells,
-            cell,
-            enemyTraits,
-            false
-          );
-          const keysToTrace =
-            plannedPath.length >= 2 ? plannedPath : [cell.key, targetHex.key];
 
-          // Thin dashed line in owner's colour along planned path (with subtle dark halo for legibility)
-          ctx.beginPath();
-          for (let i = 0; i < keysToTrace.length; i++) {
-            const pt = parseKeyToPixel(keysToTrace[i], size);
-            if (i === 0) ctx.moveTo(pt.x, pt.y);
-            else ctx.lineTo(pt.x, pt.y);
+          let totalTurns = 1;
+          let wakeLabelWorldX: number | null = null;
+          let wakeLabelWorldY: number | null = null;
+
+          if (cell.dormant) {
+            const dormantRoute = planDormantYeastRoute(
+              currentHexes,
+              currentYeastCells,
+              cell,
+              enemyTraits,
+              false
+            );
+            if (dormantRoute && dormantRoute.needsWakeToContinue) {
+              // Full-opacity dotted path inside own land to the border exit hex
+              strokeDottedKeys(dormantRoute.ownPath, ownerColor, 0.96);
+
+              // Subtle exit waypoint ring on the border exit hex (when distinct from cell position)
+              const exitPos = parseKeyToPixel(dormantRoute.exitKey, size);
+              if (dormantRoute.exitKey !== cell.key) {
+                ctx.save();
+                ctx.strokeStyle = 'rgba(11, 13, 18, 0.75)';
+                ctx.lineWidth = Math.max(2.6, 3.2 / cam.scale);
+                ctx.beginPath();
+                ctx.arc(exitPos.x, exitPos.y, size * 0.16, 0, Math.PI * 2);
+                ctx.stroke();
+                ctx.strokeStyle = ownerColor;
+                ctx.lineWidth = Math.max(1.4, 1.8 / cam.scale);
+                ctx.stroke();
+                ctx.restore();
+              }
+
+              // Faded dotted path from the border exit hex to the destination
+              strokeDottedKeys(dormantRoute.afterWakePath, ownerColor, 0.36);
+
+              const ownSteps = Math.max(0, dormantRoute.ownPath.length - 1);
+              const afterSteps = Math.max(
+                1,
+                dormantRoute.afterWakePath.length - 1
+              );
+              const ownTurns =
+                ownSteps > 0 ? Math.ceil(ownSteps / CONFIG.yeastMove) : 0;
+              const afterTurns = Math.ceil(afterSteps / CONFIG.yeastMove);
+              totalTurns = Math.max(1, ownTurns + afterTurns);
+
+              if (dormantRoute.exitKey === cell.key && dormantRoute.afterWakePath.length >= 2) {
+                const nextPt = parseKeyToPixel(dormantRoute.afterWakePath[1], size);
+                wakeLabelWorldX = (exitPos.x + nextPt.x) * 0.5;
+                wakeLabelWorldY = (exitPos.y + nextPt.y) * 0.5 + size * 0.42;
+              } else {
+                wakeLabelWorldX = exitPos.x;
+                wakeLabelWorldY = exitPos.y + size * 0.52;
+              }
+            } else {
+              const keysToTrace =
+                dormantRoute && dormantRoute.ownPath.length >= 2
+                  ? dormantRoute.ownPath
+                  : [cell.key, targetHex.key];
+              strokeDottedKeys(keysToTrace, ownerColor, 0.96);
+              const steps = Math.max(1, keysToTrace.length - 1);
+              totalTurns = Math.max(1, Math.ceil(steps / CONFIG.yeastMove));
+            }
+          } else {
+            const plannedPath = getYeastPlannedPath(
+              currentHexes,
+              currentYeastCells,
+              cell,
+              enemyTraits,
+              false
+            );
+            const keysToTrace =
+              plannedPath.length >= 2 ? plannedPath : [cell.key, targetHex.key];
+            strokeDottedKeys(keysToTrace, ownerColor, 0.96);
+            const steps = Math.max(1, keysToTrace.length - 1);
+            totalTurns = Math.max(1, Math.ceil(steps / CONFIG.yeastMove));
           }
-          const dashLen = Math.max(5.5, 6.5 / cam.scale);
-          const gapLen = Math.max(4.5, 5.2 / cam.scale);
-          ctx.setLineDash([dashLen, gapLen]);
-          ctx.strokeStyle = 'rgba(11, 13, 18, 0.72)';
-          ctx.lineWidth = Math.max(2.6, 3.2 / cam.scale);
-          ctx.stroke();
-
-          ctx.strokeStyle = ownerColor;
-          ctx.lineWidth = Math.max(1.4, 1.85 / cam.scale);
-          ctx.stroke();
-          ctx.setLineDash([]);
 
           // Small crisp flag standing on the target hex
           const tPos = axialToPixel(targetHex.q, targetHex.r, size);
@@ -1157,6 +1256,24 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
             ctx.strokeStyle = 'rgba(11, 13, 18, 0.88)';
             ctx.lineWidth = Math.max(1.1, 1.35 / cam.scale);
             ctx.stroke();
+
+            yeastMapOverlays.push({
+              flagWorldX: tPos.x,
+              flagWorldY: topY - size * 0.12,
+              turnsLabel: totalTurns === 1 ? '1 turn' : `${totalTurns} turns`,
+              ownerColor,
+              wakeLabelWorldX,
+              wakeLabelWorldY,
+            });
+          } else if (wakeLabelWorldX !== null && wakeLabelWorldY !== null) {
+            yeastMapOverlays.push({
+              flagWorldX: tPos.x,
+              flagWorldY: tPos.y,
+              turnsLabel: '',
+              ownerColor,
+              wakeLabelWorldX,
+              wakeLabelWorldY,
+            });
           }
         }
         ctx.restore();
@@ -1393,13 +1510,14 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         ctx.restore();
       }
 
-      // Pass 7c2: Valid target hexes when SET TARGET mode is active for a selected player Yeast Cell
+      // Pass 7c2: Farther legal destination hexes (faint dotted outline) when a player Yeast Cell is selected
       if (currentYeastTargetValidKeys && currentYeastTargetValidKeys.size > 0) {
-        const playerColor = CONFIG.molds[currentPlayerMold].color;
+        const dotDash = Math.max(1.6, 2.0 / cam.scale);
+        const dotSpace = Math.max(3.8, 4.6 / cam.scale);
         ctx.save();
         ctx.lineJoin = 'round';
         ctx.lineCap = 'round';
-        const insetRadius = size * 0.9;
+        const insetRadius = size * 0.89;
         for (const key of currentYeastTargetValidKeys) {
           const hex = currentHexes.get(key);
           if (!hex) continue;
@@ -1408,15 +1526,13 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
             continue;
           }
           traceHexPath(ctx, pos.x, pos.y, insetRadius);
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.04)';
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.025)';
           ctx.fill();
-          ctx.strokeStyle = playerColor;
-          ctx.globalAlpha = 0.36;
-          ctx.lineWidth = Math.max(1.1, 1.45 / cam.scale);
-          ctx.setLineDash([4, 4]);
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.44)';
+          ctx.lineWidth = Math.max(1.15, 1.45 / cam.scale);
+          ctx.setLineDash([dotDash, dotSpace]);
           ctx.stroke();
           ctx.setLineDash([]);
-          ctx.globalAlpha = 1;
 
           // Subtle red cross warning if inside rival antibiotic range
           if (
@@ -1642,6 +1758,116 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       ctx.fillStyle = vignette;
       ctx.fillRect(0, 0, width, height);
 
+      // --- Screen-Space Yeast Route Labels ("N turns", "zz · wake to continue") & tappable "✕ Stop" chips ---
+      const nextStopChips: Array<{
+        cellId: string;
+        x: number;
+        y: number;
+        w: number;
+        h: number;
+      }> = [];
+
+      const drawScreenPill = (
+        cxScreen: number,
+        cyScreen: number,
+        text: string,
+        borderColor: string,
+        textColor: string,
+        bgColor: string = 'rgba(14, 18, 28, 0.92)',
+        font: string = '700 10.5px ui-sans-serif, system-ui, -apple-system, sans-serif'
+      ): { x: number; y: number; w: number; h: number } => {
+        ctx.save();
+        ctx.font = font;
+        const textW = ctx.measureText(text).width;
+        const padX = 7;
+        const h = 20;
+        const w = Math.ceil(textW + padX * 2);
+        const x = Math.round(cxScreen - w * 0.5);
+        const y = Math.round(cyScreen - h * 0.5);
+        const r = h * 0.5;
+
+        ctx.beginPath();
+        ctx.moveTo(x + r, y);
+        ctx.lineTo(x + w - r, y);
+        ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+        ctx.lineTo(x + w, y + h - r);
+        ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+        ctx.lineTo(x + r, y + h);
+        ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+        ctx.lineTo(x, y + r);
+        ctx.quadraticCurveTo(x, y, x + r, y);
+        ctx.closePath();
+
+        ctx.fillStyle = bgColor;
+        ctx.fill();
+        ctx.strokeStyle = borderColor;
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+
+        ctx.fillStyle = textColor;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(text, x + w * 0.5, y + h * 0.5 + 0.5);
+        ctx.restore();
+        return { x, y, w, h };
+      };
+
+      const toScreenX = (wx: number) => width / 2 + (wx - cam.x) * cam.scale;
+      const toScreenY = (wy: number) => height / 2 + (wy - cam.y) * cam.scale;
+
+      for (const ov of yeastMapOverlays) {
+        if (ov.turnsLabel) {
+          const sx = toScreenX(ov.flagWorldX);
+          const sy = toScreenY(ov.flagWorldY) - 11;
+          if (sx >= -80 && sx <= width + 80 && sy >= -40 && sy <= height + 40) {
+            drawScreenPill(sx, sy, ov.turnsLabel, ov.ownerColor, '#f8fafc');
+          }
+        }
+        if (ov.wakeLabelWorldX !== null && ov.wakeLabelWorldY !== null) {
+          const wxS = toScreenX(ov.wakeLabelWorldX);
+          const wyS = toScreenY(ov.wakeLabelWorldY);
+          if (wxS >= -120 && wxS <= width + 120 && wyS >= -40 && wyS <= height + 40) {
+            drawScreenPill(
+              wxS,
+              wyS,
+              'zz · wake to continue',
+              'rgba(214, 207, 192, 0.55)',
+              '#e6dfd0',
+              'rgba(14, 18, 28, 0.9)',
+              'italic 600 10px ui-sans-serif, system-ui, -apple-system, sans-serif'
+            );
+          }
+        }
+      }
+
+      if (propsRef.current.canClearYeastTarget) {
+        for (const cell of currentYeastCells) {
+          if (cell.owner !== 'player' || !cell.targetKey) continue;
+          const pos = axialToPixel(cell.q, cell.r, size);
+          const chipScreenX = toScreenX(pos.x + size * 0.52) + 22;
+          const chipScreenY = toScreenY(pos.y);
+          if (
+            chipScreenX < -60 ||
+            chipScreenX > width + 60 ||
+            chipScreenY < -40 ||
+            chipScreenY > height + 40
+          ) {
+            continue;
+          }
+          const rect = drawScreenPill(
+            chipScreenX,
+            chipScreenY,
+            '✕ Stop',
+            'rgba(248, 113, 113, 0.7)',
+            '#fecaca',
+            'rgba(24, 16, 22, 0.94)',
+            '700 11px ui-sans-serif, system-ui, -apple-system, sans-serif'
+          );
+          nextStopChips.push({ cellId: cell.id, ...rect });
+        }
+      }
+      stopChipRectsRef.current = nextStopChips;
+
       rafId = requestAnimationFrame(render);
     };
 
@@ -1700,13 +1926,25 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         const rect = canvas.getBoundingClientRect();
         const sx = e.clientX - rect.left;
         const sy = e.clientY - rect.top;
+        const overStopChip = stopChipRectsRef.current.some(
+          (chip) =>
+            sx >= chip.x - 4 &&
+            sx <= chip.x + chip.w + 4 &&
+            sy >= chip.y - 4 &&
+            sy <= chip.y + chip.h + 4
+        );
+        canvas.style.cursor = overStopChip ? 'pointer' : '';
         const cam = cameraRef.current;
         const { width, height } = viewportRef.current;
         const wx = (sx - width / 2) / cam.scale + cam.x;
         const wy = (sy - height / 2) / cam.scale + cam.y;
         const axial = pixelToAxial(wx, wy, CONFIG.hexSize);
         const key = hexKey(axial.q, axial.r);
-        hoveredKeyRef.current = propsRef.current.hexes.has(key) ? key : null;
+        hoveredKeyRef.current = overStopChip
+          ? null
+          : propsRef.current.hexes.has(key)
+            ? key
+            : null;
       }
       return;
     }
@@ -1777,6 +2015,23 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       const rect = canvas.getBoundingClientRect();
       const sx = e.clientX - rect.left;
       const sy = e.clientY - rect.top;
+
+      // Check tappable "✕ Stop" chips on travelling player yeast cells first
+      if (propsRef.current.canClearYeastTarget && propsRef.current.onClearYeastTarget) {
+        const hitPad = 8;
+        const hitChip = stopChipRectsRef.current.find(
+          (chip) =>
+            sx >= chip.x - hitPad &&
+            sx <= chip.x + chip.w + hitPad &&
+            sy >= chip.y - hitPad &&
+            sy <= chip.y + chip.h + hitPad
+        );
+        if (hitChip) {
+          propsRef.current.onClearYeastTarget(hitChip.cellId);
+          return;
+        }
+      }
+
       const cam = cameraRef.current;
       const { width, height } = viewportRef.current;
 

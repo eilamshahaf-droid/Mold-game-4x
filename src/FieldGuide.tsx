@@ -27,15 +27,7 @@ import {
   drawYeastCell,
 } from './drawMoldAndBacteria';
 
-interface FieldGuideProps {
-  open: boolean;
-  playerMold: MoldId;
-  currentMapType: MapTypeId;
-  onReopenWelcome: () => void;
-  onClose: () => void;
-}
-
-type GuideTabId =
+export type GuideTabId =
   | 'what'
   | 'turn'
   | 'resources'
@@ -47,6 +39,15 @@ type GuideTabId =
   | 'maps'
   | 'win'
   | 'tips';
+
+interface FieldGuideProps {
+  open: boolean;
+  playerMold: MoldId;
+  currentMapType: MapTypeId;
+  initialTab?: GuideTabId;
+  onReopenWelcome: () => void;
+  onClose: () => void;
+}
 
 const GUIDE_TABS: readonly { id: GuideTabId; label: string }[] = [
   { id: 'what', label: 'What is this?' },
@@ -351,12 +352,19 @@ export const FieldGuide: React.FC<FieldGuideProps> = ({
   open,
   playerMold,
   currentMapType,
+  initialTab,
   onReopenWelcome,
   onClose,
 }) => {
-  const [activeTab, setActiveTab] = useState<GuideTabId>('what');
+  const [activeTab, setActiveTab] = useState<GuideTabId>(initialTab ?? 'what');
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
   const moldDef = getMoldDefinition(playerMold);
+
+  useEffect(() => {
+    if (open && initialTab) {
+      setActiveTab(initialTab);
+    }
+  }, [open, initialTab]);
 
   useEffect(() => {
     if (!open) return;
@@ -794,13 +802,24 @@ export const FieldGuide: React.FC<FieldGuideProps> = ({
                   <h3 className="text-base font-bold text-white">Yeast Cells</h3>
                   <p className="mt-1.5 text-sm leading-relaxed text-slate-300">
                     Yeast are single-celled fungi. Here they are short-lived units. New
-                    cells are dormant and don&apos;t age. Tap WAKE when you&apos;re ready
-                    to use them ({CONFIG.yeastWakeMoisture} Moisture, not during drought).{' '}
+                    cells start dormant and don&apos;t age; tap{' '}
+                    <strong className="text-sky-200">WAKE</strong> when you&apos;re ready
+                    to use them ({CONFIG.yeastWakeMoisture} Moisture, not during drought).
+                    Tap a yeast to see where it can go: solid white outline moves now (up
+                    to {CONFIG.yeastMove} steps), faint dotted outline sets a destination
+                    for future turns (dormant cells walk to the nearest border exit and
+                    wait to be woken). Tap <strong className="text-rose-200">✕ Stop</strong>{' '}
+                    next to a travelling cell on the map to clear its destination. One{' '}
+                    <strong className="text-amber-200">Digest</strong> |{' '}
+                    <strong className="text-rose-300">Leech</strong> toggle controls its
+                    active mode when standing, arrival mode when travelling, or wake mode
+                    when dormant.{' '}
                     <strong className="text-amber-200">DIGEST</strong>: sit on Flour for
                     Sugar (+{CONFIG.yeastFlourSugar}), or next to Crust or Burnt Lands to
                     break it into Crumb ({CONFIG.yeastDigestTurns} turns).{' '}
                     <strong className="text-rose-300">LEECH</strong>: sit on or next to
-                    rival hexes: they make half and are easier to conquer. A cell lives{' '}
+                    rival hexes: they make half and are easier to conquer. Once awake, a
+                    cell lives{' '}
                     <span className="font-mono font-semibold text-white">
                       {CONFIG.yeastLife}
                     </span>{' '}

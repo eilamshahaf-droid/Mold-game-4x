@@ -112,6 +112,10 @@ export interface DifficultyDefinition {
   id: DifficultyId;
   label: string;
   rivalAttacksPerTurn: number;
+  aiPickTopN: number;
+  aiUseDefence: boolean;
+  aiUseSaving: boolean;
+  aiUseLookahead: boolean;
 }
 
 export interface MapTypeDefinition {
@@ -494,16 +498,28 @@ export const CONFIG = {
       id: 'easy',
       label: 'Easy',
       rivalAttacksPerTurn: 1,
+      aiPickTopN: 3,
+      aiUseDefence: false,
+      aiUseSaving: false,
+      aiUseLookahead: false,
     },
     normal: {
       id: 'normal',
       label: 'Normal',
       rivalAttacksPerTurn: 3,
+      aiPickTopN: 1,
+      aiUseDefence: true,
+      aiUseSaving: false,
+      aiUseLookahead: false,
     },
     hard: {
       id: 'hard',
       label: 'Hard',
       rivalAttacksPerTurn: Number.POSITIVE_INFINITY,
+      aiPickTopN: 1,
+      aiUseDefence: true,
+      aiUseSaving: true,
+      aiUseLookahead: true,
     },
   } as Record<DifficultyId, DifficultyDefinition>,
 
@@ -2284,6 +2300,193 @@ export function getYeastPlannedPath(
   return runSearch(false, false);
 }
 
+export interface DormantYeastRoute {
+  ownPath: string[];
+  exitKey: string;
+  afterWakePath: string[];
+  needsWakeToContinue: boolean;
+}
+
+/**
+ * Plans the route for a dormant yeast cell toward its targetKey.
+ * If the destination is inside own territory and reachable purely through own land,
+ * routes directly through own land.
+ * If the destination is outside own territory (or unreachable purely on own land):
+ * a) BFS distance from the destination to every legal hex (same legality rules as getYeastPlannedPath);
+ * b) Among unoccupied own-land hexes reachable by walking only on own land, pick the one with
+ *    smallest distance to the destination (ties broken by closeness to the yeast, then q/r);
+ * c) Walk there inside own land and wait there until woken, then continue along afterWakePath.
+ */
+export function planDormantYeastRoute(
+  hexes: Map<string, HexTile>,
+  yeastCells: readonly YeastCell[],
+  cell: Pick<YeastCell, 'id' | 'owner' | 'q' | 'r' | 'key' | 'targetKey'>,
+  enemyTraits: readonly TraitId[],
+  avoidOccupied: boolean = false
+): DormantYeastRoute | null {
+  const targetKey = cell.targetKey;
+  if (!targetKey || targetKey === cell.key) return null;
+
+  const targetHex = hexes.get(targetKey);
+  if (
+    !targetHex ||
+    targetHex.terrain === 'crust' ||
+    !isColonyWithinDistance(hexes, targetHex, cell.owner, CONFIG.yeastOutRange)
+  ) {
+    return null;
+  }
+
+  // If destination is inside own land and directly reachable walking only on own land
+  if (targetHex.owner === cell.owner) {
+    const directOwn = getYeastPlannedPath(
+      hexes,
+      yeastCells,
+      cell,
+      enemyTraits,
+      avoidOccupied,
+      true
+    );
+    if (directOwn.length >= 2) {
+      return {
+        ownPath: directOwn,
+        exitKey: targetKey,
+        afterWakePath: [targetKey],
+        needsWakeToContinue: false,
+      };
+    }
+  }
+
+  // (a) BFS distance from destination to every legal hex (without own-land limit)
+  const distFromDest = new Map<string, number>([[targetKey, 0]]);
+  const destQueue: HexTile[] = [targetHex];
+  let destHead = 0;
+  while (destHead < destQueue.length) {
+    const cur = destQueue[destHead++];
+    const curDist = distFromDest.get(cur.key) ?? 0;
+    for (const dir of HEX_DIRECTIONS) {
+      const nKey = hexKey(cur.q + dir.q, cur.r + dir.r);
+      if (distFromDest.has(nKey)) continue;
+      const nb = hexes.get(nKey);
+      if (!nb || nb.terrain === 'crust') continue;
+      if (!isColonyWithinDistance(hexes, nb, cell.owner, CONFIG.yeastOutRange)) {
+        continue;
+      }
+      distFromDest.set(nKey, curDist + 1);
+      destQueue.push(nb);
+    }
+  }
+
+  // (b) BFS from yeast cell walking ONLY on owner's own land
+  const startHex = hexes.get(cell.key);
+  if (!startHex) return null;
+
+  const occupiedByOther = new Set<string>();
+  for (const other of yeastCells) {
+    if (other.id !== cell.id) occupiedByOther.add(other.key);
+  }
+
+  const distFromCell = new Map<string, number>([[cell.key, 0]]);
+  const cellQueue: HexTile[] = [startHex];
+  let cellHead = 0;
+  while (cellHead < cellQueue.length) {
+    const cur = cellQueue[cellHead++];
+    const curDist = distFromCell.get(cur.key) ?? 0;
+    for (const dir of HEX_DIRECTIONS) {
+      const nKey = hexKey(cur.q + dir.q, cur.r + dir.r);
+      if (distFromCell.has(nKey)) continue;
+      const nb = hexes.get(nKey);
+      if (!nb || nb.terrain === 'crust' || nb.owner !== cell.owner) continue;
+      distFromCell.set(nKey, curDist + 1);
+      cellQueue.push(nb);
+    }
+  }
+
+  let bestExitKey: string | null = null;
+  let bestExitHex: HexTile | null = null;
+  let bestDistToDest = Infinity;
+  let bestDistFromCell = Infinity;
+
+  for (const [candKey, dFromCell] of distFromCell.entries()) {
+    if (occupiedByOther.has(candKey)) continue;
+    const dToDest = distFromDest.get(candKey);
+    if (dToDest === undefined) continue;
+    const candHex = hexes.get(candKey);
+    if (!candHex) continue;
+
+    if (
+      dToDest < bestDistToDest ||
+      (dToDest === bestDistToDest && dFromCell < bestDistFromCell) ||
+      (dToDest === bestDistToDest &&
+        dFromCell === bestDistFromCell &&
+        bestExitHex !== null &&
+        (candHex.q < bestExitHex.q ||
+          (candHex.q === bestExitHex.q && candHex.r < bestExitHex.r)))
+    ) {
+      bestDistToDest = dToDest;
+      bestDistFromCell = dFromCell;
+      bestExitKey = candKey;
+      bestExitHex = candHex;
+    }
+  }
+
+  if (!bestExitKey || !bestExitHex) return null;
+
+  // (c) Path inside own land to the chosen exit hex
+  let ownPath: string[];
+  if (bestExitKey === cell.key) {
+    ownPath = [cell.key];
+  } else {
+    ownPath = getYeastPlannedPath(
+      hexes,
+      yeastCells,
+      { ...cell, targetKey: bestExitKey },
+      enemyTraits,
+      avoidOccupied,
+      true
+    );
+    if (ownPath.length < 2 && avoidOccupied) {
+      ownPath = getYeastPlannedPath(
+        hexes,
+        yeastCells,
+        { ...cell, targetKey: bestExitKey },
+        enemyTraits,
+        false,
+        true
+      );
+    }
+    if (ownPath.length < 2) {
+      ownPath = [cell.key];
+    }
+  }
+
+  // Continuation path from exit hex to destination once woken
+  let afterWakePath = getYeastPlannedPath(
+    hexes,
+    yeastCells,
+    {
+      id: cell.id,
+      owner: cell.owner,
+      q: bestExitHex.q,
+      r: bestExitHex.r,
+      key: bestExitKey,
+      targetKey,
+    },
+    enemyTraits,
+    false,
+    false
+  );
+  if (afterWakePath.length < 2) {
+    afterWakePath = [bestExitKey, targetKey];
+  }
+
+  return {
+    ownPath,
+    exitKey: bestExitKey,
+    afterWakePath,
+    needsWakeToContinue: bestExitKey !== targetKey,
+  };
+}
+
 function advanceTargetedYeastCellsForColony(
   hexes: Map<string, HexTile>,
   yeastCells: readonly YeastCell[],
@@ -2310,55 +2513,14 @@ function advanceTargetedYeastCellsForColony(
 
     let path: string[] = [];
     if (cell.dormant) {
-      const targetHex = hexes.get(cell.targetKey);
-      if (targetHex?.owner === colony) {
-        path = getYeastPlannedPath(hexes, working, cell, enemyTraits, true, true);
-      }
-      if (path.length < 2) {
-        const fullPath = getYeastPlannedPath(
-          hexes,
-          working,
-          cell,
-          enemyTraits,
-          true,
-          false
-        );
-        if (fullPath.length >= 2) {
-          // Find the last hex along the full path owned by this colony (the border exit hex)
-          let borderTargetKey: string | null = null;
-          for (let k = fullPath.length - 1; k >= 1; k--) {
-            if (hexes.get(fullPath[k])?.owner === colony) {
-              borderTargetKey = fullPath[k];
-              break;
-            }
-          }
-          if (borderTargetKey) {
-            const ownToBorder = getYeastPlannedPath(
-              hexes,
-              working,
-              { ...cell, targetKey: borderTargetKey },
-              enemyTraits,
-              true,
-              true
-            );
-            if (ownToBorder.length >= 2) {
-              path = ownToBorder;
-            }
-          }
-          if (path.length < 2) {
-            // Fallback: walk only along the initial own-territory prefix of fullPath
-            const ownPrefix: string[] = [fullPath[0]];
-            for (let k = 1; k < fullPath.length; k++) {
-              if (hexes.get(fullPath[k])?.owner === colony) {
-                ownPrefix.push(fullPath[k]);
-              } else {
-                break;
-              }
-            }
-            path = ownPrefix;
-          }
-        }
-      }
+      const route = planDormantYeastRoute(
+        hexes,
+        working,
+        cell,
+        enemyTraits,
+        true
+      );
+      path = route ? route.ownPath : [];
     } else {
       path = getYeastPlannedPath(hexes, working, cell, enemyTraits, true, false);
     }
@@ -3544,7 +3706,8 @@ export function moveYeastCellForColony(
   state: GameState,
   colony: ColonyId,
   cellId: string,
-  destKey: string
+  destKey: string,
+  preserveTarget = false
 ): GameState {
   if (state.isGameOver) return state;
   const cell = state.yeastCells.find((c) => c.id === cellId);
@@ -3553,6 +3716,9 @@ export function moveYeastCellForColony(
   if (!reachable.has(destKey)) return state;
   const destHex = state.hexes.get(destKey);
   if (!destHex) return state;
+
+  const arrivedAtTarget = preserveTarget && cell.targetKey === destHex.key;
+  const keepTarget = preserveTarget && Boolean(cell.targetKey) && !arrivedAtTarget;
 
   const nextYeastCells = state.yeastCells.map((c) =>
     c.id === cellId
@@ -3563,8 +3729,9 @@ export function moveYeastCellForColony(
           key: destHex.key,
           movedThisTurn: true,
           digestCounter: 0,
-          targetKey: null,
-          arrivalMode: undefined,
+          mode: arrivedAtTarget ? (c.arrivalMode ?? c.mode) : c.mode,
+          targetKey: keepTarget ? c.targetKey : null,
+          arrivalMode: keepTarget ? c.arrivalMode : undefined,
         }
       : c
   );
@@ -3583,16 +3750,17 @@ export function moveYeastCell(
   return moveYeastCellForColony(state, 'player', cellId, destKey);
 }
 
-export function setYeastTarget(
+export function setYeastTargetForColony(
   state: GameState,
+  colony: ColonyId,
   cellId: string,
   targetKey: string,
   arrivalMode?: YeastMode
 ): GameState {
   if (state.isGameOver) return state;
   const cell = state.yeastCells.find((c) => c.id === cellId);
-  if (!cell || cell.owner !== 'player') return state;
-  if (!canSetYeastTargetHex(state.hexes, 'player', targetKey, cell.key)) {
+  if (!cell || cell.owner !== colony) return state;
+  if (!canSetYeastTargetHex(state.hexes, colony, targetKey, cell.key)) {
     return state;
   }
 
@@ -3613,10 +3781,23 @@ export function setYeastTarget(
   };
 }
 
-export function clearYeastTarget(state: GameState, cellId: string): GameState {
+export function setYeastTarget(
+  state: GameState,
+  cellId: string,
+  targetKey: string,
+  arrivalMode?: YeastMode
+): GameState {
+  return setYeastTargetForColony(state, 'player', cellId, targetKey, arrivalMode);
+}
+
+export function clearYeastTargetForColony(
+  state: GameState,
+  colony: ColonyId,
+  cellId: string
+): GameState {
   if (state.isGameOver) return state;
   const cell = state.yeastCells.find((c) => c.id === cellId);
-  if (!cell || cell.owner !== 'player' || !cell.targetKey) return state;
+  if (!cell || cell.owner !== colony || !cell.targetKey) return state;
 
   const nextYeastCells = state.yeastCells.map((c) =>
     c.id === cellId
@@ -3632,6 +3813,10 @@ export function clearYeastTarget(state: GameState, cellId: string): GameState {
     ...state,
     yeastCells: nextYeastCells,
   };
+}
+
+export function clearYeastTarget(state: GameState, cellId: string): GameState {
+  return clearYeastTargetForColony(state, 'player', cellId);
 }
 
 export function setYeastArrivalMode(
