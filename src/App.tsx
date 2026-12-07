@@ -57,6 +57,7 @@ import {
   canClaimHex,
   canConquerHexForColony,
   canRaiseYeast,
+  canWakeYeast,
   claimHex,
   clearYeastTarget,
   conquerHex,
@@ -108,6 +109,7 @@ import {
   setYeastArrivalMode,
   setYeastMode,
   setYeastTarget,
+  wakeYeastCell,
 } from './rules';
 
 const TRAIT_CATEGORY_LABELS: Record<TraitCategory, string> = {
@@ -537,7 +539,9 @@ export default function App() {
   const [focusTarget, setFocusTarget] = useState<CameraFocusTarget | null>(null);
   const [devMode, setDevMode] = useState<boolean>(() => getInitialDevMode());
   const [showDebug, setShowDebug] = useState<boolean>(() => getInitialDevMode());
-  const [showWelcome, setShowWelcome] = useState<boolean>(() => !hasSeenWelcome());
+  const [startView, setStartView] = useState<'welcome' | 'setup'>('welcome');
+  const [showWelcome, setShowWelcome] = useState<boolean>(false);
+  const [welcomeOpenedByPlay, setWelcomeOpenedByPlay] = useState<boolean>(false);
   const [showFieldGuide, setShowFieldGuide] = useState<boolean>(false);
   const [showFeedback, setShowFeedback] = useState<boolean>(false);
   const [logHistory, setLogHistory] = useState<EventLogEntry[]>([]);
@@ -569,10 +573,28 @@ export default function App() {
     persistDevMode(enabled);
   }, []);
 
+  const handleLandingPlayPress = useCallback(() => {
+    if (!hasSeenWelcome()) {
+      setWelcomeOpenedByPlay(true);
+      setShowWelcome(true);
+    } else {
+      setStartView('setup');
+    }
+  }, []);
+
+  const handleReopenWelcome = useCallback(() => {
+    setWelcomeOpenedByPlay(false);
+    setShowWelcome(true);
+  }, []);
+
   const handleFinishWelcome = useCallback(() => {
     markWelcomeSeen();
     setShowWelcome(false);
-  }, []);
+    if (welcomeOpenedByPlay) {
+      setWelcomeOpenedByPlay(false);
+      setStartView('setup');
+    }
+  }, [welcomeOpenedByPlay]);
 
   // Track recent match event log lines for the event log & offline Feedback report
   useEffect(() => {
@@ -746,6 +768,7 @@ export default function App() {
     setShowFeedback(false);
     setSelectedKey(null);
     setSavesVersion((n) => n + 1);
+    setStartView('welcome');
     setScreen('start');
   }, [cancelRivalPlayback, clearMatchBannerTimer]);
 
@@ -1190,6 +1213,20 @@ export default function App() {
     },
     [selectedYeast, isRivalTurn]
   );
+
+  const handleWakeSelectedYeast = useCallback(() => {
+    if (
+      !selectedYeast ||
+      selectedYeast.owner !== 'player' ||
+      !selectedYeast.dormant ||
+      isRivalTurn
+    ) {
+      return;
+    }
+    setGameState((prev) =>
+      wakeYeastCell(prev, selectedYeast.id, selectedYeast.mode)
+    );
+  }, [selectedYeast, isRivalTurn]);
 
   const handleTogglePickYeastTarget = useCallback(() => {
     if (!selectedYeast || selectedYeast.owner !== 'player' || isRivalTurn) {
@@ -2159,6 +2196,9 @@ export default function App() {
           devMode={devMode}
           autosave={startScreenAutosave}
           hasAnySaves={startScreenHasSaves}
+          view={startView}
+          onChangeView={setStartView}
+          onPlayPress={handleLandingPlayPress}
           onSelectPlayerMold={handleSelectPlayerMold}
           onSelectRivalChoice={setRivalChoice}
           onSelectDifficulty={setSelectedDifficulty}
@@ -2185,7 +2225,7 @@ export default function App() {
           open={showFieldGuide}
           playerMold={selectedPlayerMold}
           currentMapType={selectedMapType}
-          onReopenWelcome={() => setShowWelcome(true)}
+          onReopenWelcome={handleReopenWelcome}
           onClose={() => setShowFieldGuide(false)}
         />
         <WelcomeModal
@@ -2349,61 +2389,104 @@ export default function App() {
           </div>
         </div>
 
-        {/* Thin rivalry strip under top bar: both mold names & Spores in their colours & domination bar */}
-        <div className="pointer-events-auto border-b border-white/10 bg-[#0c1018]/90 backdrop-blur-sm">
-          <div className="mx-auto flex max-w-4xl items-center gap-2.5 px-3 py-1.5 sm:px-5">
-            <div className="flex min-w-0 flex-1 flex-col gap-1">
-              <div className="flex items-center justify-between gap-2 text-[11px] leading-none">
-                <span className="min-w-0 truncate font-mono tabular-nums text-slate-200">
-                  <span
-                    className="font-semibold"
-                    style={{ color: playerMoldDef.textColor }}
+        {/* Clear two-row score bar under top bar: Row 1 hexes & domination goal + bar, Row 2 spores tiebreaker */}
+        {(() => {
+          const dominationGoalHexes = Math.ceil(
+            habitableControl.totalHabitable * currentMapDominationFraction
+          );
+          return (
+            <div className="pointer-events-auto border-b border-white/10 bg-[#0c1018]/90 backdrop-blur-sm">
+              <div className="mx-auto flex max-w-4xl items-center px-3 py-1.5 sm:px-5">
+                <div className="flex min-w-0 flex-1 flex-col gap-1">
+                  <div className="flex flex-wrap items-baseline gap-x-1 gap-y-0.5 text-[10.5px] leading-snug text-slate-300 sm:text-xs">
+                    <span className="whitespace-nowrap">
+                      <span
+                        className="font-semibold"
+                        style={{ color: playerMoldDef.textColor }}
+                      >
+                        You
+                      </span>{' '}
+                      <span className="font-mono font-semibold tabular-nums text-slate-100">
+                        {habitableControl.playerHabitable}
+                      </span>{' '}
+                      hexes
+                    </span>
+                    <span className="text-slate-500" aria-hidden="true">
+                      ·
+                    </span>
+                    <span className="whitespace-nowrap">
+                      <span
+                        className="font-semibold"
+                        style={{ color: rivalMoldDef.textColor }}
+                      >
+                        {rivalMoldDef.name}
+                      </span>{' '}
+                      <span className="font-mono font-semibold tabular-nums text-slate-100">
+                        {habitableControl.rivalHabitable}
+                      </span>{' '}
+                      hexes
+                    </span>
+                    <span className="text-slate-500" aria-hidden="true">
+                      ·
+                    </span>
+                    <span className="whitespace-nowrap text-slate-400">
+                      Goal{' '}
+                      <span className="font-mono font-semibold tabular-nums text-slate-200">
+                        {dominationGoalHexes}
+                      </span>
+                    </span>
+                  </div>
+
+                  <div
+                    ref={dominationBarRef}
+                    className="relative h-2 w-full overflow-hidden rounded-full bg-white/10"
+                    role="img"
+                    aria-label={`Food hex control: You ${habitableControl.playerHabitable}, ${rivalMoldDef.name} ${habitableControl.rivalHabitable}, goal ${dominationGoalHexes}`}
                   >
-                    You - {playerMoldDef.name} {gameState.resources.spores}
-                  </span>
-                  <span className="mx-1.5 text-slate-500">/</span>
-                  <span
-                    className="font-semibold"
-                    style={{ color: rivalMoldDef.textColor }}
-                  >
-                    {rivalMoldDef.name} {gameState.rival.resources.spores}
-                  </span>
-                </span>
-                <span className="shrink-0 font-mono text-[10px] tabular-nums text-slate-400 whitespace-nowrap">
-                  {habitableControl.playerHabitable} / {habitableControl.totalHabitable} ·{' '}
-                  {habitableControl.rivalHabitable}
-                </span>
-              </div>
-              <div
-                ref={dominationBarRef}
-                className="relative h-2 w-full overflow-hidden rounded-full bg-white/10"
-                role="img"
-                aria-label={`Habitable land control: ${playerMoldDef.name} ${habitableControl.playerHabitable}, ${rivalMoldDef.name} ${habitableControl.rivalHabitable} of ${habitableControl.totalHabitable}`}
-              >
-                <div
-                  className="absolute inset-y-0 left-0 transition-all duration-300"
-                  style={{
-                    width: `${playerSharePct}%`,
-                    backgroundColor: playerMoldDef.color,
-                  }}
-                />
-                <div
-                  className="absolute inset-y-0 right-0 transition-all duration-300"
-                  style={{
-                    width: `${rivalSharePct}%`,
-                    backgroundColor: rivalMoldDef.color,
-                  }}
-                />
-                {/* Domination mark */}
-                <div
-                  className="absolute inset-y-0 w-[2px] -translate-x-1/2 bg-white/85"
-                  style={{ left: `${currentMapDominationFraction * 100}%` }}
-                  aria-hidden="true"
-                />
+                    <div
+                      className="absolute inset-y-0 left-0 transition-all duration-300"
+                      style={{
+                        width: `${playerSharePct}%`,
+                        backgroundColor: playerMoldDef.color,
+                      }}
+                    />
+                    <div
+                      className="absolute inset-y-0 right-0 transition-all duration-300"
+                      style={{
+                        width: `${rivalSharePct}%`,
+                        backgroundColor: rivalMoldDef.color,
+                      }}
+                    />
+                    {/* Domination mark */}
+                    <div
+                      className="absolute inset-y-0 w-[2px] -translate-x-1/2 bg-white/85"
+                      style={{ left: `${currentMapDominationFraction * 100}%` }}
+                      aria-hidden="true"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-baseline gap-x-1 text-[10px] leading-tight text-slate-400 sm:text-[11px]">
+                    <span>Spores</span>
+                    <span
+                      className="font-mono font-semibold tabular-nums"
+                      style={{ color: playerMoldDef.textColor }}
+                    >
+                      {gameState.resources.spores}
+                    </span>
+                    <span className="text-slate-500">vs</span>
+                    <span
+                      className="font-mono font-semibold tabular-nums"
+                      style={{ color: rivalMoldDef.textColor }}
+                    >
+                      {gameState.rival.resources.spores}
+                    </span>
+                    <span>(wins if time runs out)</span>
+                  </div>
+                </div>
               </div>
             </div>
-          </div>
-        </div>
+          );
+        })()}
 
         {/* DROUGHT Banner */}
         {gameState.isDrought && !gameState.isGameOver && (
@@ -2754,24 +2837,32 @@ export default function App() {
                   )}
                 </div>
 
-                {/* Yeast Cell info & DIGEST / LEECH controls */}
+                {/* Yeast Cell info & WAKE / DIGEST / LEECH controls */}
                 {selectedYeast && (() => {
+                  const isDormant = Boolean(selectedYeast.dormant);
                   const yeastTurnsLeft = getYeastTurnsLeft(
                     gameState.hexes,
                     selectedYeast
                   );
-                  const yeastOutside = isYeastOutsideTerritory(
-                    gameState.hexes,
-                    selectedYeast
-                  );
+                  const yeastOutside =
+                    !isDormant &&
+                    isYeastOutsideTerritory(gameState.hexes, selectedYeast);
+                  const canWakeSelected =
+                    isDormant &&
+                    selectedYeast.owner === 'player' &&
+                    canWakeYeast(gameState, selectedYeast.id);
                   return (
                     <div className="flex flex-col gap-2 border-t border-white/10 pt-2.5">
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex min-w-0 items-center gap-2">
                           <span
-                            className="relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full font-mono text-[11px] font-extrabold text-[#1b1710]"
+                            className={`relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full font-mono text-[11px] font-extrabold text-[#1b1710] ${
+                              isDormant ? 'italic' : ''
+                            }`}
                             style={{
-                              backgroundColor: CONFIG.colors.yeastFill,
+                              backgroundColor: isDormant
+                                ? '#dfd8c7'
+                                : CONFIG.colors.yeastFill,
                               border: yeastOutside
                                 ? `2px dashed ${
                                     selectedYeast.owner === 'player'
@@ -2788,14 +2879,14 @@ export default function App() {
                                         : rivalMoldDef.color
                                     }`
                               }${
-                                selectedYeast.mode === 'leech'
+                                !isDormant && selectedYeast.mode === 'leech'
                                   ? `, 0 0 0 3.5px ${CONFIG.colors.yeastLeechRing}`
                                   : ''
                               }`,
                             }}
                             aria-hidden="true"
                           >
-                            {yeastTurnsLeft}
+                            {isDormant ? 'zz' : yeastTurnsLeft}
                           </span>
                           <div className="min-w-0">
                             <div className="flex flex-wrap items-baseline gap-x-1.5 text-xs font-semibold leading-snug text-white">
@@ -2814,23 +2905,45 @@ export default function App() {
                               <span className="text-slate-500" aria-hidden="true">
                                 ·
                               </span>
-                              <span
-                                className={
-                                  selectedYeast.mode === 'leech'
-                                    ? 'text-rose-300'
-                                    : 'text-amber-200'
-                                }
-                              >
-                                {selectedYeast.mode === 'leech' ? 'LEECH' : 'DIGEST'}
-                              </span>
-                              <span className="text-slate-500" aria-hidden="true">
-                                ·
-                              </span>
-                              <span className="font-mono text-[11px] font-normal tabular-nums text-slate-300">
-                                {selectedYeast.hp}/{CONFIG.yeastHp} HP ·{' '}
-                                {yeastTurnsLeft}{' '}
-                                {yeastTurnsLeft === 1 ? 'turn' : 'turns'} left
-                              </span>
+                              {isDormant ? (
+                                <>
+                                  <span className="text-slate-300">Dormant</span>
+                                  <span
+                                    className="text-slate-500"
+                                    aria-hidden="true"
+                                  >
+                                    ·
+                                  </span>
+                                  <span className="font-mono text-[11px] font-normal tabular-nums text-slate-300">
+                                    {selectedYeast.hp}/{CONFIG.yeastHp} HP
+                                  </span>
+                                </>
+                              ) : (
+                                <>
+                                  <span
+                                    className={
+                                      selectedYeast.mode === 'leech'
+                                        ? 'text-rose-300'
+                                        : 'text-amber-200'
+                                    }
+                                  >
+                                    {selectedYeast.mode === 'leech'
+                                      ? 'LEECH'
+                                      : 'DIGEST'}
+                                  </span>
+                                  <span
+                                    className="text-slate-500"
+                                    aria-hidden="true"
+                                  >
+                                    ·
+                                  </span>
+                                  <span className="font-mono text-[11px] font-normal tabular-nums text-slate-300">
+                                    {selectedYeast.hp}/{CONFIG.yeastHp} HP ·{' '}
+                                    {yeastTurnsLeft}{' '}
+                                    {yeastTurnsLeft === 1 ? 'turn' : 'turns'} left
+                                  </span>
+                                </>
+                              )}
                               {selectedYeast.targetKey && (
                                 <span
                                   className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold"
@@ -2859,14 +2972,22 @@ export default function App() {
                                 </span>
                               )}
                             </div>
-                            {selectedYeast.owner === 'player' && (
+                            {selectedYeast.owner === 'player' ? (
                               <p className="text-[11px] leading-snug text-slate-400">
                                 {yeastTargetPickingCellId === selectedYeast.id
                                   ? `Tap any highlighted hex within ${CONFIG.yeastOutRange} of your territory`
                                   : selectedYeast.movedThisTurn
                                     ? 'Moved this turn'
-                                    : `Tap a white-outlined hex to move (up to ${CONFIG.yeastMove} steps)`}
+                                    : isDormant
+                                      ? `Tap a white-outlined hex in your land to move (up to ${CONFIG.yeastMove} steps)`
+                                      : `Tap a white-outlined hex to move (up to ${CONFIG.yeastMove} steps)`}
                               </p>
+                            ) : (
+                              isDormant && (
+                                <p className="text-[11px] leading-snug text-slate-400">
+                                  Dormant. Doesn&apos;t age.
+                                </p>
+                              )
                             )}
                           </div>
                         </div>
@@ -2874,40 +2995,108 @@ export default function App() {
 
                       {selectedYeast.owner === 'player' && (
                         <>
-                          <div
-                            ref={yeastModeBtnsRef}
-                            className="grid grid-cols-2 gap-1.5"
-                          >
-                            <button
-                              type="button"
-                              onClick={() => handleSetSelectedYeastMode('digest')}
-                              disabled={isRivalTurn}
-                              className={`flex min-h-[38px] items-center justify-center rounded-lg border px-2.5 py-1 text-xs font-bold tracking-wide transition-all active:scale-[0.98] ${
-                                selectedYeast.mode === 'digest'
-                                  ? 'border-[#f3e2b3] bg-[#f3e2b3]/20 text-[#f3e2b3]'
-                                  : 'border-white/12 bg-white/5 text-slate-300 hover:bg-white/10'
-                              } disabled:opacity-45`}
-                            >
-                              DIGEST
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleSetSelectedYeastMode('leech')}
-                              disabled={isRivalTurn}
-                              className={`flex min-h-[38px] items-center justify-center rounded-lg border px-2.5 py-1 text-xs font-bold tracking-wide transition-all active:scale-[0.98] ${
-                                selectedYeast.mode === 'leech'
-                                  ? 'border-rose-400 bg-rose-500/22 text-rose-200'
-                                  : 'border-white/12 bg-white/5 text-slate-300 hover:bg-white/10'
-                              } disabled:opacity-45`}
-                            >
-                              LEECH
-                            </button>
-                          </div>
-                          <p className="text-[11px] leading-snug text-slate-300">
-                            {selectedYeast.mode === 'digest'
-                              ? `On Flour: +${CONFIG.yeastFlourSugar} Sugar. Next to Crust or Burnt: turns one into Crumb every ${CONFIG.yeastDigestTurns} turns.`
-                              : 'Enemy hexes it touches make half. Easier to conquer.'}
-                          </p>
+                          {isDormant ? (
+                            <>
+                              <p className="text-[11px] leading-snug text-slate-300">
+                                Dormant. Doesn&apos;t age. Wake it to put it to
+                                work.
+                              </p>
+                              <div className="flex flex-col gap-1.5">
+                                <div className="flex items-center justify-between gap-2 text-[11px]">
+                                  <span className="text-slate-400">
+                                    Wake into:
+                                  </span>
+                                  <div
+                                    ref={yeastModeBtnsRef}
+                                    className="flex items-center gap-1"
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleSetSelectedYeastMode('digest')
+                                      }
+                                      disabled={isRivalTurn}
+                                      className={`rounded border px-2.5 py-1 text-[11px] font-bold tracking-wide transition-colors disabled:opacity-45 ${
+                                        selectedYeast.mode === 'digest'
+                                          ? 'border-[#f3e2b3] bg-[#f3e2b3]/20 text-[#f3e2b3]'
+                                          : 'border-white/12 bg-white/5 text-slate-300 hover:bg-white/10'
+                                      }`}
+                                    >
+                                      DIGEST
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleSetSelectedYeastMode('leech')
+                                      }
+                                      disabled={isRivalTurn}
+                                      className={`rounded border px-2.5 py-1 text-[11px] font-bold tracking-wide transition-colors disabled:opacity-45 ${
+                                        selectedYeast.mode === 'leech'
+                                          ? 'border-rose-400 bg-rose-500/22 text-rose-200'
+                                          : 'border-white/12 bg-white/5 text-slate-300 hover:bg-white/10'
+                                      }`}
+                                    >
+                                      LEECH
+                                    </button>
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={handleWakeSelectedYeast}
+                                  disabled={!canWakeSelected || isRivalTurn}
+                                  className="flex min-h-[40px] w-full items-center justify-center rounded-lg border border-sky-300/60 bg-sky-500/22 px-3 py-1.5 text-xs font-extrabold tracking-wide text-sky-100 transition-all hover:bg-sky-500/32 active:scale-[0.98] disabled:cursor-not-allowed disabled:border-white/10 disabled:bg-white/5 disabled:text-slate-400"
+                                >
+                                  WAKE ({CONFIG.yeastWakeMoisture} Moisture)
+                                </button>
+                                {gameState.isDrought && (
+                                  <p className="text-[11px] leading-snug text-amber-300">
+                                    Cannot wake during drought.
+                                  </p>
+                                )}
+                              </div>
+                            </>
+                          ) : (
+                            <>
+                              <div
+                                ref={yeastModeBtnsRef}
+                                className="grid grid-cols-2 gap-1.5"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleSetSelectedYeastMode('digest')
+                                  }
+                                  disabled={isRivalTurn}
+                                  className={`flex min-h-[38px] items-center justify-center rounded-lg border px-2.5 py-1 text-xs font-bold tracking-wide transition-all active:scale-[0.98] ${
+                                    selectedYeast.mode === 'digest'
+                                      ? 'border-[#f3e2b3] bg-[#f3e2b3]/20 text-[#f3e2b3]'
+                                      : 'border-white/12 bg-white/5 text-slate-300 hover:bg-white/10'
+                                  } disabled:opacity-45`}
+                                >
+                                  DIGEST
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleSetSelectedYeastMode('leech')
+                                  }
+                                  disabled={isRivalTurn}
+                                  className={`flex min-h-[38px] items-center justify-center rounded-lg border px-2.5 py-1 text-xs font-bold tracking-wide transition-all active:scale-[0.98] ${
+                                    selectedYeast.mode === 'leech'
+                                      ? 'border-rose-400 bg-rose-500/22 text-rose-200'
+                                      : 'border-white/12 bg-white/5 text-slate-300 hover:bg-white/10'
+                                  } disabled:opacity-45`}
+                                >
+                                  LEECH
+                                </button>
+                              </div>
+                              <p className="text-[11px] leading-snug text-slate-300">
+                                {selectedYeast.mode === 'digest'
+                                  ? `On Flour: +${CONFIG.yeastFlourSugar} Sugar. Next to Crust or Burnt: turns one into Crumb every ${CONFIG.yeastDigestTurns} turns.`
+                                  : 'Enemy hexes it touches make half. Easier to conquer.'}
+                              </p>
+                            </>
+                          )}
 
                           {/* Travel target controls */}
                           <div className="flex flex-col gap-1.5 border-t border-white/8 pt-2">
@@ -3603,7 +3792,7 @@ export default function App() {
         open={showFieldGuide}
         playerMold={gameState.playerMold}
         currentMapType={gameState.mapType}
-        onReopenWelcome={() => setShowWelcome(true)}
+        onReopenWelcome={handleReopenWelcome}
         onClose={() => setShowFieldGuide(false)}
       />
       <WelcomeModal

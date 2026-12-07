@@ -35,6 +35,9 @@ interface StartScreenProps {
   devMode: boolean;
   autosave: SaveRecord | null;
   hasAnySaves: boolean;
+  view: 'welcome' | 'setup';
+  onChangeView: (view: 'welcome' | 'setup') => void;
+  onPlayPress: () => void;
   onSelectPlayerMold: (mold: MoldId) => void;
   onSelectRivalChoice: (choice: RivalChoice) => void;
   onSelectDifficulty: (difficulty: DifficultyId) => void;
@@ -292,6 +295,9 @@ export const StartScreen: React.FC<StartScreenProps> = ({
   devMode,
   autosave,
   hasAnySaves,
+  view,
+  onChangeView,
+  onPlayPress,
   onSelectPlayerMold,
   onSelectRivalChoice,
   onSelectDifficulty,
@@ -303,7 +309,6 @@ export const StartScreen: React.FC<StartScreenProps> = ({
   onOpenSaves,
   onStart,
 }) => {
-  const [view, setView] = useState<'welcome' | 'setup'>('welcome');
   const [showHowToPlay, setShowHowToPlay] = useState(false);
   const [devToast, setDevToast] = useState<string | null>(null);
   const versionTapCountRef = useRef<number>(0);
@@ -364,7 +369,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
 
   const handlePickMoldFromGuide = (moldId: MoldId) => {
     onSelectPlayerMold(moldId);
-    setView('setup');
+    onChangeView('setup');
   };
 
   if (view === 'welcome') {
@@ -482,7 +487,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => setView('setup')}
+                      onClick={onPlayPress}
                       className="flex h-12 flex-1 items-center justify-center rounded-xl px-5 text-sm font-extrabold tracking-widest shadow-xl transition-transform hover:brightness-110 active:scale-[0.985]"
                       style={{
                         backgroundColor: selectedMoldDef.color,
@@ -641,7 +646,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
           <header className="relative flex items-center justify-center pt-1 text-center">
             <button
               type="button"
-              onClick={() => setView('welcome')}
+              onClick={() => onChangeView('welcome')}
               className="absolute left-0 rounded-lg border border-white/14 bg-[#101520]/80 px-2.5 py-1.5 text-xs font-semibold text-slate-300 backdrop-blur-md transition-colors hover:border-white/30 hover:text-white active:scale-[0.98]"
             >
               ← Molds

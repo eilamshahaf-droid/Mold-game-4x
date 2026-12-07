@@ -284,6 +284,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   // Territory grow-in (~500 ms) and shrivel-out (~450 ms) transition tracking for both colonies
   const prevOwnersRef = useRef<Map<string, ColonyId>>(new Map());
   const moldTransitionsRef = useRef<Map<string, MoldTransition>>(new Map());
+  const prevYeastDormantRef = useRef<Map<string, boolean>>(new Map());
+  const yeastWakeAnimsRef = useRef<Map<string, number>>(new Map());
   const lastResetTokenRef = useRef<number>(resetViewToken);
   const lastFocusTokenRef = useRef<number>(0);
 
@@ -405,6 +407,22 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       startTime: performance.now(),
     });
   }, [lastEvolutionEvent]);
+
+  // Trigger a short swelling & bubbling animation when any yeast cell wakes from dormant
+  useEffect(() => {
+    const prev = prevYeastDormantRef.current;
+    const next = new Map<string, boolean>();
+    const now = performance.now();
+    for (const cell of yeastCells) {
+      const wasDormant = prev.get(cell.id);
+      const isDormant = Boolean(cell.dormant);
+      if (wasDormant === true && !isDormant) {
+        yeastWakeAnimsRef.current.set(cell.id, now);
+      }
+      next.set(cell.id, isDormant);
+    }
+    prevYeastDormantRef.current = next;
+  }, [yeastCells]);
 
   // Trigger swarm move (~300ms) and eaten-hex red flash animations on new turn effects
   useEffect(() => {
@@ -1145,6 +1163,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       }
 
       // Pass 5c: Yeast Cells drawn on top of their hexes (same visual cues for player & enemy cells)
+      const WAKE_ANIM_MS = 760;
       for (const cell of currentYeastCells) {
         const pos = axialToPixel(cell.q, cell.r, size);
         if (pos.x < minX || pos.x > maxX || pos.y < minY || pos.y > maxY) continue;
@@ -1154,7 +1173,20 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         const turnsLeft = getYeastTurnsLeft(currentHexes, cell);
         const standingHex = currentHexes.get(cell.key);
         const onFlourDigest =
-          cell.mode === 'digest' && standingHex?.terrain === 'flour_dunes';
+          !cell.dormant &&
+          cell.mode === 'digest' &&
+          standingHex?.terrain === 'flour_dunes';
+        let wakeProgress = 1;
+        const wakeStart = yeastWakeAnimsRef.current.get(cell.id);
+        if (wakeStart !== undefined) {
+          const elapsed = now - wakeStart;
+          if (elapsed >= WAKE_ANIM_MS || prefersReducedMotion) {
+            yeastWakeAnimsRef.current.delete(cell.id);
+            wakeProgress = 1;
+          } else {
+            wakeProgress = Math.max(0, elapsed / WAKE_ANIM_MS);
+          }
+        }
         drawYeastCell(
           ctx,
           cell,
@@ -1166,7 +1198,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           prefersReducedMotion,
           isOutside,
           turnsLeft,
-          onFlourDigest
+          onFlourDigest,
+          wakeProgress
         );
       }
 
@@ -1466,7 +1499,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       if (currentYeastCells.length > 0) {
         const digestTargetTurns = new Map<string, { hex: HexTile; turnsLeft: number }>();
         for (const cell of currentYeastCells) {
-          if (cell.mode !== 'digest') continue;
+          if (cell.dormant || cell.mode !== 'digest') continue;
           const target = getYeastDigestTargetHex(currentHexes, cell, false);
           if (!target) continue;
           const turnsLeft = Math.max(1, CONFIG.yeastDigestTurns - cell.digestCounter);

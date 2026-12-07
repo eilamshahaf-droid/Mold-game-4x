@@ -3837,36 +3837,90 @@ export function drawYeastCell(
   prefersReducedMotion: boolean,
   isOutsideTerritory: boolean = false,
   turnsLeft: number = Math.max(1, CONFIG.yeastLife - cell.age),
-  onFlourDigest: boolean = false
+  onFlourDigest: boolean = false,
+  wakeProgress: number = 1
 ): void {
   const ownerColor = CONFIG.molds[ownerMold].color;
-  const bob = prefersReducedMotion
-    ? 0
-    : Math.sin(now * 0.0036 + cell.q * 1.7 + cell.r * 2.3) * 1.2;
+  const isDormant = Boolean(cell.dormant);
+  const isWaking = !isDormant && wakeProgress < 1;
+
+  const bob =
+    prefersReducedMotion || isDormant
+      ? 0
+      : Math.sin(now * 0.0036 + cell.q * 1.7 + cell.r * 2.3) * 1.2;
+
+  // Elastic swell during waking animation (dry grain plumping up into active cell)
+  const wakeT = Math.max(0, Math.min(1, wakeProgress));
+  const swellScale = isWaking
+    ? 0.88 + 0.12 * wakeT + Math.sin(wakeT * Math.PI) * 0.16
+    : 1;
 
   const mainX = cx;
   const mainY = cy + size * 0.03 + bob;
-  const rx = size * 0.31;
-  const ry = size * 0.26;
+  const baseRx = size * 0.31;
+  const baseRy = size * 0.26;
+  const rx = (isDormant ? baseRx * 0.92 : baseRx) * swellScale;
+  const ry = (isDormant ? baseRy * 0.86 : baseRy) * swellScale;
 
-  // Attached daughter bud at upper-right
+  // Daughter bud appears only when awake (pops out smoothly during wake animation)
+  const budScale = isWaking
+    ? Math.min(1, wakeT * 1.35) + Math.sin(Math.min(1, wakeT * 1.35) * Math.PI) * 0.14
+    : 1;
   const budX = mainX + rx * 0.84;
   const budY = mainY - ry * 0.66;
-  const budR = size * 0.14;
+  const budR = size * 0.14 * budScale;
+
+  // Helper to trace a slightly wrinkled, dry-grain silhouette for dormant cells
+  const traceDormantBody = (offsetX: number, offsetY: number, scaleX: number, scaleY: number) => {
+    const pts = 18;
+    const rot = -0.15;
+    const cosR = Math.cos(rot);
+    const sinR = Math.sin(rot);
+    ctx.beginPath();
+    for (let i = 0; i <= pts; i++) {
+      const a = (i / pts) * Math.PI * 2;
+      // Gentle organic crinkles around the perimeter
+      const crinkle =
+        1 +
+        0.055 * Math.sin(a * 5 + 0.8) +
+        0.035 * Math.cos(a * 3 - 0.5) -
+        0.025 * Math.sin(a * 7 + 1.4);
+      const lx = Math.cos(a) * rx * scaleX * crinkle;
+      const ly = Math.sin(a) * ry * scaleY * crinkle;
+      const px = mainX + offsetX + lx * cosR - ly * sinR;
+      const py = mainY + offsetY + lx * sinR + ly * cosR;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+  };
 
   ctx.save();
 
   // Bottom-right directional cast shadow + soft contact shadow underneath
-  ctx.fillStyle = 'rgba(8, 6, 8, 0.44)';
+  ctx.fillStyle = isDormant ? 'rgba(8, 6, 8, 0.36)' : 'rgba(8, 6, 8, 0.44)';
   ctx.beginPath();
   ctx.ellipse(mainX + size * 0.11, mainY + ry * 0.56, rx * 1.15, ry * 0.72, 0.12, 0, Math.PI * 2);
   ctx.fill();
-  ctx.beginPath();
-  ctx.ellipse(budX + size * 0.08, budY + budR * 0.95, budR * 0.96, budR * 0.6, 0.1, 0, Math.PI * 2);
-  ctx.fill();
+  if (!isDormant && budR > 0.5) {
+    ctx.beginPath();
+    ctx.ellipse(budX + size * 0.08, budY + budR * 0.95, budR * 0.96, budR * 0.6, 0.1, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
-  // Optional Leech mode thin red pulsing ring
-  if (cell.mode === 'leech') {
+  // Waking hydration ripple ring underneath the swelling cell
+  if (isWaking && !prefersReducedMotion) {
+    const rippleAlpha = (1 - wakeT) * 0.65;
+    const rippleR = rx * (1.05 + wakeT * 0.85);
+    ctx.strokeStyle = `rgba(248, 240, 212, ${rippleAlpha.toFixed(3)})`;
+    ctx.lineWidth = Math.max(1.2, size * 0.045 * (1 - wakeT * 0.5));
+    ctx.beginPath();
+    ctx.ellipse(mainX, mainY, rippleR, rippleR * 0.86, -0.15, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // Optional Leech mode thin red pulsing ring (active cells only)
+  if (!isDormant && cell.mode === 'leech') {
     const ringPulse = prefersReducedMotion ? 1 : 0.94 + 0.06 * Math.sin(now * 0.006);
     ctx.strokeStyle = CONFIG.colors.yeastLeechRing;
     ctx.lineWidth = Math.max(1.8, size * 0.056);
@@ -3885,80 +3939,171 @@ export function drawYeastCell(
 
   // Subtle dark + owner-colour outline so ownership is unmistakable on every terrain.
   // When outside its owner's territory, draw a dashed outline around the cell.
-  if (isOutsideTerritory) {
+  if (isOutsideTerritory && !isDormant) {
     ctx.setLineDash([Math.max(3.2, size * 0.11), Math.max(2.6, size * 0.09)]);
   }
   ctx.strokeStyle = 'rgba(11, 13, 18, 0.82)';
   ctx.lineWidth = Math.max(3.6, size * 0.12);
-  ctx.beginPath();
-  ctx.ellipse(mainX, mainY, rx, ry, -0.15, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(budX, budY, budR, 0, Math.PI * 2);
-  ctx.stroke();
+  if (isDormant) {
+    traceDormantBody(0, 0, 1, 1);
+    ctx.stroke();
+  } else {
+    ctx.beginPath();
+    ctx.ellipse(mainX, mainY, rx, ry, -0.15, 0, Math.PI * 2);
+    ctx.stroke();
+    if (budR > 0.5) {
+      ctx.beginPath();
+      ctx.arc(budX, budY, budR, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
 
   ctx.strokeStyle = ownerColor;
   ctx.lineWidth = Math.max(2.1, size * 0.072);
-  ctx.beginPath();
-  ctx.ellipse(mainX, mainY, rx, ry, -0.15, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(budX, budY, budR, 0, Math.PI * 2);
-  ctx.stroke();
-  if (isOutsideTerritory) {
+  if (isDormant) {
+    ctx.globalAlpha = 0.84;
+    traceDormantBody(0, 0, 1, 1);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  } else {
+    ctx.beginPath();
+    ctx.ellipse(mainX, mainY, rx, ry, -0.15, 0, Math.PI * 2);
+    ctx.stroke();
+    if (budR > 0.5) {
+      ctx.beginPath();
+      ctx.arc(budX, budY, budR, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+  if (isOutsideTerritory && !isDormant) {
     ctx.setLineDash([]);
   }
 
-  // Soft 3D cream main blob (lit top-left, warm shaded bottom-right)
-  const mainGrad = ctx.createRadialGradient(
-    mainX - rx * 0.34,
-    mainY - ry * 0.36,
-    rx * 0.08,
-    mainX + rx * 0.18,
-    mainY + ry * 0.24,
-    rx * 1.18
-  );
-  mainGrad.addColorStop(0, '#fffdf2');
-  mainGrad.addColorStop(0.45, CONFIG.colors.yeastFill);
-  mainGrad.addColorStop(0.84, '#d3bc84');
-  mainGrad.addColorStop(1, '#a9915c');
-  ctx.fillStyle = mainGrad;
-  ctx.beginPath();
-  ctx.ellipse(mainX, mainY, rx, ry, -0.15, 0, Math.PI * 2);
-  ctx.fill();
+  if (isDormant) {
+    // Paler, matte, dry-looking cream grain with subtle wrinkle creases
+    const dryGrad = ctx.createRadialGradient(
+      mainX - rx * 0.25,
+      mainY - ry * 0.28,
+      rx * 0.06,
+      mainX + rx * 0.15,
+      mainY + ry * 0.22,
+      rx * 1.15
+    );
+    dryGrad.addColorStop(0, '#f3efe4');
+    dryGrad.addColorStop(0.52, '#dfd8c7');
+    dryGrad.addColorStop(0.86, '#c2b9a4');
+    dryGrad.addColorStop(1, '#9c927d');
+    ctx.fillStyle = dryGrad;
+    traceDormantBody(0, 0, 1, 1);
+    ctx.fill();
 
-  // Soft glossy highlight on main blob
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.68)';
-  ctx.beginPath();
-  ctx.ellipse(mainX - rx * 0.32, mainY - ry * 0.28, rx * 0.3, ry * 0.16, -0.45, 0, Math.PI * 2);
-  ctx.fill();
+    // Fine dry wrinkle lines across the dormant yeast grain
+    ctx.strokeStyle = 'rgba(110, 99, 78, 0.42)';
+    ctx.lineWidth = Math.max(0.9, size * 0.026);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(mainX - rx * 0.46, mainY - ry * 0.22);
+    ctx.quadraticCurveTo(mainX - rx * 0.04, mainY - ry * 0.02, mainX + rx * 0.38, mainY - ry * 0.26);
+    ctx.moveTo(mainX - rx * 0.34, mainY + ry * 0.28);
+    ctx.quadraticCurveTo(mainX + rx * 0.06, mainY + ry * 0.1, mainX + rx * 0.42, mainY + ry * 0.26);
+    ctx.moveTo(mainX - rx * 0.14, mainY - ry * 0.42);
+    ctx.quadraticCurveTo(mainX + rx * 0.02, mainY - ry * 0.04, mainX - rx * 0.08, mainY + ry * 0.36);
+    ctx.stroke();
+  } else {
+    // Soft 3D cream main blob (lit top-left, warm shaded bottom-right)
+    const mainGrad = ctx.createRadialGradient(
+      mainX - rx * 0.34,
+      mainY - ry * 0.36,
+      rx * 0.08,
+      mainX + rx * 0.18,
+      mainY + ry * 0.24,
+      rx * 1.18
+    );
+    mainGrad.addColorStop(0, '#fffdf2');
+    mainGrad.addColorStop(0.45, CONFIG.colors.yeastFill);
+    mainGrad.addColorStop(0.84, '#d3bc84');
+    mainGrad.addColorStop(1, '#a9915c');
+    ctx.fillStyle = mainGrad;
+    ctx.beginPath();
+    ctx.ellipse(mainX, mainY, rx, ry, -0.15, 0, Math.PI * 2);
+    ctx.fill();
 
-  // Soft 3D attached cream daughter bud
-  const budGrad = ctx.createRadialGradient(
-    budX - budR * 0.34,
-    budY - budR * 0.34,
-    budR * 0.08,
-    budX + budR * 0.16,
-    budY + budR * 0.2,
-    budR * 1.08
-  );
-  budGrad.addColorStop(0, '#fffdf2');
-  budGrad.addColorStop(0.55, CONFIG.colors.yeastFill);
-  budGrad.addColorStop(1, '#b59d68');
-  ctx.fillStyle = budGrad;
-  ctx.beginPath();
-  ctx.arc(budX, budY, budR, 0, Math.PI * 2);
-  ctx.fill();
+    // Soft glossy highlight on main blob
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.68)';
+    ctx.beginPath();
+    ctx.ellipse(mainX - rx * 0.32, mainY - ry * 0.28, rx * 0.3, ry * 0.16, -0.45, 0, Math.PI * 2);
+    ctx.fill();
 
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.76)';
-  ctx.beginPath();
-  ctx.arc(budX - budR * 0.3, budY - budR * 0.3, budR * 0.28, 0, Math.PI * 2);
-  ctx.fill();
+    // Soft 3D attached cream daughter bud
+    if (budR > 0.5) {
+      const budGrad = ctx.createRadialGradient(
+        budX - budR * 0.34,
+        budY - budR * 0.34,
+        budR * 0.08,
+        budX + budR * 0.16,
+        budY + budR * 0.2,
+        budR * 1.08
+      );
+      budGrad.addColorStop(0, '#fffdf2');
+      budGrad.addColorStop(0.55, CONFIG.colors.yeastFill);
+      budGrad.addColorStop(1, '#b59d68');
+      ctx.fillStyle = budGrad;
+      ctx.beginPath();
+      ctx.arc(budX, budY, budR, 0, Math.PI * 2);
+      ctx.fill();
 
-  // Small crisp tag ABOVE the yeast cell showing real turns left (+ flag icon when travelling)
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.76)';
+      ctx.beginPath();
+      ctx.arc(budX - budR * 0.3, budY - budR * 0.3, budR * 0.28, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Rising frothy bubbles during waking animation
+  if (isWaking && !prefersReducedMotion) {
+    const bubbleSeeds = [
+      { ax: -0.58, ay: -0.1, delay: 0.0, r: 0.085, lift: 0.72 },
+      { ax: 0.42, ay: -0.25, delay: 0.08, r: 0.075, lift: 0.82 },
+      { ax: -0.15, ay: -0.35, delay: 0.12, r: 0.095, lift: 0.9 },
+      { ax: 0.62, ay: 0.12, delay: 0.18, r: 0.068, lift: 0.68 },
+      { ax: -0.42, ay: 0.2, delay: 0.22, r: 0.065, lift: 0.62 },
+      { ax: 0.12, ay: -0.05, delay: 0.05, r: 0.08, lift: 0.88 },
+      { ax: 0.28, ay: 0.28, delay: 0.25, r: 0.06, lift: 0.58 },
+    ];
+    for (const b of bubbleSeeds) {
+      const localT = (wakeT - b.delay) / (1 - b.delay);
+      if (localT <= 0 || localT >= 1) continue;
+      const bx = mainX + b.ax * rx + Math.sin(localT * 6 + b.delay * 12) * size * 0.03;
+      const by = mainY + b.ay * ry - localT * size * b.lift;
+      const br = size * b.r * (0.65 + 0.55 * Math.sin(localT * Math.PI));
+      const bAlpha = (1 - localT) * 0.88;
+
+      ctx.fillStyle = `rgba(255, 250, 232, ${(bAlpha * 0.55).toFixed(3)})`;
+      ctx.strokeStyle = `rgba(255, 253, 245, ${bAlpha.toFixed(3)})`;
+      ctx.lineWidth = Math.max(0.9, size * 0.024);
+      ctx.beginPath();
+      ctx.arc(bx, by, br, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = `rgba(255, 255, 255, ${(bAlpha * 0.85).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(bx - br * 0.3, by - br * 0.3, br * 0.25, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Small crisp tag ABOVE the yeast cell showing "zz" when dormant or turns left when awake (+ flag icon when travelling)
   const hasTravelTarget = Boolean(cell.targetKey);
+  const tagText = isDormant ? 'zz' : String(turnsLeft);
   const tagY = mainY - ry - size * 0.18;
-  const tagW = hasTravelTarget ? size * 0.56 : size * 0.34;
+  const tagW = hasTravelTarget
+    ? isDormant
+      ? size * 0.64
+      : size * 0.56
+    : isDormant
+      ? size * 0.42
+      : size * 0.34;
   const tagH = size * 0.25;
   const tagR = tagH * 0.45;
   const tagX = mainX - tagW * 0.5;
@@ -3980,15 +4125,15 @@ export function drawYeastCell(
   ctx.fill();
   ctx.stroke();
 
-  ctx.font = `800 ${Math.round(size * 0.23)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+  ctx.font = `${isDormant ? 'italic ' : ''}800 ${Math.round(size * (isDormant ? 0.21 : 0.23))}px ui-monospace, SFMono-Regular, Menlo, monospace`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillStyle = '#fef6d8';
+  ctx.fillStyle = isDormant ? '#d6cfc0' : '#fef6d8';
   if (hasTravelTarget) {
-    ctx.fillText(String(turnsLeft), mainX - size * 0.11, tagY + 0.4);
+    ctx.fillText(tagText, mainX - size * (isDormant ? 0.1 : 0.11), tagY + 0.4);
 
     // Small crisp flag icon on the right side of the tag
-    const fx = mainX + size * 0.09;
+    const fx = mainX + size * (isDormant ? 0.12 : 0.09);
     const fTop = tagY - tagH * 0.28;
     const fBot = tagY + tagH * 0.3;
     const fLen = size * 0.12;
@@ -4008,11 +4153,11 @@ export function drawYeastCell(
     ctx.closePath();
     ctx.fill();
   } else {
-    ctx.fillText(String(turnsLeft), mainX, tagY + 0.4);
+    ctx.fillText(tagText, mainX, tagY + 0.4);
   }
 
-  // Floating "+2" Sugar indicator above the cell when DIGESTing on Flour Dunes
-  if (onFlourDigest) {
+  // Floating "+2" Sugar indicator above the cell when DIGESTing on Flour Dunes (active cells only)
+  if (!isDormant && onFlourDigest) {
     const floatOffset = prefersReducedMotion
       ? 0
       : Math.sin(now * 0.004 + cell.q) * 1.4;

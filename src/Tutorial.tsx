@@ -96,8 +96,8 @@ export const TUTORIAL_TIPS: readonly TutorialTipDef[] = [
   },
   {
     id: 12,
-    title: 'Moving Yeast',
-    text: `Tap the cell to move it up to ${CONFIG.yeastMove} steps. It can go up to ${CONFIG.yeastOutRange} hexes outside your land, but out there it ages twice as fast.`,
+    title: 'Dormant Yeast',
+    text: "New cells are dormant and don't age. Tap WAKE when you're ready to use them.",
   },
   {
     id: 13,

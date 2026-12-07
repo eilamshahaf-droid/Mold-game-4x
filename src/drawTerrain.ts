@@ -305,8 +305,8 @@ const TERRAIN_BASE_GRADIENTS: Record<TerrainType, readonly [string, string, stri
   salt_field: ['#e5f2fa', '#cfe3ef', '#b2cddc'],
   burnt_lands: ['#342f2a', '#231f1b', '#14110f'],
   crust: ['#8b5b34', '#5c3b22', '#331e0f'],
-  counter: ['#e2ddd2', '#d8d2c4', '#cac2b2'],
-  morsel: ['#e2ddd2', '#d8d2c4', '#cac2b2'],
+  counter: ['#5d6878', '#525d6d', '#46505e'],
+  morsel: ['#5d6878', '#525d6d', '#46505e'],
 };
 
 const TERRAIN_BLEND_RGB: Record<TerrainType, string> = {
@@ -319,8 +319,8 @@ const TERRAIN_BLEND_RGB: Record<TerrainType, string> = {
   salt_field: '207, 227, 239',
   burnt_lands: '35, 31, 27',
   crust: '92, 59, 34',
-  counter: '216, 210, 196',
-  morsel: '216, 210, 196',
+  counter: '82, 93, 109',
+  morsel: '82, 93, 109',
 };
 
 const TERRAIN_ELEVATION: Record<TerrainType, number> = {
@@ -1190,8 +1190,8 @@ function drawContinuousSameTerrainFeatures(
 }
 
 /**
- * Counter: smooth pale kitchen stone (#d8d2c4) with subtle tonal clouds, faint mineral speckles,
- * and delicate stone sheen.
+ * Counter: cool dark grey-blue kitchen slate (#4b5563–#5b6676) with faint lighter mineral veins,
+ * soft reflections, and delicate slate grain.
  */
 function drawCounterDetails(
   ctx: CanvasRenderingContext2D,
@@ -1201,46 +1201,99 @@ function drawCounterDetails(
   const { x: cx, y: cy } = axialToPixel(hex.q, hex.r, size);
   const rng = createFeatureRng(hashHexSeed(hex, 191));
 
-  // Very gentle pale stone mottling
+  // Subtle cool slate tonal clouds
   drawSoftMottling(
     ctx,
     cx,
     cy,
     size,
     rng,
-    'rgba(242, 238, 228, 0.14)',
-    'rgba(182, 174, 158, 0.12)',
+    'rgba(148, 163, 184, 0.12)',
+    'rgba(24, 31, 42, 0.16)',
     3
   );
 
-  // Faint diagonal stone reflection patch
-  if (rng() < 0.42) {
-    const rx = cx + (rng() - 0.5) * size * 0.5;
-    const ry = cy + (rng() - 0.5) * size * 0.5;
-    const rg = ctx.createRadialGradient(rx, ry, 1, rx, ry, size * 0.45);
-    rg.addColorStop(0, 'rgba(255, 253, 248, 0.14)');
-    rg.addColorStop(1, 'rgba(255, 253, 248, 0)');
+  // Soft polished stone reflection sheen (top-left light drift)
+  if (rng() < 0.58) {
+    const rx = cx + (rng() - 0.5) * size * 0.48;
+    const ry = cy + (rng() - 0.5) * size * 0.48;
+    const rr = size * (0.42 + rng() * 0.22);
+    const rg = ctx.createRadialGradient(rx, ry, 1, rx, ry, rr);
+    rg.addColorStop(0, 'rgba(220, 232, 248, 0.12)');
+    rg.addColorStop(0.55, 'rgba(186, 204, 226, 0.05)');
+    rg.addColorStop(1, 'rgba(186, 204, 226, 0)');
     ctx.fillStyle = rg;
     ctx.beginPath();
-    ctx.arc(rx, ry, size * 0.45, 0, Math.PI * 2);
+    ctx.arc(rx, ry, rr, 0, Math.PI * 2);
     ctx.fill();
   }
 
-  // Fine mineral speckles (quartz, warm sand, faint grey-brown mica)
-  const speckleCount = 16 + Math.floor(rng() * 10);
+  // Faint lighter slate veins running diagonally across the stone
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  const veinCount = rng() < 0.55 ? 2 : 1;
+  for (let v = 0; v < veinCount; v++) {
+    const baseAngle = -0.58 + (rng() - 0.5) * 0.45;
+    const span = size * (0.78 + rng() * 0.52);
+    const ox = cx + (rng() - 0.5) * size * 0.55;
+    const oy = cy + (rng() - 0.5) * size * 0.55;
+    const x0 = ox - Math.cos(baseAngle) * span * 0.5;
+    const y0 = oy - Math.sin(baseAngle) * span * 0.5;
+    const x2 = ox + Math.cos(baseAngle) * span * 0.5;
+    const y2 = oy + Math.sin(baseAngle) * span * 0.5;
+    const perpX = -Math.sin(baseAngle);
+    const perpY = Math.cos(baseAngle);
+    const bend = (rng() - 0.5) * size * 0.34;
+    const x1 = ox + perpX * bend;
+    const y1 = oy + perpY * bend;
+
+    const veinAlpha = v === 0 ? 0.13 + rng() * 0.07 : 0.09 + rng() * 0.05;
+    ctx.strokeStyle = `rgba(196, 210, 228, ${veinAlpha.toFixed(3)})`;
+    ctx.lineWidth = v === 0 ? 0.75 + rng() * 0.55 : 0.55 + rng() * 0.35;
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.quadraticCurveTo(x1, y1, x2, y2);
+    ctx.stroke();
+
+    // Occasional delicate hair-thin mineral fork off the main vein
+    if (v === 0 && rng() < 0.55) {
+      const forkAngle = baseAngle + (rng() > 0.5 ? 1 : -1) * (0.35 + rng() * 0.35);
+      const forkLen = size * (0.24 + rng() * 0.22);
+      const fx0 = (x0 + x1 * 2 + x2) * 0.25;
+      const fy0 = (y0 + y1 * 2 + y2) * 0.25;
+      const fx1 = fx0 + Math.cos(forkAngle) * forkLen;
+      const fy1 = fy0 + Math.sin(forkAngle) * forkLen;
+      ctx.strokeStyle = `rgba(186, 202, 222, ${(veinAlpha * 0.72).toFixed(3)})`;
+      ctx.lineWidth = 0.55;
+      ctx.beginPath();
+      ctx.moveTo(fx0, fy0);
+      ctx.quadraticCurveTo(
+        (fx0 + fx1) * 0.5 + (rng() - 0.5) * 4,
+        (fy0 + fy1) * 0.5 + (rng() - 0.5) * 4,
+        fx1,
+        fy1
+      );
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+
+  // Fine mineral grain (dark slate flecks and faint quartz pinpoint glints)
+  const speckleCount = 12 + Math.floor(rng() * 8);
   for (let i = 0; i < speckleCount; i++) {
     const ang = rng() * Math.PI * 2;
     const dist = Math.sqrt(rng()) * size * 0.94;
     const sx = cx + Math.cos(ang) * dist;
     const sy = cy + Math.sin(ang) * dist;
-    const r = 0.65 + rng() * 1.15;
+    const r = 0.6 + rng() * 1.05;
     const pick = rng();
-    if (pick < 0.38) {
-      ctx.fillStyle = `rgba(128, 120, 108, ${(0.14 + rng() * 0.14).toFixed(3)})`;
-    } else if (pick < 0.72) {
-      ctx.fillStyle = `rgba(164, 154, 136, ${(0.14 + rng() * 0.14).toFixed(3)})`;
+    if (pick < 0.45) {
+      ctx.fillStyle = `rgba(22, 28, 38, ${(0.16 + rng() * 0.14).toFixed(3)})`;
+    } else if (pick < 0.78) {
+      ctx.fillStyle = `rgba(128, 144, 166, ${(0.14 + rng() * 0.12).toFixed(3)})`;
     } else {
-      ctx.fillStyle = `rgba(252, 250, 244, ${(0.24 + rng() * 0.2).toFixed(3)})`;
+      ctx.fillStyle = `rgba(218, 230, 245, ${(0.16 + rng() * 0.14).toFixed(3)})`;
     }
     ctx.beginPath();
     ctx.arc(sx, sy, r, 0, Math.PI * 2);
@@ -1294,12 +1347,12 @@ function drawMorselCrumb(
 
   ctx.save();
 
-  // 1. Directional soft cast shadow onto the pale stone counter (light from top-left)
-  ctx.fillStyle = 'rgba(32, 24, 14, 0.34)';
+  // 1. Directional soft cast shadow onto the dark slate counter (light from top-left)
+  ctx.fillStyle = 'rgba(10, 14, 22, 0.48)';
   traceCrumbShape(3.2, 4.0, 1.06);
   ctx.fill();
 
-  ctx.fillStyle = 'rgba(26, 18, 10, 0.22)';
+  ctx.fillStyle = 'rgba(8, 12, 20, 0.32)';
   traceCrumbShape(1.4, 1.8, 1.02);
   ctx.fill();
 
@@ -1424,8 +1477,8 @@ function drawTerrainBlendingAndRelief(
         traceSmoothPolyline(ctx, pts);
         ctx.strokeStyle =
           islandHex.terrain === 'crust'
-            ? 'rgba(38, 22, 10, 0.56)'
-            : 'rgba(64, 46, 26, 0.34)';
+            ? 'rgba(22, 14, 8, 0.64)'
+            : 'rgba(18, 22, 30, 0.44)';
         ctx.lineWidth = islandHex.terrain === 'crust' ? 2.4 : 1.8;
         ctx.stroke();
         continue;
@@ -1676,8 +1729,8 @@ export function renderStaticTerrainCanvas(
 
     // Broad soft directional cast shadow (top-left light -> bottom-right)
     ctx.save();
-    ctx.shadowColor = 'rgba(24, 18, 12, 0.38)';
-    ctx.shadowBlur = 13;
+    ctx.shadowColor = 'rgba(10, 14, 22, 0.52)';
+    ctx.shadowBlur = 14;
     ctx.shadowOffsetX = 5.5;
     ctx.shadowOffsetY = 7.5;
     ctx.fillStyle = '#9e8259';
@@ -1687,8 +1740,8 @@ export function renderStaticTerrainCanvas(
 
     // Tight ambient contact shadow hugging every leftover island shoreline
     ctx.save();
-    ctx.shadowColor = 'rgba(20, 14, 8, 0.28)';
-    ctx.shadowBlur = 4.5;
+    ctx.shadowColor = 'rgba(8, 12, 20, 0.42)';
+    ctx.shadowBlur = 5;
     ctx.shadowOffsetX = 0.8;
     ctx.shadowOffsetY = 1.4;
     ctx.fillStyle = '#9e8259';

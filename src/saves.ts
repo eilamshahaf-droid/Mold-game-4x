@@ -390,6 +390,7 @@ export function deserializeGameState(raw: unknown): GameState | null {
           movedThisTurn: Boolean(y.movedThisTurn),
           digestCounter:
             typeof y.digestCounter === 'number' ? y.digestCounter : 0,
+          dormant: Boolean(y.dormant),
           targetKey: typeof y.targetKey === 'string' ? y.targetKey : null,
           arrivalMode:
             y.arrivalMode === 'leech' || y.arrivalMode === 'digest'

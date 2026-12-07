@@ -793,7 +793,9 @@ export const FieldGuide: React.FC<FieldGuideProps> = ({
                 <div className="min-w-0 flex-1">
                   <h3 className="text-base font-bold text-white">Yeast Cells</h3>
                   <p className="mt-1.5 text-sm leading-relaxed text-slate-300">
-                    Yeast are single-celled fungi. Here they are short-lived units.{' '}
+                    Yeast are single-celled fungi. Here they are short-lived units. New
+                    cells are dormant and don&apos;t age. Tap WAKE when you&apos;re ready
+                    to use them ({CONFIG.yeastWakeMoisture} Moisture, not during drought).{' '}
                     <strong className="text-amber-200">DIGEST</strong>: sit on Flour for
                     Sugar (+{CONFIG.yeastFlourSugar}), or next to Crust or Burnt Lands to
                     break it into Crumb ({CONFIG.yeastDigestTurns} turns).{' '}

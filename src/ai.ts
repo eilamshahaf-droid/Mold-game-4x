@@ -16,6 +16,7 @@ import {
   buyTraitForColony,
   calculateTurnIncomeForColony,
   canRaiseYeastForColony,
+  canWakeYeastForColony,
   claimHexForColony,
   conquerHexForColony,
   countColonyHexes,
@@ -52,6 +53,7 @@ import {
   moveYeastCellForColony,
   raiseYeastForColony,
   setYeastModeForColony,
+  wakeYeastCellForColony,
 } from './rules';
 
 function compareHexCoords(
@@ -411,6 +413,7 @@ function scoreRivalYeastHex(
     const alreadyLeechedByOther = state.yeastCells.some(
       (other) =>
         other.id !== cell.id &&
+        !other.dormant &&
         other.owner === 'rival' &&
         other.mode === 'leech' &&
         hexDistance(other, pHex) <= 1
@@ -607,9 +610,36 @@ function runRivalYeastPhase(
     if (!bestTargetKey) continue;
     targetedKeys.add(bestTargetKey);
 
-    if (bestTargetKey === cell.key) {
-      if (cell.mode !== bestMode) {
-        const next = setYeastModeForColony(current, 'rival', cell.id, bestMode);
+    let activeCell = cell;
+    if (
+      activeCell.dormant &&
+      guardRef.count < CONFIG.aiMaxActionsPerTurn &&
+      canWakeYeastForColony(current, 'rival', activeCell.id)
+    ) {
+      const woke = wakeYeastCellForColony(
+        current,
+        'rival',
+        activeCell.id,
+        bestMode
+      );
+      if (woke !== current) {
+        current = woke;
+        steps.push(current);
+        guardRef.count++;
+        const refreshed = current.yeastCells.find((c) => c.id === activeCell.id);
+        if (!refreshed) continue;
+        activeCell = refreshed;
+      }
+    }
+
+    if (bestTargetKey === activeCell.key) {
+      if (activeCell.mode !== bestMode) {
+        const next = setYeastModeForColony(
+          current,
+          'rival',
+          activeCell.id,
+          bestMode
+        );
         if (next !== current) {
           current = next;
           steps.push(current);
