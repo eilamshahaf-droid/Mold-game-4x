@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Mold City – Playtest data</title>
+<meta name="robots" content="noindex" />
+<style>
+  body{margin:0;background:#0b0d12;color:#e2e8f0;font:16px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;display:flex;min-height:100vh;align-items:center;justify-content:center;padding:16px}
+  .card{max-width:420px;width:100%;background:#121722;border:1px solid #ffffff22;border-radius:16px;padding:20px}
+  h1{font-size:20px;margin:0 0 8px}
+  p{color:#94a3b8;font-size:14px}
+  button{width:100%;min-height:46px;margin-top:10px;border-radius:10px;border:0;font-weight:700;font-size:15px;cursor:pointer}
+  .p{background:#34d399;color:#06231a}.s{background:#ffffff14;color:#fff;border:1px solid #ffffff2a}
+  #log{white-space:pre-wrap;font-size:13px;color:#cbd5e1;margin-top:12px}
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>Mold City · playtest data</h1>
+  <p>Only the developer can open this. Sign in with the Google account that owns the Firebase project, then download every recorded game as one file and upload it to Claude.</p>
+  <button class="p" id="signin">Sign in with Google</button>
+  <button class="s" id="dl" disabled>Download all games</button>
+  <div id="log"></div>
+</div>
+<script type="module">
+  import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js';
+  import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js';
+  import { getFirestore, collection, getDocs } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
+  const app = initializeApp({
+    apiKey: 'AIzaSyCOcfNoQUL3sk-s3uoHN_6Wcmc6Kx6iSaE',
+    authDomain: 'mold-city-playtest-e0719.firebaseapp.com',
+    projectId: 'mold-city-playtest-e0719',
+    storageBucket: 'mold-city-playtest-e0719.firebasestorage.app',
+    messagingSenderId: '904010011764',
+    appId: '1:904010011764:web:4d8da1550ce68d83f32d21'
+  });
+  const auth = getAuth(app), db = getFirestore(app);
+  const log = (t) => { document.getElementById('log').textContent = t; };
+  const dl = document.getElementById('dl');
+  getRedirectResult(auth).catch((e) => log('Sign-in error: ' + e.code));
+  onAuthStateChanged(auth, (u) => {
+    dl.disabled = !u;
+    document.getElementById('signin').textContent = u ? 'Signed in as ' + u.email : 'Sign in with Google';
+  });
+  document.getElementById('signin').onclick = async () => {
+    const p = new GoogleAuthProvider();
+    try { await signInWithPopup(auth, p); } catch (e) {
+      if (String(e.code).includes('popup')) await signInWithRedirect(auth, p); else log('Sign-in error: ' + e.code);
+    }
+  };
+  dl.onclick = async () => {
+    log('Loading…');
+    try {
+      const snap = await getDocs(collection(db, 'games'));
+      const games = [];
+      snap.forEach((d) => {
+        const x = d.data();
+        let parsed = null;
+        try { parsed = JSON.parse(x.json); } catch {}
+        games.push({ docId: d.id, testerCode: x.testerCode, finished: x.finished, updatedAt: x.updatedAt?.toDate?.().toISOString?.() ?? null, data: parsed });
+      });
+      const out = JSON.stringify({ schema: 'moldcity-playtest-export-v1', exportedAt: new Date().toISOString(), count: games.length, games }, null, 1);
+      const blob = new Blob([out], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'moldcity-playtest-export-' + new Date().toISOString().slice(0, 10) + '.json';
+      document.body.appendChild(a); a.click(); a.remove();
+      const testers = new Set(games.map((g) => g.testerCode)).size;
+      log(games.length + ' games from ' + testers + ' testers downloaded. Upload the file to Claude.');
+    } catch (e) { log('Could not read the data: ' + (e.code || e.message) + '\nAre you signed in with the project owner account?'); }
+  };
+</script>
+</body>
+</html>
