@@ -1,0 +1,245 @@
+{
+  "entities": {
+    "PlaytestGame": {
+      "title": "PlaytestGame",
+      "description": "Public playtest game telemetry document written anonymously by consenting testers using a per-game writeKey and readable only by the project owner.",
+      "type": "object",
+      "properties": {
+        "schema": {
+          "type": "string",
+          "enum": ["moldcity-playtest-v1"],
+          "description": "Playtest payload schema version."
+        },
+        "testerCode": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Anonymous random tester code (e.g., T-7KQ3A)."
+        },
+        "gameId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique identifier for this playtest match."
+        },
+        "writeKey": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 64,
+          "pattern": "^[a-fA-F0-9]+$",
+          "description": "Random 32-hex secret generated locally per game to authorize subsequent updates without sign-in."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest playtest checkpoint write."
+        },
+        "finished": {
+          "type": "boolean",
+          "description": "Whether the match has ended or been abandoned."
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Application build version."
+        },
+        "json": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 999999,
+          "description": "Serialized JSON string containing the complete moldcity-playtest-v1 record, tutorial guide stats, device viewport/touch metadata, and CONFIG snapshot."
+        }
+      },
+      "required": [
+        "schema",
+        "testerCode",
+        "gameId",
+        "writeKey",
+        "updatedAt",
+        "finished",
+        "version",
+        "json"
+      ]
+    },
+    "GameLog": {
+      "title": "GameLog",
+      "description": "A completed or abandoned Mold City match log containing setup balance config, initial map snapshot, per-turn board state, player and rival actions with AI decision candidates, and bacteria events.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique match log identifier matching the Firestore document ID."
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the player who recorded this match."
+        },
+        "startedAt": {
+          "type": "string",
+          "format": "date-time",
+          "minLength": 10,
+          "maxLength": 40,
+          "description": "ISO-8601 timestamp when the match started."
+        },
+        "buildVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Application build identifier recorded at match start."
+        },
+        "map": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Map type identifier."
+        },
+        "playerMold": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Mold species chosen by the player."
+        },
+        "rivalMold": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Mold species controlled by the rival AI."
+        },
+        "difficulty": {
+          "type": "string",
+          "enum": ["easy", "normal", "hard"],
+          "description": "Match difficulty level."
+        },
+        "seed": {
+          "type": "number",
+          "description": "Deterministic map generator seed."
+        },
+        "balanceConfig": {
+          "type": "object",
+          "description": "Snapshot of balance CONFIG values and difficulty settings active for the match."
+        },
+        "initialMap": {
+          "type": "object",
+          "description": "Initial sorted hex keys, matching terrain ids, and starting bacteria nests."
+        },
+        "turns": {
+          "type": "array",
+          "description": "Per-turn board snapshots, resource snapshots, and bacteria events (max 200 entries)."
+        },
+        "actions": {
+          "type": "array",
+          "description": "Ordered log of every player and rival action, including top-5 rival AI candidates (max 2500 entries)."
+        },
+        "finished": {
+          "type": "boolean",
+          "description": "True if the match reached a natural end state; false if abandoned."
+        },
+        "winner": {
+          "type": "string",
+          "enum": ["player", "rival", "draw"],
+          "description": "Winner of a completed match."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Match end reason or 'abandoned'."
+        },
+        "endTurn": {
+          "type": "number",
+          "description": "Turn number when the match ended or was abandoned."
+        },
+        "endedAt": {
+          "type": "string",
+          "format": "date-time",
+          "minLength": 10,
+          "maxLength": 40,
+          "description": "ISO-8601 timestamp when the match ended or was abandoned."
+        },
+        "finalSpores": {
+          "type": "object",
+          "description": "Final spore counts for player and rival."
+        },
+        "finalHexes": {
+          "type": "object",
+          "description": "Final owned hex counts for player and rival."
+        },
+        "totalMinutes": {
+          "type": "number",
+          "description": "Total elapsed match duration in minutes."
+        },
+        "uploadedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the log was written to Firestore."
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "startedAt",
+        "buildVersion",
+        "map",
+        "playerMold",
+        "rivalMold",
+        "difficulty",
+        "seed",
+        "balanceConfig",
+        "initialMap",
+        "turns",
+        "actions",
+        "finished",
+        "uploadedAt"
+      ]
+    },
+    "CloudPing": {
+      "title": "CloudPing",
+      "description": "Short-lived connectivity test record created and cleaned up by the Test cloud save button in Settings.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the signed-in user testing cloud storage."
+        },
+        "buildVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Application build version."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the connectivity test."
+        }
+      },
+      "required": ["ownerUid", "buildVersion", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/games/{gameId}": {
+      "schema": { "$ref": "#/entities/PlaytestGame" },
+      "description": "Stores anonymous public playtest game telemetry keyed by {testerCode}_{gameId}; write-protected by per-game writeKey and readable only by the owner admin."
+    },
+    "/gameLogs/{gameId}": {
+      "schema": { "$ref": "#/entities/GameLog" },
+      "description": "Stores immutable completed or abandoned match logs scoped to their owning authenticated player."
+    },
+    "/cloudPings/{pingId}": {
+      "schema": { "$ref": "#/entities/CloudPing" },
+      "description": "Stores temporary connectivity test records used by the Test cloud save action."
+    }
+  }
+}

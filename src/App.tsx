@@ -24,16 +24,56 @@ import {
   persistReduceEffects,
 } from './testerTools';
 import {
+  GameLogAction,
   GameLogEntry,
   PlayerTurnActions,
+  TurnBacteriaEvents,
+  abandonGameLogEntry,
+  appendGameLogActions,
   appendGameLogTurn,
+  buildRivalActionLogEntries,
+  createEmptyBacteriaEvents,
   createEmptyPlayerTurnActions,
   downloadGameLogJson,
+  enqueueGameForUpload,
+  extractBacteriaPhaseEvents,
+  fetchCloudGameLogs,
   finalizeGameLogEntry,
+  getCloudAutoUpload,
   getGameLogJson,
   loadGameLog,
+  mergeBacteriaEvents,
+  mergeGameLogs,
+  retryQueuedGameUploads,
   startGameLogEntry,
+  uploadGameLogEntryWithQueue,
 } from './gameLog';
+import { signInWithGoogle, subscribeToFirebaseAuth } from './firebase';
+import type { CloudUserInfo } from './SaveModal';
+import {
+  LONG_PAUSE_THRESHOLD_MS,
+  PlaytestSurveyResponse,
+  abandonPlaytestGame,
+  appendPlaytestEvents,
+  diffGameStatesForEvents,
+  finalizePlaytestGame,
+  grantPlaytestConsent,
+  hasPlaytestConsent,
+  recordPlaytestFieldGuideTab,
+  recordPlaytestLongPause,
+  recordPlaytestNotice,
+  recordPlaytestTurn,
+  recordPlaytestTutorialTip,
+  retryPendingPlaytestSaves,
+  savePlaytestSurveyResponse,
+  startPlaytestGame,
+  syncPlaytestGameToFirestore,
+} from './playtest';
+import { TesterConsentModal } from './TesterConsentModal';
+import { HowToPlayGuide } from './HowToPlayGuide';
+import { PlaytestPanel } from './PlaytestPanel';
+import { PostGameSurveyModal } from './PostGameSurveyModal';
+import { AdminExportPage } from './AdminExportPage';
 import { GeneratedMap, generateMap, generateRandomSeed } from './mapgen';
 
 const LazyFieldGuide = React.lazy(() =>
@@ -51,7 +91,11 @@ const LazyFeedbackModal = React.lazy(() =>
 const LazyWelcomeModal = React.lazy(() =>
   import('./WelcomeModal').then((m) => ({ default: m.WelcomeModal }))
 );
-import { advanceTurnsInstant, planRivalTurnActions } from './ai';
+import {
+  RivalActionDecisionRecord,
+  advanceTurnsInstant,
+  planRivalTurnActions,
+} from './ai';
 import {
   deserializeGameState,
   getAutosaveRecord,
@@ -616,21 +660,176 @@ export default function App() {
   const [showGameLog, setShowGameLog] = useState<boolean>(false);
   const [gameLogEntries, setGameLogEntries] = useState<GameLogEntry[]>([]);
   const [gameLogCopied, setGameLogCopied] = useState<boolean>(false);
+  const [cloudUser, setCloudUser] = useState<CloudUserInfo | null>(null);
+  const [authReady, setAuthReady] = useState<boolean>(false);
+  const [loadingCloudLogs, setLoadingCloudLogs] = useState<boolean>(false);
+  const [cloudLogError, setCloudLogError] = useState<string | null>(null);
+  const [signingInFromGameLog, setSigningInFromGameLog] =
+    useState<boolean>(false);
+  const [isAdminRoute, setIsAdminRoute] = useState<boolean>(() =>
+    typeof window !== 'undefined' && window.location.hash === '#admin'
+  );
+  const [playtestConsented, setPlaytestConsented] = useState<boolean>(() =>
+    hasPlaytestConsent()
+  );
+  const [showHowToGuide, setShowHowToGuide] = useState<boolean>(false);
+  const [howToGuideIsReopen, setHowToGuideIsReopen] = useState<boolean>(false);
+  const [showPostGameSurvey, setShowPostGameSurvey] = useState<boolean>(false);
+  const [playtestStatusVersion, setPlaytestStatusVersion] = useState<number>(0);
+  const [uploadToast, setUploadToast] = useState<{
+    kind: 'ok' | 'error';
+    text: string;
+  } | null>(null);
   const [seedDraft, setSeedDraft] = useState<string>(() =>
     String(gameState.seed)
   );
 
   const rivalTimersRef = useRef<number[]>([]);
   const bannerTimerRef = useRef<number | null>(null);
+  const uploadToastTimerRef = useRef<number | null>(null);
   const rivalCloseToDomAlertedRef = useRef<boolean>(false);
   const gameStateRef = useRef<GameState>(gameState);
   gameStateRef.current = gameState;
+  const screenRef = useRef(screen);
+  screenRef.current = screen;
   const lastRecordedLogKeyRef = useRef<string>('');
   const activeGameLogIdRef = useRef<string | null>(null);
   const finalizedGameLogIdRef = useRef<string | null>(null);
+  const activePlaytestGameIdRef = useRef<string | null>(null);
+  const finalizedPlaytestGameIdRef = useRef<string | null>(null);
+  const surveyPlaytestGameIdRef = useRef<string | null>(null);
+  const lastActivityAtRef = useRef<number>(Date.now());
+  const activeTipTrackRef = useRef<{
+    tipId: TutorialTipId;
+    shownAtMs: number;
+    shownAtIso: string;
+  } | null>(null);
   const turnStartTimeRef = useRef<number>(Date.now());
   const turnActionsRef = useRef<PlayerTurnActions>(
     createEmptyPlayerTurnActions()
+  );
+  const turnPlayerBacteriaRef = useRef<TurnBacteriaEvents>(
+    createEmptyBacteriaEvents()
+  );
+  const turnLoggedForGameOverRef = useRef<boolean>(false);
+
+  const syncPlaytestAndRefresh = useCallback((ptId: string | null) => {
+    if (!ptId) return;
+    void syncPlaytestGameToFirestore(ptId).then(() => {
+      setPlaytestStatusVersion((v) => v + 1);
+    });
+  }, []);
+
+  const notePlayerActivity = useCallback(() => {
+    const now = Date.now();
+    const prev = lastActivityAtRef.current;
+    lastActivityAtRef.current = now;
+    const ptId = activePlaytestGameIdRef.current;
+    if (
+      screenRef.current === 'playing' &&
+      ptId &&
+      now - prev > LONG_PAUSE_THRESHOLD_MS
+    ) {
+      recordPlaytestLongPause(
+        ptId,
+        gameStateRef.current.turn,
+        (now - prev) / 1000
+      );
+    }
+  }, []);
+
+  const showUploadToast = useCallback((kind: 'ok' | 'error', text: string) => {
+    if (uploadToastTimerRef.current !== null) {
+      window.clearTimeout(uploadToastTimerRef.current);
+    }
+    setUploadToast({ kind, text });
+    uploadToastTimerRef.current = window.setTimeout(() => {
+      setUploadToast(null);
+      uploadToastTimerRef.current = null;
+    }, 3500);
+  }, []);
+
+  const triggerUploadForEntry = useCallback(
+    (entry: GameLogEntry | null) => {
+      if (!entry) return;
+      void uploadGameLogEntryWithQueue(entry).then((result) => {
+        if (result === 'uploaded') {
+          showUploadToast('ok', 'Game uploaded');
+        } else if (result === 'failed') {
+          showUploadToast('error', 'Upload failed, will retry');
+        }
+      });
+    },
+    [showUploadToast]
+  );
+
+  const abandonActiveGameIfUnfinished = useCallback(() => {
+    const activeId = activeGameLogIdRef.current;
+    if (activeId && finalizedGameLogIdRef.current !== activeId) {
+      finalizedGameLogIdRef.current = activeId;
+      const abandoned = abandonGameLogEntry(activeId, gameStateRef.current);
+      if (abandoned) {
+        triggerUploadForEntry(abandoned);
+      }
+    }
+    const ptId = activePlaytestGameIdRef.current;
+    if (ptId && finalizedPlaytestGameIdRef.current !== ptId) {
+      finalizedPlaytestGameIdRef.current = ptId;
+      if (abandonPlaytestGame(ptId, gameStateRef.current)) {
+        syncPlaytestAndRefresh(ptId);
+      }
+    }
+  }, [triggerUploadForEntry, syncPlaytestAndRefresh]);
+
+  const recordPlayerAction = useCallback(
+    (action: Omit<GameLogAction, 'side' | 'msSinceTurnStart'>) => {
+      const logId = activeGameLogIdRef.current;
+      if (!logId) return;
+      appendGameLogActions(logId, [
+        {
+          ...action,
+          side: 'player',
+          msSinceTurnStart: Math.max(
+            0,
+            Math.round(Date.now() - turnStartTimeRef.current)
+          ),
+        },
+      ]);
+    },
+    []
+  );
+
+  const handleAcceptPlaytestConsent = useCallback(() => {
+    grantPlaytestConsent();
+    markWelcomeSeen();
+    setPlaytestConsented(true);
+    setTutorialEnabled(true);
+    setHowToGuideIsReopen(false);
+    setShowHowToGuide(true);
+    setPlaytestStatusVersion((v) => v + 1);
+  }, []);
+
+  const handlePlaytestDataDeleted = useCallback(() => {
+    activePlaytestGameIdRef.current = null;
+    finalizedPlaytestGameIdRef.current = null;
+    surveyPlaytestGameIdRef.current = null;
+    setShowPostGameSurvey(false);
+    setShowHowToGuide(false);
+    setPlaytestConsented(false);
+    setPlaytestStatusVersion((v) => v + 1);
+  }, []);
+
+  const handleCompletePostGameSurvey = useCallback(
+    (response: PlaytestSurveyResponse) => {
+      const ptId = surveyPlaytestGameIdRef.current;
+      setShowPostGameSurvey(false);
+      if (ptId) {
+        savePlaytestSurveyResponse(ptId, response);
+        syncPlaytestAndRefresh(ptId);
+      }
+      showUploadToast('ok', 'Thanks! Your game was saved.');
+    },
+    [syncPlaytestAndRefresh, showUploadToast]
   );
 
   const handleToggleDevMode = useCallback((enabled: boolean) => {
@@ -661,17 +860,17 @@ export default function App() {
   }, []);
 
   const handleLandingPlayPress = useCallback(() => {
-    if (!hasSeenWelcome()) {
+    if (!playtestConsented && !hasSeenWelcome()) {
       setWelcomeOpenedByPlay(true);
       setShowWelcome(true);
     } else {
       setStartView('setup');
     }
-  }, []);
+  }, [playtestConsented]);
 
   const handleReopenWelcome = useCallback(() => {
-    setWelcomeOpenedByPlay(false);
-    setShowWelcome(true);
+    setHowToGuideIsReopen(true);
+    setShowHowToGuide(true);
   }, []);
 
   const handleFinishWelcome = useCallback(() => {
@@ -683,7 +882,7 @@ export default function App() {
     }
   }, [welcomeOpenedByPlay]);
 
-  // Track recent match event log lines for the event log & offline Feedback report
+  // Track recent match event log lines for the event log, offline Feedback report & playtest notice friction
   useEffect(() => {
     if (screen !== 'playing' || !gameState.lastEvent) return;
     const entryKey = `T${gameState.turn}: ${gameState.lastEvent}`;
@@ -691,6 +890,9 @@ export default function App() {
     lastRecordedLogKeyRef.current = entryKey;
     const eventText = gameState.lastEvent;
     const turnNum = gameState.turn;
+    if (activePlaytestGameIdRef.current) {
+      recordPlaytestNotice(activePlaytestGameIdRef.current, eventText);
+    }
     setLogHistory((prev) => {
       const last = prev[prev.length - 1];
       if (last && last.turn === turnNum && last.text === eventText) {
@@ -783,7 +985,110 @@ export default function App() {
         window.clearTimeout(bannerTimerRef.current);
         bannerTimerRef.current = null;
       }
+      if (uploadToastTimerRef.current !== null) {
+        window.clearTimeout(uploadToastTimerRef.current);
+        uploadToastTimerRef.current = null;
+      }
     };
+  }, []);
+
+  // Listen for #admin hash route for the owner export page
+  useEffect(() => {
+    const onHashChange = () => {
+      setIsAdminRoute(window.location.hash === '#admin');
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  // Retry any unsaved playtest games on app start (or right after consent)
+  useEffect(() => {
+    if (!playtestConsented) return;
+    void retryPendingPlaytestSaves().then(({ savedCount }) => {
+      if (savedCount > 0) {
+        setPlaytestStatusVersion((v) => v + 1);
+      }
+    });
+  }, [playtestConsented]);
+
+  // Track how long each in-game tutorial tip stays visible for playtest friction telemetry
+  useEffect(() => {
+    const prev = activeTipTrackRef.current;
+    if (prev && prev.tipId !== tutorial.activeTip) {
+      const durationSec = (Date.now() - prev.shownAtMs) / 1000;
+      recordPlaytestTutorialTip(
+        activePlaytestGameIdRef.current,
+        prev.tipId,
+        prev.shownAtIso,
+        durationSec
+      );
+      activeTipTrackRef.current = null;
+    }
+    if (
+      screen === 'playing' &&
+      tutorial.activeTip !== null &&
+      (!prev || prev.tipId !== tutorial.activeTip)
+    ) {
+      activeTipTrackRef.current = {
+        tipId: tutorial.activeTip,
+        shownAtMs: Date.now(),
+        shownAtIso: new Date().toISOString(),
+      };
+    }
+  }, [screen, tutorial.activeTip]);
+
+  // Track Firebase Google Auth state for automatic cloud game logging
+  useEffect(() => {
+    const unsub = subscribeToFirebaseAuth((user) => {
+      if (user && user.emailVerified) {
+        setCloudUser({
+          uid: user.uid,
+          email: user.email,
+          displayName: user.displayName,
+        });
+      } else {
+        setCloudUser(null);
+      }
+      setAuthReady(true);
+    });
+    return unsub;
+  }, []);
+
+  // Retry any queued cloud uploads once Firebase Auth is ready and a user is signed in
+  useEffect(() => {
+    if (!authReady || !cloudUser) return;
+    void retryQueuedGameUploads().then(({ uploadedCount, failedCount }) => {
+      if (uploadedCount > 0 && failedCount === 0) {
+        showUploadToast('ok', 'Game uploaded');
+      } else if (failedCount > 0) {
+        showUploadToast('error', 'Upload failed, will retry');
+      }
+    });
+  }, [authReady, cloudUser?.uid, showUploadToast]);
+
+  // If the user leaves the tab mid-match, mark the game abandoned and queue/sync it
+  useEffect(() => {
+    const onPageHide = () => {
+      if (screenRef.current !== 'playing') return;
+      if (gameStateRef.current.isGameOver) return;
+      const activeId = activeGameLogIdRef.current;
+      if (activeId && finalizedGameLogIdRef.current !== activeId) {
+        finalizedGameLogIdRef.current = activeId;
+        const abandoned = abandonGameLogEntry(activeId, gameStateRef.current);
+        if (abandoned && getCloudAutoUpload()) {
+          enqueueGameForUpload(abandoned);
+        }
+      }
+      const ptId = activePlaytestGameIdRef.current;
+      if (ptId && finalizedPlaytestGameIdRef.current !== ptId) {
+        finalizedPlaytestGameIdRef.current = ptId;
+        if (abandonPlaytestGame(ptId, gameStateRef.current)) {
+          void syncPlaytestGameToFirestore(ptId);
+        }
+      }
+    };
+    window.addEventListener('pagehide', onPageHide);
+    return () => window.removeEventListener('pagehide', onPageHide);
   }, []);
 
   useEffect(() => {
@@ -806,32 +1111,102 @@ export default function App() {
     }
   }, [gameState.isGameOver]);
 
-  // Finalize active game log entry as soon as the match ends (from any win/loss path)
+  // Finalize and auto-upload active game log & playtest record once the match ends and rival playback completes
   useEffect(() => {
-    if (
-      screen === 'playing' &&
-      gameState.isGameOver &&
-      activeGameLogIdRef.current &&
-      finalizedGameLogIdRef.current !== activeGameLogIdRef.current
-    ) {
-      finalizeGameLogEntry(activeGameLogIdRef.current, gameState);
-      finalizedGameLogIdRef.current = activeGameLogIdRef.current;
+    if (screen !== 'playing' || !gameState.isGameOver || isRivalTurn) return;
+
+    const playerTurnSeconds = (Date.now() - turnStartTimeRef.current) / 1000;
+    const logId = activeGameLogIdRef.current;
+    if (logId && finalizedGameLogIdRef.current !== logId) {
+      if (!turnLoggedForGameOverRef.current) {
+        appendGameLogTurn(
+          logId,
+          gameState,
+          gameState.turn,
+          playerTurnSeconds,
+          { ...turnActionsRef.current },
+          turnPlayerBacteriaRef.current
+        );
+      }
+      const finalized = finalizeGameLogEntry(logId, gameState);
+      finalizedGameLogIdRef.current = logId;
+      if (finalized) {
+        triggerUploadForEntry(finalized);
+      }
     }
-  }, [screen, gameState]);
+
+    const ptId = activePlaytestGameIdRef.current;
+    if (ptId && finalizedPlaytestGameIdRef.current !== ptId) {
+      if (!turnLoggedForGameOverRef.current) {
+        recordPlaytestTurn(ptId, gameState, gameState.turn, playerTurnSeconds);
+      }
+      finalizePlaytestGame(ptId, gameState);
+      finalizedPlaytestGameIdRef.current = ptId;
+      syncPlaytestAndRefresh(ptId);
+      surveyPlaytestGameIdRef.current = ptId;
+      setShowPostGameSurvey(true);
+    }
+
+    if (!turnLoggedForGameOverRef.current) {
+      turnLoggedForGameOverRef.current = true;
+    }
+  }, [
+    screen,
+    gameState,
+    isRivalTurn,
+    triggerUploadForEntry,
+    syncPlaytestAndRefresh,
+  ]);
+
+  const refreshCloudGameLogs = useCallback(async () => {
+    setLoadingCloudLogs(true);
+    setCloudLogError(null);
+    try {
+      const cloudEntries = await fetchCloudGameLogs();
+      const merged = mergeGameLogs(loadGameLog(), cloudEntries);
+      setGameLogEntries(merged.slice().reverse());
+    } catch {
+      setCloudLogError('Could not load cloud games right now.');
+    } finally {
+      setLoadingCloudLogs(false);
+    }
+  }, []);
 
   const handleOpenGameLog = useCallback(() => {
     setGameLogEntries(loadGameLog().slice().reverse());
+    setCloudLogError(null);
     setGameLogCopied(false);
     setShowGameLog(true);
-  }, []);
+    if (cloudUser) {
+      void refreshCloudGameLogs();
+    }
+  }, [cloudUser, refreshCloudGameLogs]);
+
+  const handleSignInFromGameLog = useCallback(async () => {
+    setSigningInFromGameLog(true);
+    setCloudLogError(null);
+    try {
+      await signInWithGoogle();
+      await retryQueuedGameUploads();
+      await refreshCloudGameLogs();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!msg.includes('popup-closed-by-user')) {
+        setCloudLogError(`Sign-in failed: ${msg}`);
+      }
+    } finally {
+      setSigningInFromGameLog(false);
+    }
+  }, [refreshCloudGameLogs]);
 
   const handleCopyGameLog = useCallback(async () => {
-    const ok = await copyTextToClipboard(getGameLogJson());
+    const chronological = gameLogEntries.slice().reverse();
+    const ok = await copyTextToClipboard(getGameLogJson(chronological));
     if (ok) {
       setGameLogCopied(true);
       window.setTimeout(() => setGameLogCopied(false), 1800);
     }
-  }, []);
+  }, [gameLogEntries]);
 
   const handleSelectPlayerMold = useCallback((mold: MoldId) => {
     setSelectedPlayerMold(mold);
@@ -839,6 +1214,7 @@ export default function App() {
   }, []);
 
   const handleStartMatch = useCallback(() => {
+    abandonActiveGameIfUnfinished();
     cancelRivalPlayback();
     setShowEvolve(false);
     const resolvedRival = resolveRivalMold(selectedPlayerMold, rivalChoice);
@@ -876,8 +1252,19 @@ export default function App() {
     setGameState(initialState);
     activeGameLogIdRef.current = startGameLogEntry(initialState);
     finalizedGameLogIdRef.current = null;
+    activePlaytestGameIdRef.current = startPlaytestGame(
+      initialState,
+      tutorialEnabled
+    );
+    finalizedPlaytestGameIdRef.current = null;
+    surveyPlaytestGameIdRef.current = null;
+    setShowPostGameSurvey(false);
+    setPlaytestStatusVersion((v) => v + 1);
+    lastActivityAtRef.current = Date.now();
+    turnLoggedForGameOverRef.current = false;
     turnStartTimeRef.current = Date.now();
     turnActionsRef.current = createEmptyPlayerTurnActions();
+    turnPlayerBacteriaRef.current = createEmptyBacteriaEvents();
     setTutorial(createInitialTutorialState());
     lastFocusedTipRef.current = null;
     lastRecordedLogKeyRef.current = '';
@@ -895,6 +1282,7 @@ export default function App() {
     setScreen('playing');
     triggerMatchBanner();
   }, [
+    abandonActiveGameIfUnfinished,
     cancelRivalPlayback,
     screen,
     preparedMap,
@@ -902,10 +1290,12 @@ export default function App() {
     rivalChoice,
     selectedDifficulty,
     selectedMapType,
+    tutorialEnabled,
     triggerMatchBanner,
   ]);
 
   const handleChangeMold = useCallback(() => {
+    abandonActiveGameIfUnfinished();
     cancelRivalPlayback();
     clearMatchBannerTimer();
     setShowMatchBanner(false);
@@ -920,6 +1310,12 @@ export default function App() {
     setSelectedKey(null);
     activeGameLogIdRef.current = null;
     finalizedGameLogIdRef.current = null;
+    activePlaytestGameIdRef.current = null;
+    finalizedPlaytestGameIdRef.current = null;
+    surveyPlaytestGameIdRef.current = null;
+    setShowPostGameSurvey(false);
+    turnLoggedForGameOverRef.current = false;
+    turnPlayerBacteriaRef.current = createEmptyBacteriaEvents();
     setSavesVersion((n) => n + 1);
     // Prepare a fresh preview map for the next match if the previous one was already played
     if (preparedMapConsumedRef.current) {
@@ -933,10 +1329,16 @@ export default function App() {
     }
     setStartView('welcome');
     setScreen('start');
-  }, [cancelRivalPlayback, clearMatchBannerTimer, selectedMapType]);
+  }, [
+    abandonActiveGameIfUnfinished,
+    cancelRivalPlayback,
+    clearMatchBannerTimer,
+    selectedMapType,
+  ]);
 
   const handleLoadSavedState = useCallback(
     (loaded: GameState, label: string) => {
+      abandonActiveGameIfUnfinished();
       cancelRivalPlayback();
       clearMatchBannerTimer();
       setShowMatchBanner(false);
@@ -952,8 +1354,14 @@ export default function App() {
       rivalCloseToDomAlertedRef.current = isRivalCloseToDomination(loaded);
       activeGameLogIdRef.current = null;
       finalizedGameLogIdRef.current = null;
+      activePlaytestGameIdRef.current = null;
+      finalizedPlaytestGameIdRef.current = null;
+      surveyPlaytestGameIdRef.current = null;
+      setShowPostGameSurvey(false);
+      turnLoggedForGameOverRef.current = false;
       turnStartTimeRef.current = Date.now();
       turnActionsRef.current = createEmptyPlayerTurnActions();
+      turnPlayerBacteriaRef.current = createEmptyBacteriaEvents();
       setLogHistory([]);
       setGameState({ ...loaded, lastEvent: `Loaded: ${label}` });
       setSeedDraft(String(loaded.seed));
@@ -967,7 +1375,7 @@ export default function App() {
       setResetViewToken((n) => n + 1);
       setScreen('playing');
     },
-    [cancelRivalPlayback, clearMatchBannerTimer]
+    [abandonActiveGameIfUnfinished, cancelRivalPlayback, clearMatchBannerTimer]
   );
 
   const handleContinueAutosave = useCallback(() => {
@@ -1170,6 +1578,7 @@ export default function App() {
 
   // Debug "New map" keeps the current match's molds, difficulty and map type
   const handleNewMap = useCallback(() => {
+    abandonActiveGameIfUnfinished();
     cancelRivalPlayback();
     setShowEvolve(false);
     setRivalAlertQueue([]);
@@ -1192,18 +1601,36 @@ export default function App() {
     setGameState(nextState);
     activeGameLogIdRef.current = startGameLogEntry(nextState);
     finalizedGameLogIdRef.current = null;
+    activePlaytestGameIdRef.current = startPlaytestGame(
+      nextState,
+      tutorialEnabled
+    );
+    finalizedPlaytestGameIdRef.current = null;
+    surveyPlaytestGameIdRef.current = null;
+    setShowPostGameSurvey(false);
+    setPlaytestStatusVersion((v) => v + 1);
+    lastActivityAtRef.current = Date.now();
+    turnLoggedForGameOverRef.current = false;
     turnStartTimeRef.current = Date.now();
     turnActionsRef.current = createEmptyPlayerTurnActions();
+    turnPlayerBacteriaRef.current = createEmptyBacteriaEvents();
     setTutorial(createInitialTutorialState());
     lastFocusedTipRef.current = null;
     setSeedDraft(String(nextSeed));
     setSelectedKey(null);
     setResetViewToken((n) => n + 1);
-  }, [cancelRivalPlayback]);
+  }, [abandonActiveGameIfUnfinished, cancelRivalPlayback, tutorialEnabled]);
 
   const handleLoadSeed = useCallback(
     (e: React.FormEvent) => {
       e.preventDefault();
+      const curr = gameStateRef.current;
+      const parsed = Number.parseInt(seedDraft.trim(), 10);
+      if (!Number.isFinite(parsed) || parsed <= 0) {
+        setSeedDraft(String(curr.seed));
+        return;
+      }
+      abandonActiveGameIfUnfinished();
       cancelRivalPlayback();
       setShowEvolve(false);
       setRivalAlertQueue([]);
@@ -1214,12 +1641,6 @@ export default function App() {
       rivalCloseToDomAlertedRef.current = false;
       lastRecordedLogKeyRef.current = '';
       setLogHistory([]);
-      const curr = gameStateRef.current;
-      const parsed = Number.parseInt(seedDraft.trim(), 10);
-      if (!Number.isFinite(parsed) || parsed <= 0) {
-        setSeedDraft(String(curr.seed));
-        return;
-      }
       const nextState = startMatchWithOptions(
         parsed,
         curr.playerMold,
@@ -1230,15 +1651,31 @@ export default function App() {
       setGameState(nextState);
       activeGameLogIdRef.current = startGameLogEntry(nextState);
       finalizedGameLogIdRef.current = null;
+      activePlaytestGameIdRef.current = startPlaytestGame(
+        nextState,
+        tutorialEnabled
+      );
+      finalizedPlaytestGameIdRef.current = null;
+      surveyPlaytestGameIdRef.current = null;
+      setShowPostGameSurvey(false);
+      setPlaytestStatusVersion((v) => v + 1);
+      lastActivityAtRef.current = Date.now();
+      turnLoggedForGameOverRef.current = false;
       turnStartTimeRef.current = Date.now();
       turnActionsRef.current = createEmptyPlayerTurnActions();
+      turnPlayerBacteriaRef.current = createEmptyBacteriaEvents();
       setTutorial(createInitialTutorialState());
       lastFocusedTipRef.current = null;
       setSeedDraft(String(parsed));
       setSelectedKey(null);
       setResetViewToken((n) => n + 1);
     },
-    [seedDraft, cancelRivalPlayback]
+    [
+      seedDraft,
+      abandonActiveGameIfUnfinished,
+      cancelRivalPlayback,
+      tutorialEnabled,
+    ]
   );
 
   const handleFindRival = useCallback(() => {
@@ -1251,10 +1688,34 @@ export default function App() {
 
   const handleClaimSelected = useCallback(() => {
     if (!selectedKey || isRivalTurn) return;
+    notePlayerActivity();
     const current = gameStateRef.current;
     const next = claimHex(current, selectedKey);
     if (next === current) return;
     turnActionsRef.current.claims += 1;
+    const msSinceTurnStart = Math.max(
+      0,
+      Math.round(Date.now() - turnStartTimeRef.current)
+    );
+    appendPlaytestEvents(
+      activePlaytestGameIdRef.current,
+      diffGameStatesForEvents(current, next, {
+        turn: current.turn,
+        actorSide: 'player',
+        msSinceTurnStart,
+      })
+    );
+    recordPlayerAction({
+      turn: current.turn,
+      type: 'claim',
+      key: selectedKey,
+      sugarCost: Math.max(0, current.resources.sugar - next.resources.sugar),
+      moistureCost: Math.max(
+        0,
+        current.resources.moisture - next.resources.moisture
+      ),
+      sporeCost: 0,
+    });
     setGameState(next);
 
     // Tutorial: first claim finishes Tip 3 and triggers Tip 4
@@ -1294,24 +1755,79 @@ export default function App() {
       }
       return updated;
     });
-  }, [selectedKey, isRivalTurn, tutorialEnabled]);
+  }, [
+    selectedKey,
+    isRivalTurn,
+    tutorialEnabled,
+    recordPlayerAction,
+    notePlayerActivity,
+  ]);
 
   const handleConquerSelected = useCallback(() => {
     if (!selectedKey || isRivalTurn) return;
+    notePlayerActivity();
     const current = gameStateRef.current;
     const next = conquerHex(current, selectedKey);
     if (next === current) return;
     turnActionsRef.current.conquests += 1;
+    const msSinceTurnStart = Math.max(
+      0,
+      Math.round(Date.now() - turnStartTimeRef.current)
+    );
+    appendPlaytestEvents(
+      activePlaytestGameIdRef.current,
+      diffGameStatesForEvents(current, next, {
+        turn: current.turn,
+        actorSide: 'player',
+        msSinceTurnStart,
+      })
+    );
+    recordPlayerAction({
+      turn: current.turn,
+      type: 'conquer',
+      key: selectedKey,
+      sugarCost: Math.max(0, current.resources.sugar - next.resources.sugar),
+      moistureCost: Math.max(
+        0,
+        current.resources.moisture - next.resources.moisture
+      ),
+      sporeCost: 0,
+    });
     setGameState(next);
-  }, [selectedKey, isRivalTurn]);
+  }, [selectedKey, isRivalTurn, recordPlayerAction, notePlayerActivity]);
 
   const handleBuildDistrict = useCallback(
     (district: DistrictType) => {
       if (!selectedKey || isRivalTurn) return;
+      notePlayerActivity();
       const current = gameStateRef.current;
       const next = buildDistrict(current, selectedKey, district);
       if (next === current) return;
       turnActionsRef.current.districts += 1;
+      const msSinceTurnStart = Math.max(
+        0,
+        Math.round(Date.now() - turnStartTimeRef.current)
+      );
+      appendPlaytestEvents(
+        activePlaytestGameIdRef.current,
+        diffGameStatesForEvents(current, next, {
+          turn: current.turn,
+          actorSide: 'player',
+          msSinceTurnStart,
+        })
+      );
+      recordPlayerAction({
+        turn: current.turn,
+        type: 'district',
+        key: selectedKey,
+        detail: district,
+        sugarCost: Math.max(0, current.resources.sugar - next.resources.sugar),
+        moistureCost: Math.max(
+          0,
+          current.resources.moisture - next.resources.moisture
+        ),
+        sporeCost: 0,
+      });
       setGameState(next);
 
       // Tutorial: first district finishes Tip 4 and triggers Tip 5 (END TURN)
@@ -1337,20 +1853,64 @@ export default function App() {
         return updated;
       });
     },
-    [selectedKey, isRivalTurn, tutorialEnabled]
+    [
+      selectedKey,
+      isRivalTurn,
+      tutorialEnabled,
+      recordPlayerAction,
+      notePlayerActivity,
+    ]
   );
 
   const handleAttackSelected = useCallback(() => {
     if (!selectedKey || isRivalTurn) return;
+    notePlayerActivity();
     const current = gameStateRef.current;
+    const hadSwarm = current.swarms.some((s) => s.key === selectedKey);
     const next = attackBacteria(current, selectedKey);
     if (next === current) return;
     turnActionsRef.current.attacks += 1;
+    const msSinceTurnStart = Math.max(
+      0,
+      Math.round(Date.now() - turnStartTimeRef.current)
+    );
+    appendPlaytestEvents(
+      activePlaytestGameIdRef.current,
+      diffGameStatesForEvents(current, next, {
+        turn: current.turn,
+        actorSide: 'player',
+        msSinceTurnStart,
+      })
+    );
+
+    const nextSwarmIds = new Set(next.swarms.map((s) => s.id));
+    for (const prevSwarm of current.swarms) {
+      if (!nextSwarmIds.has(prevSwarm.id)) {
+        turnPlayerBacteriaRef.current.swarmsKilled.push('player');
+      }
+    }
+    const nextNestIds = new Set(next.nests.map((n) => n.id));
+    for (const prevNest of current.nests) {
+      if (!nextNestIds.has(prevNest.id)) {
+        turnPlayerBacteriaRef.current.nestsDestroyed.push(prevNest.key);
+      }
+    }
+
+    recordPlayerAction({
+      turn: current.turn,
+      type: 'attack_bacteria',
+      key: selectedKey,
+      detail: hadSwarm ? 'swarm' : 'nest',
+      sugarCost: CONFIG.attackCost,
+      moistureCost: 0,
+      sporeCost: 0,
+    });
     setGameState(next);
-  }, [selectedKey, isRivalTurn]);
+  }, [selectedKey, isRivalTurn, recordPlayerAction, notePlayerActivity]);
 
   const handleToggleSpreadYeast = useCallback(() => {
     if (isRivalTurn || gameStateRef.current.isGameOver) return;
+    notePlayerActivity();
     setSpreadYeastMode((prev) => {
       const next = !prev;
       if (next) {
@@ -1364,16 +1924,37 @@ export default function App() {
       }
       return next;
     });
-  }, [isRivalTurn]);
+  }, [isRivalTurn, notePlayerActivity]);
 
   const handleSelectHex = useCallback(
     (key: string | null) => {
+      notePlayerActivity();
       if (spreadYeastMode) {
         if (key !== null && !isRivalTurn && spreadableYeastKeys.has(key)) {
           const current = gameStateRef.current;
           const next = spreadYeast(current, key);
           if (next !== current) {
             turnActionsRef.current.yeastSpread += 1;
+            const msSinceTurnStart = Math.max(
+              0,
+              Math.round(Date.now() - turnStartTimeRef.current)
+            );
+            appendPlaytestEvents(
+              activePlaytestGameIdRef.current,
+              diffGameStatesForEvents(current, next, {
+                turn: current.turn,
+                actorSide: 'player',
+                msSinceTurnStart,
+              })
+            );
+            recordPlayerAction({
+              turn: current.turn,
+              type: 'yeast',
+              key,
+              sugarCost: CONFIG.yeastSpreadCost,
+              moistureCost: 0,
+              sporeCost: 0,
+            });
             setGameState(next);
             setSpreadYeastMode(false);
             setSelectedKey(null);
@@ -1393,7 +1974,13 @@ export default function App() {
       }
       setSelectedKey(key);
     },
-    [spreadYeastMode, isRivalTurn, spreadableYeastKeys]
+    [
+      spreadYeastMode,
+      isRivalTurn,
+      spreadableYeastKeys,
+      recordPlayerAction,
+      notePlayerActivity,
+    ]
   );
 
   const handleTapRivalAlert = useCallback(
@@ -1420,30 +2007,68 @@ export default function App() {
   const handleBuyTrait = useCallback(
     (trait: TraitId) => {
       if (isRivalTurn) return;
+      notePlayerActivity();
       const current = gameStateRef.current;
       const next = buyTrait(current, trait);
       if (next === current) return;
       turnActionsRef.current.traits += 1;
+      const msSinceTurnStart = Math.max(
+        0,
+        Math.round(Date.now() - turnStartTimeRef.current)
+      );
+      appendPlaytestEvents(
+        activePlaytestGameIdRef.current,
+        diffGameStatesForEvents(current, next, {
+          turn: current.turn,
+          actorSide: 'player',
+          msSinceTurnStart,
+        })
+      );
+      recordPlayerAction({
+        turn: current.turn,
+        type: 'trait',
+        detail: trait,
+        sugarCost: Math.max(0, current.resources.sugar - next.resources.sugar),
+        moistureCost: Math.max(
+          0,
+          current.resources.moisture - next.resources.moisture
+        ),
+        sporeCost: Math.max(0, current.resources.spores - next.resources.spores),
+      });
       setGameState(next);
     },
-    [isRivalTurn]
+    [isRivalTurn, recordPlayerAction, notePlayerActivity]
   );
 
   const handleEndTurn = useCallback(() => {
     const current = gameStateRef.current;
     if (current.isGameOver || isRivalTurn) return;
+    notePlayerActivity();
 
     // Auto-dismiss Tip 5 ("Out of Sugar? END TURN...") once player ends turn
     setTutorial((prev) =>
       prev.activeTip === 5 ? activateFromQueue(prev, current.turn) : prev
     );
 
-    // Capture turn timing & player action counts for the persistent game log
+    // Capture turn timing, player action counts, and end_turn action for the persistent game log
     const completedTurn = current.turn;
     const playerTurnSeconds = (Date.now() - turnStartTimeRef.current) / 1000;
     const actionsSnapshot: PlayerTurnActions = { ...turnActionsRef.current };
+    const playerBacteriaSnapshot: TurnBacteriaEvents =
+      turnPlayerBacteriaRef.current;
     const logId = activeGameLogIdRef.current;
+    const ptId = activePlaytestGameIdRef.current;
+
+    recordPlayerAction({
+      turn: completedTurn,
+      type: 'end_turn',
+      sugarCost: 0,
+      moistureCost: 0,
+      sporeCost: 0,
+    });
+
     turnActionsRef.current = createEmptyPlayerTurnActions();
+    turnPlayerBacteriaRef.current = createEmptyBacteriaEvents();
 
     cancelRivalPlayback();
     setShowEvolve(false);
@@ -1452,8 +2077,47 @@ export default function App() {
 
     // 1. Rival's income, upkeep, and drought first
     const afterRivalStart = applyRivalStartOfTurn(current);
+    if (ptId) {
+      appendPlaytestEvents(
+        ptId,
+        diffGameStatesForEvents(current, afterRivalStart, {
+          turn: completedTurn,
+          actorSide: 'rival',
+        })
+      );
+    }
+
     // 2. Plan all discrete rival AI actions so they animate one by one (~150 ms each)
-    const rivalSteps = planRivalTurnActions(afterRivalStart);
+    const rivalDecisions: RivalActionDecisionRecord[] = [];
+    const rivalSteps = planRivalTurnActions(afterRivalStart, (rec) => {
+      rivalDecisions.push(rec);
+    });
+
+    // Record all rival actions (including top-5 considered candidates) into the game log & playtest log
+    const { actions: rivalActionLogs, bacteria: rivalAttackBacteria } =
+      buildRivalActionLogEntries(
+        completedTurn,
+        afterRivalStart,
+        rivalSteps,
+        rivalDecisions
+      );
+    if (logId && rivalActionLogs.length > 0) {
+      appendGameLogActions(logId, rivalActionLogs);
+    }
+    if (ptId && rivalSteps.length > 0) {
+      for (let i = 0; i < rivalSteps.length; i++) {
+        const prevStep = i === 0 ? afterRivalStart : rivalSteps[i - 1];
+        const nextStep = rivalSteps[i];
+        appendPlaytestEvents(
+          ptId,
+          diffGameStatesForEvents(prevStep, nextStep, {
+            turn: completedTurn,
+            actorSide: 'rival',
+            decision: rivalDecisions[i],
+          })
+        );
+      }
+    }
 
     // 3. Extract big rival events for banners & rival-dotted event log
     const { alerts: rivalAlerts, triggeredCloseToDom } =
@@ -1532,14 +2196,39 @@ export default function App() {
 
       if (!finalRivalState.isGameOver) {
         const finished = finishTurnAfterRival(finalRivalState);
+        const phaseBacteria = extractBacteriaPhaseEvents(
+          finalRivalState,
+          finished
+        );
+        const turnBacteria = mergeBacteriaEvents(
+          mergeBacteriaEvents(playerBacteriaSnapshot, rivalAttackBacteria),
+          phaseBacteria
+        );
+        if (ptId) {
+          appendPlaytestEvents(
+            ptId,
+            diffGameStatesForEvents(finalRivalState, finished, {
+              turn: completedTurn,
+              actorSide: 'bacteria',
+            })
+          );
+          recordPlaytestTurn(ptId, finished, completedTurn, playerTurnSeconds);
+          if (completedTurn % 5 === 0 && !finished.isGameOver) {
+            syncPlaytestAndRefresh(ptId);
+          }
+        }
         if (logId) {
           appendGameLogTurn(
             logId,
             finished,
             completedTurn,
             playerTurnSeconds,
-            actionsSnapshot
+            actionsSnapshot,
+            turnBacteria
           );
+          if (finished.isGameOver) {
+            turnLoggedForGameOverRef.current = true;
+          }
         }
         turnStartTimeRef.current = Date.now();
 
@@ -1566,14 +2255,30 @@ export default function App() {
             ? { ...finished, lastEvent: finalEventText }
             : finished
         );
-      } else if (logId) {
-        appendGameLogTurn(
-          logId,
-          finalRivalState,
-          completedTurn,
-          playerTurnSeconds,
-          actionsSnapshot
-        );
+      } else {
+        if (ptId) {
+          recordPlaytestTurn(
+            ptId,
+            finalRivalState,
+            completedTurn,
+            playerTurnSeconds
+          );
+        }
+        if (logId) {
+          const turnBacteria = mergeBacteriaEvents(
+            playerBacteriaSnapshot,
+            rivalAttackBacteria
+          );
+          appendGameLogTurn(
+            logId,
+            finalRivalState,
+            completedTurn,
+            playerTurnSeconds,
+            actionsSnapshot,
+            turnBacteria
+          );
+        }
+        turnLoggedForGameOverRef.current = true;
       }
       rivalTimersRef.current = [];
       setIsRivalTurn(false);
@@ -1581,7 +2286,13 @@ export default function App() {
     timers.push(finishTid);
 
     rivalTimersRef.current = timers;
-  }, [isRivalTurn, cancelRivalPlayback]);
+  }, [
+    isRivalTurn,
+    cancelRivalPlayback,
+    recordPlayerAction,
+    notePlayerActivity,
+    syncPlaytestAndRefresh,
+  ]);
 
   const handleSkipTurns = useCallback(() => {
     cancelRivalPlayback();
@@ -2273,8 +2984,11 @@ export default function App() {
                 Game log
               </h2>
               <p className="text-[11px] text-slate-400">
-                Last {gameLogEntries.length} recorded{' '}
+                {gameLogEntries.length} recorded{' '}
                 {gameLogEntries.length === 1 ? 'game' : 'games'}
+                {cloudUser
+                  ? ` · Synced (${cloudUser.email ?? 'Google'})`
+                  : ' · Local only'}
               </p>
             </div>
             <button
@@ -2290,7 +3004,9 @@ export default function App() {
           <div className="flex items-center gap-2 border-b border-white/10 bg-white/[0.02] px-4 py-2.5">
             <button
               type="button"
-              onClick={downloadGameLogJson}
+              onClick={() =>
+                downloadGameLogJson(gameLogEntries.slice().reverse())
+              }
               disabled={gameLogEntries.length === 0}
               className="flex-1 rounded-lg border border-white/16 bg-white/8 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-white/14 disabled:cursor-not-allowed disabled:opacity-40"
             >
@@ -2307,6 +3023,34 @@ export default function App() {
           </div>
 
           <div className="flex-1 overflow-y-auto p-3">
+            {!cloudUser && (
+              <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/12 bg-white/[0.03] px-3 py-2">
+                <span className="text-[11px] text-slate-300">
+                  Sign in with Google to view &amp; auto-save cloud games.
+                </span>
+                <button
+                  type="button"
+                  disabled={signingInFromGameLog}
+                  onClick={() => void handleSignInFromGameLog()}
+                  className="rounded-md border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 transition-colors hover:bg-emerald-500/25 disabled:opacity-50"
+                >
+                  {signingInFromGameLog ? 'Signing in…' : 'Sign in with Google'}
+                </button>
+              </div>
+            )}
+            {loadingCloudLogs && (
+              <div className="mb-2.5 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2 text-[11px] text-slate-300">
+                Loading cloud games…
+              </div>
+            )}
+            {cloudLogError && (
+              <div
+                role="alert"
+                className="mb-2.5 rounded-lg border border-rose-400/45 bg-rose-500/15 px-3 py-2 text-xs font-medium text-rose-200"
+              >
+                {cloudLogError}
+              </div>
+            )}
             {gameLogEntries.length === 0 ? (
               <div className="py-10 text-center text-xs text-slate-400">
                 No games logged yet. Start a match to begin recording.
@@ -2329,7 +3073,9 @@ export default function App() {
                       : entry.winner === 'rival'
                         ? `Defeat · ${formatReason(entry.reason)} · T${lastTurn}`
                         : `Draw · T${lastTurn}`
-                    : `Unfinished · T${lastTurn}`;
+                    : entry.reason === 'abandoned'
+                      ? `Abandoned · T${lastTurn}`
+                      : `Unfinished · T${lastTurn}`;
                   const resultClass = entry.finished
                     ? entry.winner === 'player'
                       ? 'text-emerald-300'
@@ -2376,6 +3122,65 @@ export default function App() {
     );
   };
 
+  const renderUploadToast = () => {
+    if (!uploadToast) return null;
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        className={`pointer-events-none fixed bottom-4 right-4 z-50 rounded-xl border px-3.5 py-2 text-xs font-semibold shadow-xl backdrop-blur-md ${
+          uploadToast.kind === 'error'
+            ? 'border-amber-400/40 bg-[#1a1510]/95 text-amber-200'
+            : 'border-emerald-400/35 bg-[#0f1c18]/95 text-emerald-200'
+        }`}
+      >
+        {uploadToast.text}
+      </div>
+    );
+  };
+
+  const renderPlaytestOverlays = () => (
+    <>
+      <TesterConsentModal
+        open={!playtestConsented}
+        onAccept={handleAcceptPlaytestConsent}
+      />
+      <HowToPlayGuide
+        open={playtestConsented && showHowToGuide}
+        isReopen={howToGuideIsReopen}
+        onClose={() => setShowHowToGuide(false)}
+      />
+      <PlaytestPanel
+        visible={playtestConsented}
+        isPlaying={screen === 'playing'}
+        statusVersion={playtestStatusVersion}
+        onOpenGuide={() => {
+          setHowToGuideIsReopen(true);
+          setShowHowToGuide(true);
+        }}
+        onDataDeleted={handlePlaytestDataDeleted}
+        onSyncComplete={() => setPlaytestStatusVersion((v) => v + 1)}
+      />
+      <PostGameSurveyModal
+        open={playtestConsented && showPostGameSurvey}
+        onComplete={handleCompletePostGameSurvey}
+      />
+    </>
+  );
+
+  if (isAdminRoute) {
+    return (
+      <AdminExportPage
+        onExit={() => {
+          if (typeof window !== 'undefined') {
+            window.location.hash = '';
+          }
+          setIsAdminRoute(false);
+        }}
+      />
+    );
+  }
+
   if (screen === 'start') {
     const startMoldDef = getMoldDefinition(selectedPlayerMold);
     return (
@@ -2417,17 +3222,22 @@ export default function App() {
               onLoadState={handleLoadSavedState}
               onSavesChanged={() => setSavesVersion((n) => n + 1)}
               onOpenGameLog={handleOpenGameLog}
+              cloudUser={cloudUser}
               onClose={() => setShowSaves(false)}
             />
           </Suspense>
         )}
         {renderGameLogModal()}
+        {renderUploadToast()}
         {showFieldGuide && (
           <Suspense fallback={null}>
             <LazyFieldGuide
               open={showFieldGuide}
               playerMold={selectedPlayerMold}
               currentMapType={selectedMapType}
+              onTabViewed={(tab) =>
+                recordPlaytestFieldGuideTab(activePlaytestGameIdRef.current, tab)
+              }
               onReopenWelcome={handleReopenWelcome}
               onClose={() => setShowFieldGuide(false)}
             />
@@ -2444,6 +3254,7 @@ export default function App() {
             />
           </Suspense>
         )}
+        {renderPlaytestOverlays()}
       </>
     );
   }
@@ -3625,6 +4436,7 @@ export default function App() {
             onOpenFeedback={() => setShowFeedback(true)}
             onOpenFieldGuide={() => setShowFieldGuide(true)}
             onOpenGameLog={handleOpenGameLog}
+            cloudUser={cloudUser}
             reduceEffects={reduceEffects}
             onToggleReduceEffects={handleToggleReduceEffects}
             onClose={() => setShowSaves(false)}
@@ -3633,6 +4445,7 @@ export default function App() {
       )}
 
       {renderGameLogModal()}
+      {renderUploadToast()}
 
       {/* Victory / Defeat Endgame Panel */}
       {gameState.isGameOver && gameOverSummary && (
@@ -3743,6 +4556,9 @@ export default function App() {
             playerMold={gameState.playerMold}
             currentMapType={gameState.mapType}
             initialTab={fieldGuideInitialTab}
+            onTabViewed={(tab) =>
+              recordPlaytestFieldGuideTab(activePlaytestGameIdRef.current, tab)
+            }
             onReopenWelcome={handleReopenWelcome}
             onClose={() => {
               setShowFieldGuide(false);
@@ -3774,6 +4590,7 @@ export default function App() {
           />
         </Suspense>
       )}
+      {renderPlaytestOverlays()}
     </div>
   );
 }

@@ -20,6 +20,20 @@ import {
   parseImportedSaveJson,
   saveToSlot,
 } from './saves';
+import {
+  getCloudAutoUpload,
+  getUploadQueueCount,
+  retryQueuedGameUploads,
+  setCloudAutoUpload,
+  testCloudSave,
+} from './gameLog';
+import { signInWithGoogle, signOutFromFirebase } from './firebase';
+
+export interface CloudUserInfo {
+  uid: string;
+  email: string | null;
+  displayName: string | null;
+}
 
 interface SaveModalProps {
   open: boolean;
@@ -28,6 +42,7 @@ interface SaveModalProps {
   accentColor: string;
   accentTextColor: string;
   accentContrastText: string;
+  cloudUser?: CloudUserInfo | null;
   onLoadState: (state: GameState, label: string) => void;
   onSavesChanged: () => void;
   onReturnToMenu?: () => void;
@@ -62,6 +77,7 @@ export const SaveModal: React.FC<SaveModalProps> = ({
   accentColor,
   accentTextColor,
   accentContrastText,
+  cloudUser = null,
   onLoadState,
   onSavesChanged,
   onReturnToMenu,
@@ -82,6 +98,19 @@ export const SaveModal: React.FC<SaveModalProps> = ({
     kind: 'ok' | 'error';
     text: string;
   } | null>(null);
+  const [cloudAutoUpload, setCloudAutoUploadState] = useState<boolean>(() =>
+    getCloudAutoUpload()
+  );
+  const [queuedUploads, setQueuedUploads] = useState<number>(() =>
+    getUploadQueueCount()
+  );
+  const [cloudStatus, setCloudStatus] = useState<{
+    kind: 'ok' | 'error';
+    text: string;
+  } | null>(null);
+  const [isAuthBusy, setIsAuthBusy] = useState<boolean>(false);
+  const [isTestingCloud, setIsTestingCloud] = useState<boolean>(false);
+  const [isSyncingQueue, setIsSyncingQueue] = useState<boolean>(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -92,6 +121,12 @@ export const SaveModal: React.FC<SaveModalProps> = ({
     setConfirmOverwriteSlot(null);
     setConfirmDeleteSlot(null);
     setFeedback(null);
+    setCloudAutoUploadState(getCloudAutoUpload());
+    setQueuedUploads(getUploadQueueCount());
+    setCloudStatus(null);
+    setIsAuthBusy(false);
+    setIsTestingCloud(false);
+    setIsSyncingQueue(false);
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -101,6 +136,85 @@ export const SaveModal: React.FC<SaveModalProps> = ({
   }, [open, onClose]);
 
   if (!open) return null;
+
+  const handleToggleCloudAuto = () => {
+    const nextAuto = !cloudAutoUpload;
+    setCloudAutoUpload(nextAuto);
+    setCloudAutoUploadState(nextAuto);
+    setCloudStatus(null);
+  };
+
+  const handleSignIn = async () => {
+    if (isAuthBusy) return;
+    setIsAuthBusy(true);
+    setCloudStatus(null);
+    try {
+      await signInWithGoogle();
+      setCloudStatus({ kind: 'ok', text: 'Signed in to Firebase ✓' });
+      const { uploadedCount } = await retryQueuedGameUploads();
+      setQueuedUploads(getUploadQueueCount());
+      if (uploadedCount > 0) {
+        setCloudStatus({
+          kind: 'ok',
+          text: `Signed in and synced ${uploadedCount} queued ${uploadedCount === 1 ? 'game' : 'games'} ✓`,
+        });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Sign-in cancelled';
+      setCloudStatus({ kind: 'error', text: msg });
+    } finally {
+      setIsAuthBusy(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    if (isAuthBusy) return;
+    setIsAuthBusy(true);
+    setCloudStatus(null);
+    try {
+      await signOutFromFirebase();
+      setCloudStatus({ kind: 'ok', text: 'Signed out.' });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Sign-out failed';
+      setCloudStatus({ kind: 'error', text: msg });
+    } finally {
+      setIsAuthBusy(false);
+    }
+  };
+
+  const handleTestCloudSave = async () => {
+    if (isTestingCloud) return;
+    setIsTestingCloud(true);
+    setCloudStatus(null);
+    const result = await testCloudSave();
+    setIsTestingCloud(false);
+    setCloudStatus({
+      kind: result.ok ? 'ok' : 'error',
+      text: result.message,
+    });
+  };
+
+  const handleSyncQueued = async () => {
+    if (isSyncingQueue) return;
+    setIsSyncingQueue(true);
+    setCloudStatus(null);
+    const { uploadedCount, failedCount } = await retryQueuedGameUploads();
+    setQueuedUploads(getUploadQueueCount());
+    setIsSyncingQueue(false);
+    if (failedCount > 0) {
+      setCloudStatus({
+        kind: 'error',
+        text: `Synced ${uploadedCount}, ${failedCount} failed — will retry.`,
+      });
+    } else if (uploadedCount > 0) {
+      setCloudStatus({
+        kind: 'ok',
+        text: `Synced ${uploadedCount} queued ${uploadedCount === 1 ? 'game' : 'games'} ✓`,
+      });
+    } else {
+      setCloudStatus({ kind: 'ok', text: 'All games are up to date.' });
+    }
+  };
 
   const refreshStore = () => {
     setStore(loadSaveStore());
@@ -322,39 +436,156 @@ export const SaveModal: React.FC<SaveModalProps> = ({
             </div>
           )}
 
-          {mode === 'ingame' && onToggleReduceEffects && (
-            <section className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#151b28] px-3 py-2.5">
-              <div className="min-w-0">
-                <div className="text-xs font-semibold text-slate-100">
-                  Reduce effects
+          {/* Settings: Reduce effects + GitHub auto-upload */}
+          <section className="flex flex-col gap-2">
+            <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+              Settings
+            </h3>
+
+            {mode === 'ingame' && onToggleReduceEffects && (
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#151b28] px-3 py-2.5">
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-slate-100">
+                    Reduce effects
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    Turns off ambient spores, breathing, and water shimmer to save battery.
+                  </div>
                 </div>
-                <div className="text-[11px] text-slate-400">
-                  Turns off ambient spores, breathing, and water shimmer to save battery.
-                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={reduceEffects}
+                  onClick={() => onToggleReduceEffects(!reduceEffects)}
+                  className="relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors"
+                  style={{
+                    backgroundColor: reduceEffects
+                      ? accentColor
+                      : 'rgba(255, 255, 255, 0.12)',
+                    borderColor: reduceEffects
+                      ? accentColor
+                      : 'rgba(255, 255, 255, 0.2)',
+                  }}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                      reduceEffects ? 'translate-x-5.5' : 'translate-x-0.5'
+                    }`}
+                  />
+                </button>
               </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={reduceEffects}
-                onClick={() => onToggleReduceEffects(!reduceEffects)}
-                className="relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors"
-                style={{
-                  backgroundColor: reduceEffects
-                    ? accentColor
-                    : 'rgba(255, 255, 255, 0.12)',
-                  borderColor: reduceEffects
-                    ? accentColor
-                    : 'rgba(255, 255, 255, 0.2)',
-                }}
-              >
-                <span
-                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
-                    reduceEffects ? 'translate-x-5.5' : 'translate-x-0.5'
+            )}
+
+            <div className="flex flex-col gap-2.5 rounded-xl border border-white/10 bg-[#151b28] px-3 py-2.5">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-slate-100">
+                    Cloud game log (Firebase)
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    Saves completed and abandoned games automatically — no token needed.
+                    {queuedUploads > 0
+                      ? ` ${queuedUploads} queued to sync.`
+                      : ''}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-label="Save games to cloud automatically"
+                  aria-checked={cloudAutoUpload}
+                  onClick={handleToggleCloudAuto}
+                  className="relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors"
+                  style={{
+                    backgroundColor: cloudAutoUpload
+                      ? accentColor
+                      : 'rgba(255, 255, 255, 0.12)',
+                    borderColor: cloudAutoUpload
+                      ? accentColor
+                      : 'rgba(255, 255, 255, 0.2)',
+                  }}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                      cloudAutoUpload ? 'translate-x-5.5' : 'translate-x-0.5'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {cloudUser ? (
+                <div className="flex flex-col gap-2">
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#0d111a] px-2.5 py-1.5">
+                    <div className="min-w-0 truncate text-[11px] text-emerald-300">
+                      Signed in as{' '}
+                      <span className="font-semibold text-slate-100">
+                        {cloudUser.email || cloudUser.displayName || 'Google user'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleSignOut()}
+                      disabled={isAuthBusy}
+                      className="shrink-0 rounded border border-white/12 bg-white/5 px-2 py-0.5 text-[10px] font-semibold text-slate-300 transition-colors hover:border-white/25 hover:text-white disabled:opacity-50"
+                    >
+                      Sign out
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleTestCloudSave()}
+                      disabled={isTestingCloud}
+                      className="rounded-lg border border-white/16 bg-white/8 px-3 py-1.5 text-xs font-semibold text-slate-100 transition-colors hover:bg-white/14 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {isTestingCloud ? 'Testing…' : 'Test cloud save'}
+                    </button>
+                    {queuedUploads > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => void handleSyncQueued()}
+                        disabled={isSyncingQueue}
+                        className="rounded-lg border border-white/16 bg-white/6 px-3 py-1.5 text-xs font-semibold text-slate-100 transition-colors hover:bg-white/12 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {isSyncingQueue
+                          ? 'Syncing…'
+                          : `Sync queued (${queuedUploads})`}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="flex items-center gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleSignIn()}
+                    disabled={isAuthBusy}
+                    className="rounded-lg px-3.5 py-1.5 text-xs font-bold tracking-wide transition-all hover:brightness-110 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
+                    style={{
+                      backgroundColor: accentColor,
+                      color: accentContrastText,
+                    }}
+                  >
+                    {isAuthBusy ? 'Signing in…' : 'Sign in with Google'}
+                  </button>
+                </div>
+              )}
+
+              {cloudStatus && (
+                <div
+                  role="status"
+                  className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-medium ${
+                    cloudStatus.kind === 'error'
+                      ? 'border-rose-400/45 bg-rose-500/15 text-rose-200'
+                      : 'border-emerald-400/35 bg-emerald-500/12 text-emerald-200'
                   }`}
-                />
-              </button>
-            </section>
-          )}
+                >
+                  {cloudStatus.text}
+                </div>
+              )}
+            </div>
+          </section>
 
           {/* Autosave Slot */}
           <section className="flex flex-col gap-1.5">
@@ -558,10 +789,10 @@ export const SaveModal: React.FC<SaveModalProps> = ({
         </div>
 
         {/* Footer */}
-        {mode === 'ingame' && (
+        {(mode === 'ingame' || onOpenGameLog) && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 bg-[#0e131e] px-4 py-2.5">
             <div className="flex flex-wrap items-center gap-2">
-              {onOpenFeedback && (
+              {mode === 'ingame' && onOpenFeedback && (
                 <button
                   type="button"
                   onClick={() => {
@@ -578,7 +809,7 @@ export const SaveModal: React.FC<SaveModalProps> = ({
                   Feedback
                 </button>
               )}
-              {onOpenFieldGuide && (
+              {mode === 'ingame' && onOpenFieldGuide && (
                 <button
                   type="button"
                   onClick={() => {
@@ -602,7 +833,7 @@ export const SaveModal: React.FC<SaveModalProps> = ({
                   Game log
                 </button>
               )}
-              {onReturnToMenu && (
+              {mode === 'ingame' && onReturnToMenu && (
                 <button
                   type="button"
                   onClick={() => {

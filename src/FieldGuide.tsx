@@ -45,6 +45,7 @@ interface FieldGuideProps {
   playerMold: MoldId;
   currentMapType: MapTypeId;
   initialTab?: GuideTabId;
+  onTabViewed?: (tab: GuideTabId) => void;
   onReopenWelcome: () => void;
   onClose: () => void;
 }
@@ -345,11 +346,14 @@ export const FieldGuide: React.FC<FieldGuideProps> = ({
   playerMold,
   currentMapType,
   initialTab,
+  onTabViewed,
   onReopenWelcome,
   onClose,
 }) => {
   const [activeTab, setActiveTab] = useState<GuideTabId>(initialTab ?? 'what');
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
+  const onTabViewedRef = useRef(onTabViewed);
+  onTabViewedRef.current = onTabViewed;
   const moldDef = getMoldDefinition(playerMold);
 
   useEffect(() => {
@@ -357,6 +361,11 @@ export const FieldGuide: React.FC<FieldGuideProps> = ({
       setActiveTab(initialTab);
     }
   }, [open, initialTab]);
+
+  useEffect(() => {
+    if (!open) return;
+    onTabViewedRef.current?.(activeTab);
+  }, [open, activeTab]);
 
   useEffect(() => {
     if (!open) return;

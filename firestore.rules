@@ -1,0 +1,240 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwnerAdmin() {
+      return isVerifiedUser() &&
+        request.auth.token.email == 'eilamshahaf@gmail.com';
+    }
+
+    function isValidId(id) {
+      return id is string &&
+        id.size() >= 1 &&
+        id.size() <= 128 &&
+        id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidWriteKey(val) {
+      return val is string &&
+        val.size() >= 16 &&
+        val.size() <= 64 &&
+        val.matches('^[a-fA-F0-9]+$');
+    }
+
+    function isValidScorePair(pair) {
+      return pair is map &&
+        pair.keys().hasAll(['player', 'rival']) &&
+        pair.keys().hasOnly(['player', 'rival']) &&
+        pair.player is number &&
+        pair.rival is number;
+    }
+
+    function isValidPlaytestGame(data, docId) {
+      return data.keys().hasAll([
+          'schema',
+          'testerCode',
+          'gameId',
+          'writeKey',
+          'updatedAt',
+          'finished',
+          'version',
+          'json'
+        ]) &&
+        data.keys().hasOnly([
+          'schema',
+          'testerCode',
+          'gameId',
+          'writeKey',
+          'updatedAt',
+          'finished',
+          'version',
+          'json'
+        ]) &&
+        data.schema == 'moldcity-playtest-v1' &&
+        isBoundedString(data.testerCode, 2, 32) &&
+        data.testerCode.matches('^[a-zA-Z0-9_\\-]+$') &&
+        isBoundedString(data.gameId, 1, 80) &&
+        data.gameId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        docId == data.testerCode + '_' + data.gameId &&
+        isValidWriteKey(data.writeKey) &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time &&
+        data.finished is bool &&
+        isBoundedString(data.version, 1, 64) &&
+        data.json is string &&
+        data.json.size() >= 2 &&
+        data.json.size() < 1000000;
+    }
+
+    function isValidGameLog(data, gameId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerUid',
+          'startedAt',
+          'buildVersion',
+          'map',
+          'playerMold',
+          'rivalMold',
+          'difficulty',
+          'seed',
+          'balanceConfig',
+          'initialMap',
+          'turns',
+          'actions',
+          'finished',
+          'uploadedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'ownerUid',
+          'startedAt',
+          'buildVersion',
+          'map',
+          'playerMold',
+          'rivalMold',
+          'difficulty',
+          'seed',
+          'balanceConfig',
+          'initialMap',
+          'turns',
+          'actions',
+          'finished',
+          'uploadedAt',
+          'winner',
+          'reason',
+          'endTurn',
+          'endedAt',
+          'finalSpores',
+          'finalHexes',
+          'totalMinutes'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == gameId &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        isBoundedString(data.startedAt, 10, 40) &&
+        isBoundedString(data.buildVersion, 1, 64) &&
+        isBoundedString(data.map, 1, 40) &&
+        isBoundedString(data.playerMold, 1, 40) &&
+        isBoundedString(data.rivalMold, 1, 40) &&
+        data.difficulty in ['easy', 'normal', 'hard'] &&
+        data.seed is number &&
+        data.balanceConfig is map &&
+        data.initialMap is map &&
+        data.turns is list &&
+        data.turns.size() <= 200 &&
+        (data.turns.size() == 0 || data.turns[0] is map) &&
+        data.actions is list &&
+        data.actions.size() <= 2500 &&
+        (data.actions.size() == 0 || data.actions[0] is map) &&
+        data.finished is bool &&
+        data.uploadedAt is timestamp &&
+        data.uploadedAt == request.time &&
+        (!('winner' in data) || data.winner in ['player', 'rival', 'draw']) &&
+        (!('reason' in data) || isBoundedString(data.reason, 1, 64)) &&
+        (!('endTurn' in data) || data.endTurn is number) &&
+        (!('endedAt' in data) || isBoundedString(data.endedAt, 10, 40)) &&
+        (!('finalSpores' in data) || isValidScorePair(data.finalSpores)) &&
+        (!('finalHexes' in data) || isValidScorePair(data.finalHexes)) &&
+        (!('totalMinutes' in data) || data.totalMinutes is number);
+    }
+
+    function isValidCloudPing(data) {
+      return data.keys().hasAll(['ownerUid', 'buildVersion', 'createdAt']) &&
+        data.keys().hasOnly(['ownerUid', 'buildVersion', 'createdAt']) &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        isBoundedString(data.buildVersion, 1, 64) &&
+        data.createdAt is timestamp &&
+        data.createdAt == request.time;
+    }
+
+    // Public playtest games: anonymous testers create/update their own match with a per-game writeKey;
+    // only the verified project owner can read; deletes are forbidden.
+    match /games/{gameId} {
+      allow get: if isOwnerAdmin() && isValidId(gameId);
+
+      allow list: if isOwnerAdmin();
+
+      allow create: if isValidId(gameId) &&
+        isValidPlaytestGame(incoming(), gameId);
+
+      allow update: if isValidId(gameId) &&
+        existing().writeKey == incoming().writeKey &&
+        existing().schema == incoming().schema &&
+        existing().testerCode == incoming().testerCode &&
+        existing().gameId == incoming().gameId &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'updatedAt',
+          'finished',
+          'version',
+          'json'
+        ]) &&
+        isValidPlaytestGame(incoming(), gameId);
+
+      allow delete: if false;
+    }
+
+    match /gameLogs/{gameId} {
+      allow get: if isVerifiedUser() &&
+        isValidId(gameId) &&
+        existing().ownerUid == request.auth.uid;
+
+      allow list: if isVerifiedUser() &&
+        existing().ownerUid == request.auth.uid;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(gameId) &&
+        isValidGameLog(incoming(), gameId);
+
+      allow update: if false;
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(gameId) &&
+        existing().ownerUid == request.auth.uid;
+    }
+
+    match /cloudPings/{pingId} {
+      allow get: if isVerifiedUser() &&
+        isValidId(pingId) &&
+        existing().ownerUid == request.auth.uid;
+
+      allow list: if false;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(pingId) &&
+        isValidCloudPing(incoming());
+
+      allow update: if false;
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(pingId) &&
+        existing().ownerUid == request.auth.uid;
+    }
+  }
+}

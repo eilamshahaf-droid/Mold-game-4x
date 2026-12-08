@@ -69,13 +69,34 @@ interface PlannedConquestInfo {
   unlockableByLeech: boolean;
 }
 
-type CandidateActionKind =
+export type CandidateActionKind =
   | 'conquer'
   | 'claim'
   | 'build'
   | 'buy_trait'
   | 'attack'
   | 'raise_yeast';
+
+export interface RivalCandidateDecisionSummary {
+  kind: CandidateActionKind;
+  tieKey: string;
+  score: number;
+  sugarCost: number;
+  chosen?: boolean;
+}
+
+export interface RivalActionDecisionRecord {
+  stepIndex: number;
+  chosen: {
+    kind: CandidateActionKind;
+    tieKey: string;
+    score: number;
+    sugarCost: number;
+  };
+  considered: RivalCandidateDecisionSummary[];
+}
+
+export type RivalDecisionCollector = (record: RivalActionDecisionRecord) => void;
 
 interface CandidateAction {
   kind: CandidateActionKind;
@@ -1678,7 +1699,10 @@ function generateAttackCandidates(
  * Returns one GameState snapshot per action so the UI can play them back smoothly
  * or apply them instantaneously.
  */
-export function planRivalTurnActions(stateAfterRivalStart: GameState): GameState[] {
+export function planRivalTurnActions(
+  stateAfterRivalStart: GameState,
+  onDecision?: RivalDecisionCollector
+): GameState[] {
   const steps: GameState[] = [];
   let current = stateAfterRivalStart;
   let guard = 0;
@@ -1790,6 +1814,36 @@ export function planRivalTurnActions(stateAfterRivalStart: GameState): GameState
     if (next === current) {
       // Safeguard against a no-op action stalling the loop
       break;
+    }
+
+    if (onDecision) {
+      const top5 = eligible.slice(0, 5);
+      const considered: RivalCandidateDecisionSummary[] = top5.map((cand) => ({
+        kind: cand.kind,
+        tieKey: cand.tieKey,
+        score: Math.round(cand.score * 100) / 100,
+        sugarCost: cand.sugarCost,
+        ...(cand === chosen ? { chosen: true } : {}),
+      }));
+      if (!top5.includes(chosen)) {
+        considered.push({
+          kind: chosen.kind,
+          tieKey: chosen.tieKey,
+          score: Math.round(chosen.score * 100) / 100,
+          sugarCost: chosen.sugarCost,
+          chosen: true,
+        });
+      }
+      onDecision({
+        stepIndex: steps.length,
+        chosen: {
+          kind: chosen.kind,
+          tieKey: chosen.tieKey,
+          score: Math.round(chosen.score * 100) / 100,
+          sugarCost: chosen.sugarCost,
+        },
+        considered,
+      });
     }
 
     if (chosen.kind === 'attack') {
