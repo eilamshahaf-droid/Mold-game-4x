@@ -77,7 +77,9 @@ import {
   recordPlaytestNotice,
   recordPlaytestRaceBarTap,
   recordPlaytestTurn,
+  recordPlaytestTutorialAutoHelped,
   recordPlaytestTutorialSkipped,
+  recordPlaytestTutorialStepSkipped,
   recordPlaytestTutorialTip,
   recordPlaytestTutorialWrongTap,
   resumeOrStartPlaytestGame,
@@ -99,6 +101,7 @@ import {
   GuidedStepNumber,
   GuidedTutorialOverlay,
   SugarIncomeFlight,
+  formatTouchVerb,
 } from './GuidedTutorial';
 import { EndTurnNudgeModal, WinConditionsModal } from './EndTurnNudgeModal';
 import { GeneratedMap, generateMap, generateRandomSeed } from './mapgen';
@@ -727,6 +730,7 @@ export default function App() {
     'end_turn'
   );
   const [guidedShakeToken, setGuidedShakeToken] = useState<number>(0);
+  const [guidedWrongTapsOnStep, setGuidedWrongTapsOnStep] = useState<number>(0);
   const [happyBurst, setHappyBurst] = useState<AlertPulseTarget | null>(null);
   const [guidedToast, setGuidedToast] = useState<string | null>(null);
   const [sugarFlightAmount, setSugarFlightAmount] = useState<number | null>(
@@ -925,6 +929,7 @@ export default function App() {
     const step = guidedStepRef.current;
     if (step === null) return;
     setGuidedShakeToken((n) => n + 1);
+    setGuidedWrongTapsOnStep((n) => n + 1);
     recordPlaytestTutorialWrongTap(
       activePlaytestGameIdRef.current,
       `step_${step}`
@@ -1970,13 +1975,18 @@ export default function App() {
       return targets.length > 0 ? new Set(targets) : EMPTY_KEY_SET;
     }
     if (selectedHex.owner === 'rival') {
-      const info = getAttackerPressure(gameState.hexes, 'player', selectedHex);
+      const info = getAttackerPressure(
+        gameState.hexes,
+        'player',
+        selectedHex,
+        gameState.difficulty
+      );
       return info.sourceKeys.length > 0
         ? new Set(info.sourceKeys)
         : EMPTY_KEY_SET;
     }
     return EMPTY_KEY_SET;
-  }, [gameState.hexes, gameState.isGameOver, selectedHex]);
+  }, [gameState.hexes, gameState.difficulty, gameState.isGameOver, selectedHex]);
 
   const selectedCanKillEnemyYeast =
     selectedHex !== null &&
@@ -2150,10 +2160,6 @@ export default function App() {
       triggerGuidedWrongTap();
       return;
     }
-    if (step === 1 && step1TargetKey && selectedKey !== step1TargetKey) {
-      triggerGuidedWrongTap();
-      return;
-    }
     notePlayerActivity();
     const current = gameStateRef.current;
     const next = claimHex(current, selectedKey);
@@ -2241,7 +2247,6 @@ export default function App() {
   }, [
     selectedKey,
     isRivalTurn,
-    step1TargetKey,
     step2ClaimsDone,
     recordPlayerAction,
     notePlayerActivity,
@@ -2298,10 +2303,6 @@ export default function App() {
       if (!selectedKey || isRivalTurn) return;
       const step = guidedStepRef.current;
       if (step !== null && step !== 4) {
-        triggerGuidedWrongTap();
-        return;
-      }
-      if (step === 4 && step4TargetKey && selectedKey !== step4TargetKey) {
         triggerGuidedWrongTap();
         return;
       }
@@ -2366,7 +2367,6 @@ export default function App() {
     [
       selectedKey,
       isRivalTurn,
-      step4TargetKey,
       recordPlayerAction,
       notePlayerActivity,
       triggerGuidedWrongTap,
@@ -2498,15 +2498,7 @@ export default function App() {
       notePlayerActivity();
       const step = guidedStepRef.current;
       if (step !== null) {
-        if (step === 1) {
-          if (key !== null && key === step1TargetKey) {
-            setSelectedKey(key);
-          } else {
-            triggerGuidedWrongTap();
-          }
-          return;
-        }
-        if (step === 2 || step === 5) {
+        if (step === 1 || step === 2 || step === 5) {
           if (key !== null && affordableClaimableKeys.has(key)) {
             setSelectedKey(key);
           } else {
@@ -2515,7 +2507,10 @@ export default function App() {
           return;
         }
         if (step === 4) {
-          if (key !== null && key === step4TargetKey) {
+          if (
+            key !== null &&
+            canBuildDistrictOnHex(gameStateRef.current, key)
+          ) {
             setSelectedKey(key);
           } else {
             triggerGuidedWrongTap();
@@ -2600,8 +2595,6 @@ export default function App() {
       activeYeastStrain,
       isRivalTurn,
       spreadableYeastKeys,
-      step1TargetKey,
-      step4TargetKey,
       affordableClaimableKeys,
       recordPlayerAction,
       notePlayerActivity,
@@ -3060,6 +3053,168 @@ export default function App() {
     setIsFirstGame(false);
     setGuidedStep(null);
   }, []);
+
+  // Reset per-step wrong-tap counter whenever the player moves to a new step or makes progress
+  useEffect(() => {
+    setGuidedWrongTapsOnStep(0);
+  }, [guidedStep, step6Phase, step2ClaimsDone, ownedCount]);
+
+  const handleGuidedShowMe = useCallback(() => {
+    const step = guidedStepRef.current;
+    if (step === null) return;
+    notePlayerActivity();
+    recordPlaytestTutorialAutoHelped(
+      activePlaytestGameIdRef.current,
+      `step_${step}`
+    );
+    const current = gameStateRef.current;
+
+    const selectAndFocusHex = (key: string | null) => {
+      if (!key) return false;
+      const hex = current.hexes.get(key);
+      if (!hex) return false;
+      setSelectedKey(key);
+      setFocusTarget((prev) => ({
+        coord: { q: hex.q, r: hex.r },
+        token: (prev?.token ?? 0) + 1,
+      }));
+      return true;
+    };
+
+    if (step === 1) {
+      const target =
+        step1TargetKey ??
+        findCheapestClaimableKey(current, affordableClaimableKeys) ??
+        Array.from(affordableClaimableKeys)[0] ??
+        null;
+      if (selectAndFocusHex(target)) {
+        showGuidedToastMessage(
+          formatTouchVerb('Hex selected! Now tap CLAIM below.', isTouchDevice)
+        );
+      }
+      return;
+    }
+
+    if (step === 2 || step === 5) {
+      const target =
+        findCheapestClaimableKey(current, affordableClaimableKeys) ??
+        Array.from(affordableClaimableKeys)[0] ??
+        null;
+      if (selectAndFocusHex(target)) {
+        showGuidedToastMessage(
+          formatTouchVerb('Hex selected! Now tap CLAIM below.', isTouchDevice)
+        );
+      }
+      return;
+    }
+
+    if (step === 4) {
+      let target: string | null =
+        step4TargetKey && canBuildDistrictOnHex(current, step4TargetKey)
+          ? step4TargetKey
+          : null;
+      if (!target) {
+        for (const h of current.hexes.values()) {
+          if (canBuildDistrictOnHex(current, h.key)) {
+            target = h.key;
+            break;
+          }
+        }
+      }
+      if (selectAndFocusHex(target)) {
+        showGuidedToastMessage(
+          formatTouchVerb(
+            'Hex selected! Pick a building from the menu below.',
+            isTouchDevice
+          )
+        );
+      }
+      return;
+    }
+
+    if (step === 3 || (step === 6 && step6PhaseRef.current === 'end_turn')) {
+      setSelectedKey(null);
+      endTurnBtnRef.current?.focus();
+      showGuidedToastMessage(
+        formatTouchVerb('Tap END TURN at the bottom right!', isTouchDevice)
+      );
+    }
+  }, [
+    step1TargetKey,
+    step4TargetKey,
+    affordableClaimableKeys,
+    isTouchDevice,
+    notePlayerActivity,
+    showGuidedToastMessage,
+  ]);
+
+  const handleGuidedSkipStep = useCallback(() => {
+    const step = guidedStepRef.current;
+    if (step === null) return;
+    notePlayerActivity();
+    const ptId = activePlaytestGameIdRef.current;
+    recordPlaytestTutorialStepSkipped(ptId, `step_${step}`);
+    setSelectedKey(null);
+    const current = gameStateRef.current;
+    const remAff = getAffordableClaimableKeys(
+      current,
+      getClaimableHexKeys(current)
+    );
+
+    if (step === 1) {
+      if (remAff.size > 0) {
+        setStep2ClaimsDone(0);
+        setGuidedStep(2);
+        startPlaytestTutorialStep(ptId, 'step_2');
+      } else {
+        setGuidedStep(3);
+        startPlaytestTutorialStep(ptId, 'step_3');
+      }
+      return;
+    }
+    if (step === 2) {
+      setGuidedStep(3);
+      startPlaytestTutorialStep(ptId, 'step_3');
+      return;
+    }
+    if (step === 3) {
+      if (findStep4BuildableKey(current)) {
+        setGuidedStep(4);
+        startPlaytestTutorialStep(ptId, 'step_4');
+      } else if (remAff.size > 0) {
+        setGuidedStep(5);
+        startPlaytestTutorialStep(ptId, 'step_5');
+      } else {
+        setStep6Phase('end_turn');
+        setGuidedStep(6);
+        startPlaytestTutorialStep(ptId, 'step_6');
+      }
+      return;
+    }
+    if (step === 4) {
+      if (remAff.size > 0) {
+        setGuidedStep(5);
+        startPlaytestTutorialStep(ptId, 'step_5');
+      } else {
+        setStep6Phase('end_turn');
+        setGuidedStep(6);
+        startPlaytestTutorialStep(ptId, 'step_6');
+      }
+      return;
+    }
+    if (step === 5) {
+      setStep6Phase('end_turn');
+      setGuidedStep(6);
+      startPlaytestTutorialStep(ptId, 'step_6');
+      return;
+    }
+    if (step === 6) {
+      setGuidedStep(7);
+      startPlaytestTutorialStep(ptId, 'step_7');
+      return;
+    }
+    handleFinishStep7();
+  }, [notePlayerActivity, handleFinishStep7]);
 
   const handleRaceBarClick = useCallback(() => {
     const step = guidedStepRef.current;
@@ -3833,7 +3988,7 @@ export default function App() {
       if (h) targetHexCoords = [{ q: h.q, r: h.r }];
       hexSelected =
         selectedKey !== null &&
-        selectedKey === step1TargetKey &&
+        affordableClaimableKeys.has(selectedKey) &&
         selectedCanClaim;
       if (hexSelected) targetDomRef = claimBtnRef;
     } else if (guidedStep === 2 || guidedStep === 5) {
@@ -3849,10 +4004,7 @@ export default function App() {
       targetHexKey = step4TargetKey;
       const h = step4TargetKey ? gameState.hexes.get(step4TargetKey) : null;
       if (h) targetHexCoords = [{ q: h.q, r: h.r }];
-      hexSelected =
-        selectedKey !== null &&
-        selectedKey === step4TargetKey &&
-        selectedCanBuild;
+      hexSelected = selectedKey !== null && selectedCanBuild;
       if (hexSelected) targetDomRef = buildGridRef;
     } else if (guidedStep === 6) {
       targetDomRef =
@@ -3870,12 +4022,15 @@ export default function App() {
       isFirstGame,
       isTouchDevice,
       shakeToken: guidedShakeToken,
+      wrongTapsOnStep: guidedWrongTapsOnStep,
+      stepProgressKey: `${guidedStep}:${step6Phase}:${step2ClaimsDone}:${ownedCount}`,
     };
   }, [
     screen,
     guidedStep,
     step6Phase,
     step2ClaimsDone,
+    ownedCount,
     showMatchBanner,
     isRivalTurn,
     gameState.isGameOver,
@@ -3892,6 +4047,7 @@ export default function App() {
     isFirstGame,
     isTouchDevice,
     guidedShakeToken,
+    guidedWrongTapsOnStep,
   ]);
 
   // Wide-screen floating action card positioned right next to the selected hex
@@ -5448,6 +5604,8 @@ export default function App() {
           onContinueStep6={handleContinueStep6}
           onFinishStep7={handleFinishStep7}
           onSkipTutorial={handleSkipTutorial}
+          onShowMe={handleGuidedShowMe}
+          onSkipStep={handleGuidedSkipStep}
         />
       )}
 

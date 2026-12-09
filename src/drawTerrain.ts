@@ -8,14 +8,32 @@ import {
 
 export const SQRT3 = Math.sqrt(3);
 
-// Offscreen canvas world coverage dynamically sized for CONFIG.mapRadius with generous shadow margin
+// Offscreen canvas world coverage dynamically sized for CONFIG.mapRadius with generous shadow margin.
+// Kept safely under 2048x2048 so mobile GPUs allocate a single hardware texture without tiling/OOM.
 export const TERRAIN_WORLD_HALF = Math.ceil(
   (CONFIG.mapRadius + 2.2) * SQRT3 * CONFIG.hexSize
 );
-export const TERRAIN_PIXEL_SCALE = 1.25;
+export const TERRAIN_PIXEL_SCALE = 1.05;
 export const TERRAIN_CANVAS_SIZE = Math.round(
   TERRAIN_WORLD_HALF * 2 * TERRAIN_PIXEL_SCALE
 );
+const STRATEGIC_TERRAIN_PIXEL_SCALE = 0.52;
+const STRATEGIC_TERRAIN_CANVAS_SIZE = Math.round(
+  TERRAIN_WORLD_HALF * 2 * STRATEGIC_TERRAIN_PIXEL_SCALE
+);
+
+/**
+ * Releases a temporary offscreen canvas's GPU/RAM backing store immediately.
+ */
+export function releaseCanvas(canvas: HTMLCanvasElement | null | undefined): void {
+  if (!canvas) return;
+  try {
+    canvas.width = 0;
+    canvas.height = 0;
+  } catch {
+    // Ignore read-only/mock canvas environments
+  }
+}
 
 // Unit pointy-top hex corners (angles -30, 30, 90, 150, 210, 270 deg)
 export const UNIT_CORNERS: ReadonlyArray<{ x: number; y: number }> = Array.from(
@@ -1604,8 +1622,18 @@ export interface TerrainRenderOptions {
   lowDetail?: boolean;
 }
 
-const MAX_TERRAIN_CACHE_ENTRIES = 4;
+const MAX_TERRAIN_CACHE_ENTRIES = 2;
 const terrainCanvasCache = new Map<string, HTMLCanvasElement>();
+
+/**
+ * Drops all cached offscreen terrain canvases (used on GPU context loss/restore).
+ */
+export function clearTerrainCanvasCache(): void {
+  for (const canvas of terrainCanvasCache.values()) {
+    releaseCanvas(canvas);
+  }
+  terrainCanvasCache.clear();
+}
 
 /**
  * Returns a cached offscreen terrain canvas for this map & detail level,
@@ -1618,11 +1646,14 @@ export function getCachedTerrainCanvas(
   const lowDetail = options.lowDetail ?? false;
   const cacheKey = `${computeTerrainSignature(hexes)}:${lowDetail ? 'low' : 'full'}`;
   const existing = terrainCanvasCache.get(cacheKey);
-  if (existing) {
+  if (existing && existing.width > 0 && existing.height > 0) {
     // Refresh LRU order
     terrainCanvasCache.delete(cacheKey);
     terrainCanvasCache.set(cacheKey, existing);
     return existing;
+  }
+  if (existing) {
+    terrainCanvasCache.delete(cacheKey);
   }
 
   const built = renderStaticTerrainCanvas(hexes, { lowDetail });
@@ -1649,9 +1680,11 @@ export function renderStaticTerrainCanvas(
   options: TerrainRenderOptions = {}
 ): HTMLCanvasElement {
   const lowDetail = options.lowDetail ?? false;
+  const pixelScale = lowDetail ? STRATEGIC_TERRAIN_PIXEL_SCALE : TERRAIN_PIXEL_SCALE;
+  const canvasSize = lowDetail ? STRATEGIC_TERRAIN_CANVAS_SIZE : TERRAIN_CANVAS_SIZE;
   const canvas = document.createElement('canvas');
-  canvas.width = TERRAIN_CANVAS_SIZE;
-  canvas.height = TERRAIN_CANVAS_SIZE;
+  canvas.width = canvasSize;
+  canvas.height = canvasSize;
   const ctx = canvas.getContext('2d');
   if (!ctx) return canvas;
 
@@ -1659,7 +1692,7 @@ export function renderStaticTerrainCanvas(
   const allHexes = Array.from(hexes.values());
 
   ctx.save();
-  ctx.scale(TERRAIN_PIXEL_SCALE, TERRAIN_PIXEL_SCALE);
+  ctx.scale(pixelScale, pixelScale);
   ctx.translate(TERRAIN_WORLD_HALF, TERRAIN_WORLD_HALF);
 
   // Group hexes by terrain in clean painter order (Counter stone lowest -> food -> raised -> Crust)
@@ -1690,19 +1723,23 @@ export function renderStaticTerrainCanvas(
     ? allHexes.filter((h) => !isCounterSurface(h.terrain))
     : [];
 
-  // 0. Whole board soft cast shadow onto the dark void (light top-left -> shadow bottom-right)
-  ctx.save();
-  ctx.shadowColor = 'rgba(0, 0, 0, 0.78)';
-  ctx.shadowBlur = 30;
-  ctx.shadowOffsetX = 12;
-  ctx.shadowOffsetY = 16;
-  ctx.fillStyle = hasCounter ? '#2a2620' : '#22150b';
-  ctx.beginPath();
-  for (const hex of allHexes) {
-    appendWobblyHexSubpath(ctx, hex, hexes, (n) => n !== undefined, size, 4.5, 1.5, 911);
+  // 0. Whole board soft cast shadow onto the dark void (layered fills avoid heavy GPU shadowBlur buffers)
+  const boardShadowLayers: ReadonlyArray<{ dx: number; dy: number; expand: number; alpha: number }> = [
+    { dx: 16, dy: 21, expand: 10, alpha: 0.22 },
+    { dx: 11, dy: 15, expand: 5.5, alpha: 0.34 },
+    { dx: 6, dy: 8, expand: 2, alpha: 0.48 },
+  ];
+  for (const layer of boardShadowLayers) {
+    ctx.save();
+    ctx.translate(layer.dx, layer.dy);
+    ctx.fillStyle = `rgba(0, 0, 0, ${layer.alpha})`;
+    ctx.beginPath();
+    for (const hex of allHexes) {
+      appendWobblyHexSubpath(ctx, hex, hexes, (n) => n !== undefined, size, 4.5, layer.expand, 911);
+    }
+    ctx.fill();
+    ctx.restore();
   }
-  ctx.fill();
-  ctx.restore();
 
   // 1. TERRAIN BASE — continuous unified wobbly shapes with distinct readable base colours
   // Fill Counter pale stone (on counter maps) or warm Crumb (on Bread Slice) across the board first
@@ -1759,24 +1796,25 @@ export function renderStaticTerrainCanvas(
       }
     };
 
-    // Broad soft directional cast shadow (top-left light -> bottom-right)
+    // Broad soft directional cast shadow (layered fills avoid GPU shadowBlur scratch surfaces)
     ctx.save();
-    ctx.shadowColor = 'rgba(10, 14, 22, 0.52)';
-    ctx.shadowBlur = 14;
-    ctx.shadowOffsetX = 5.5;
-    ctx.shadowOffsetY = 7.5;
-    ctx.fillStyle = '#9e8259';
+    ctx.translate(7.5, 10);
+    ctx.fillStyle = 'rgba(10, 14, 22, 0.20)';
+    traceAllIslands();
+    ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    ctx.translate(4.2, 5.8);
+    ctx.fillStyle = 'rgba(10, 14, 22, 0.32)';
     traceAllIslands();
     ctx.fill();
     ctx.restore();
 
     // Tight ambient contact shadow hugging every leftover island shoreline
     ctx.save();
-    ctx.shadowColor = 'rgba(8, 12, 20, 0.42)';
-    ctx.shadowBlur = 5;
-    ctx.shadowOffsetX = 0.8;
-    ctx.shadowOffsetY = 1.4;
-    ctx.fillStyle = '#9e8259';
+    ctx.translate(1.2, 2.0);
+    ctx.fillStyle = 'rgba(8, 12, 20, 0.36)';
     traceAllIslands();
     ctx.fill();
     ctx.restore();
@@ -1790,28 +1828,36 @@ export function renderStaticTerrainCanvas(
 
     // Crust & Seed Hills cast a broad soft elevation shadow downward-right before filling
     if (terrain === 'crust' || terrain === 'seed_hills') {
-      ctx.save();
-      ctx.shadowColor =
-        terrain === 'crust' ? 'rgba(10, 6, 3, 0.65)' : 'rgba(42, 24, 6, 0.34)';
-      ctx.shadowBlur = terrain === 'crust' ? 14 : 8;
-      ctx.shadowOffsetX = terrain === 'crust' ? 6.5 : 3.5;
-      ctx.shadowOffsetY = terrain === 'crust' ? 8.5 : 4.5;
-      ctx.fillStyle = TERRAIN_BASE_GRADIENTS[terrain][2];
-      ctx.beginPath();
-      for (const hex of group) {
-        appendWobblyHexSubpath(
-          ctx,
-          hex,
-          hexes,
-          (n) => n !== undefined && n.terrain === terrain,
-          size,
-          6.2,
-          0.6,
-          911
-        );
+      const layers =
+        terrain === 'crust'
+          ? [
+              { dx: 8.5, dy: 11, fill: 'rgba(10, 6, 3, 0.24)' },
+              { dx: 4.5, dy: 6, fill: 'rgba(10, 6, 3, 0.40)' },
+            ]
+          : [
+              { dx: 4.5, dy: 5.8, fill: 'rgba(42, 24, 6, 0.16)' },
+              { dx: 2.2, dy: 3.0, fill: 'rgba(42, 24, 6, 0.24)' },
+            ];
+      for (const lyr of layers) {
+        ctx.save();
+        ctx.translate(lyr.dx, lyr.dy);
+        ctx.fillStyle = lyr.fill;
+        ctx.beginPath();
+        for (const hex of group) {
+          appendWobblyHexSubpath(
+            ctx,
+            hex,
+            hexes,
+            (n) => n !== undefined && n.terrain === terrain,
+            size,
+            6.2,
+            0.8,
+            911
+          );
+        }
+        ctx.fill();
+        ctx.restore();
       }
-      ctx.fill();
-      ctx.restore();
     }
 
     const stops = TERRAIN_BASE_GRADIENTS[terrain];
@@ -1908,7 +1954,7 @@ export function renderStaticTerrainCanvas(
   // 4. FAINT DARK HEX GRID — 1px, 12% opacity, darker than terrain (never white)
   ctx.save();
   ctx.strokeStyle = 'rgba(18, 12, 8, 0.12)';
-  ctx.lineWidth = 1.0 / TERRAIN_PIXEL_SCALE;
+  ctx.lineWidth = 1.0 / pixelScale;
   ctx.lineJoin = 'round';
   ctx.beginPath();
   for (const hex of allHexes) {

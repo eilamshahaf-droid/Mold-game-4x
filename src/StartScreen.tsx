@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { GeneratedMap } from './mapgen';
-import { getCachedTerrainCanvas } from './drawTerrain';
+import { getCachedTerrainCanvas, releaseCanvas } from './drawTerrain';
 import {
   drawMoldPatchPreview,
   renderStaticMoldCanvas,
@@ -51,12 +51,12 @@ interface StartScreenProps {
   onStart: () => void;
 }
 
-const BACKDROP_BAKE_SIZE = 960;
+const BACKDROP_BAKE_SIZE = 640;
 
 /**
  * Renders the shared map terrain + starting molds ONCE into a pre-blurred static image,
  * then drifts that image slowly using a GPU-composited CSS transform (zero per-frame canvas work,
- * zero runtime CSS blur filter).
+ * zero runtime CSS blur filter, and temporary offscreen canvases released immediately).
  */
 const DriftingMapBackdrop: React.FC<{
   previewMap: GeneratedMap;
@@ -74,81 +74,67 @@ const DriftingMapBackdrop: React.FC<{
   }, [playerMold, rivalChoice]);
 
   useEffect(() => {
-    const terrainCanvas = getCachedTerrainCanvas(previewMap.hexes, {
-      lowDetail: false,
-    });
-    const pTrait = CONFIG.molds[playerMold].startingTrait;
-    const rTrait = CONFIG.molds[previewRivalMold].startingTrait;
-    const moldCanvas = renderStaticMoldCanvas(
-      previewMap.hexes,
-      new Set<string>(),
-      previewMap.playerCapitalCoord,
-      previewMap.rivalCapitalCoord,
-      pTrait ? [pTrait] : [],
-      rTrait ? [rTrait] : [],
-      playerMold,
-      previewRivalMold
-    );
-
-    const out = document.createElement('canvas');
-    out.width = BACKDROP_BAKE_SIZE;
-    out.height = BACKDROP_BAKE_SIZE;
-    const bCtx = out.getContext('2d', { alpha: false });
-    if (!bCtx) return;
-
-    bCtx.fillStyle = CONFIG.colors.background;
-    bCtx.fillRect(0, 0, BACKDROP_BAKE_SIZE, BACKDROP_BAKE_SIZE);
-
-    // Crop slightly inward from the outer void margin so the bread fills the viewport
-    const cropPad = Math.round(terrainCanvas.width * 0.14);
-    const cropSpan = terrainCanvas.width - cropPad * 2;
-    const supportsFilter = typeof bCtx.filter === 'string';
-
-    bCtx.save();
-    if (supportsFilter) {
-      bCtx.filter = 'blur(7px) brightness(0.58) saturate(1.08)';
-      bCtx.drawImage(
-        terrainCanvas,
-        cropPad,
-        cropPad,
-        cropSpan,
-        cropSpan,
-        0,
-        0,
-        BACKDROP_BAKE_SIZE,
-        BACKDROP_BAKE_SIZE
+    let moldCanvas: HTMLCanvasElement | null = null;
+    let small: HTMLCanvasElement | null = null;
+    let out: HTMLCanvasElement | null = null;
+    try {
+      const terrainCanvas = getCachedTerrainCanvas(previewMap.hexes, {
+        lowDetail: false,
+      });
+      if (!terrainCanvas || terrainCanvas.width <= 0 || terrainCanvas.height <= 0) {
+        return;
+      }
+      const pTrait = CONFIG.molds[playerMold].startingTrait;
+      const rTrait = CONFIG.molds[previewRivalMold].startingTrait;
+      moldCanvas = renderStaticMoldCanvas(
+        previewMap.hexes,
+        new Set<string>(),
+        previewMap.playerCapitalCoord,
+        previewMap.rivalCapitalCoord,
+        pTrait ? [pTrait] : [],
+        rTrait ? [rTrait] : [],
+        playerMold,
+        previewRivalMold
       );
-      bCtx.drawImage(
-        moldCanvas,
-        cropPad,
-        cropPad,
-        cropSpan,
-        cropSpan,
-        0,
-        0,
-        BACKDROP_BAKE_SIZE,
-        BACKDROP_BAKE_SIZE
-      );
-    } else {
-      // Fallback for engines without Canvas2D filter: downsample & upscale for smooth blur
-      const small = document.createElement('canvas');
+
+      out = document.createElement('canvas');
+      out.width = BACKDROP_BAKE_SIZE;
+      out.height = BACKDROP_BAKE_SIZE;
+      const bCtx = out.getContext('2d', { alpha: false }) ?? out.getContext('2d');
+      if (!bCtx) return;
+
+      // Crop slightly inward from the outer void margin so the bread fills the viewport
+      const cropPad = Math.round(terrainCanvas.width * 0.14);
+      const cropSpan = terrainCanvas.width - cropPad * 2;
+
+      // Downsample & smooth-upscale blur avoids heavy GPU ctx.filter scratch surfaces on mobile Chrome
+      small = document.createElement('canvas');
       small.width = 160;
       small.height = 160;
-      const sCtx = small.getContext('2d', { alpha: false });
+      const sCtx = small.getContext('2d', { alpha: false }) ?? small.getContext('2d');
       if (sCtx) {
         sCtx.fillStyle = CONFIG.colors.background;
         sCtx.fillRect(0, 0, 160, 160);
         sCtx.drawImage(terrainCanvas, cropPad, cropPad, cropSpan, cropSpan, 0, 0, 160, 160);
-        sCtx.drawImage(moldCanvas, cropPad, cropPad, cropSpan, cropSpan, 0, 0, 160, 160);
+        if (moldCanvas.width > 0 && moldCanvas.height > 0) {
+          sCtx.drawImage(moldCanvas, cropPad, cropPad, cropSpan, cropSpan, 0, 0, 160, 160);
+        }
+        bCtx.fillStyle = CONFIG.colors.background;
+        bCtx.fillRect(0, 0, BACKDROP_BAKE_SIZE, BACKDROP_BAKE_SIZE);
         bCtx.imageSmoothingEnabled = true;
         bCtx.drawImage(small, 0, 0, BACKDROP_BAKE_SIZE, BACKDROP_BAKE_SIZE);
         bCtx.fillStyle = 'rgba(11, 13, 18, 0.42)';
         bCtx.fillRect(0, 0, BACKDROP_BAKE_SIZE, BACKDROP_BAKE_SIZE);
       }
-    }
-    bCtx.restore();
 
-    setBackdropSrc(out.toDataURL('image/jpeg', 0.84));
+      setBackdropSrc(out.toDataURL('image/jpeg', 0.82));
+    } catch {
+      // Gracefully keep solid dark backdrop if canvas readback fails
+    } finally {
+      releaseCanvas(moldCanvas);
+      releaseCanvas(small);
+      releaseCanvas(out);
+    }
   }, [previewMap, playerMold, previewRivalMold]);
 
   return (
@@ -294,7 +280,7 @@ function getMoldGuideEntry(moldId: MoldId): MoldGuideEntry {
       return {
         summary:
           'Aggressive magenta sickles and rimmed discs with violet shadows, built for frontline assaults.',
-        playstyle: `Conquer up to ${CONFIG.invasiveHyphaeMaxConquestsPerTurn} enemy hexes per turn at -${CONFIG.invasiveHyphaeConquestMultiplierReduction}x conquest cost.`,
+        playstyle: `Conquer up to ${CONFIG.invasiveHyphaeMaxConquestsPerTurn} enemy hexes per turn, and conquests cost 25% less.`,
       };
     case 'aspergillus':
       return {

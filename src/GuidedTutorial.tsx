@@ -4,6 +4,22 @@ import type { CoordProjector } from './Tutorial';
 
 export type GuidedStepNumber = 1 | 2 | 3 | 4 | 5 | 6 | 7;
 
+export const TUTORIAL_SHOW_ME_DELAY_MS = 20_000;
+export const TUTORIAL_SHOW_ME_WRONG_TAPS = 3;
+export const TUTORIAL_SKIP_STEP_DELAY_MS = 45_000;
+
+export function getTutorialSafetyValveState(
+  elapsedMs: number,
+  wrongTaps: number
+): { showShowMe: boolean; showSkipStep: boolean } {
+  return {
+    showShowMe:
+      elapsedMs >= TUTORIAL_SHOW_ME_DELAY_MS ||
+      wrongTaps >= TUTORIAL_SHOW_ME_WRONG_TAPS,
+    showSkipStep: elapsedMs >= TUTORIAL_SKIP_STEP_DELAY_MS,
+  };
+}
+
 export interface GuidedStepInfo {
   step: GuidedStepNumber;
   /** On step 6, 'end_turn' waits for END TURN; 'watch_rival' pulses the race bar after rival moves. */
@@ -16,14 +32,18 @@ export interface GuidedStepInfo {
   targetHexCoords: AxialCoord[];
   /** Optional DOM element ref currently spotlighted (CLAIM, BUILD, END TURN, Race Bar). */
   targetDomRef?: React.RefObject<HTMLElement | null>;
-  /** Whether the player has already selected the target hex (so arrow moves to action button). */
+  /** Whether the player has already selected a valid hex (so arrow moves to action button). */
   hexSelected: boolean;
-  /** Whether this is the player's first game (no Skip button allowed). */
+  /** Whether this is the player's first game (no Skip tutorial button allowed). */
   isFirstGame: boolean;
   /** True on touch devices, false on mouse/desktop devices. */
   isTouchDevice: boolean;
   /** Incrementing token to shake the step card on wrong tap. */
   shakeToken: number;
+  /** Wrong taps made during the current step / sub-progress. */
+  wrongTapsOnStep: number;
+  /** Changes whenever the player advances to a new step or makes progress within a step. */
+  stepProgressKey: string;
 }
 
 interface SpotlightRect {
@@ -58,6 +78,8 @@ interface GuidedTutorialOverlayProps {
   onContinueStep6: () => void;
   onFinishStep7: () => void;
   onSkipTutorial: () => void;
+  onShowMe: () => void;
+  onSkipStep: () => void;
 }
 
 export function formatTouchVerb(text: string, isTouch: boolean): string {
@@ -129,9 +151,26 @@ export const GuidedTutorialOverlay: React.FC<GuidedTutorialOverlayProps> = ({
   onContinueStep6,
   onFinishStep7,
   onSkipTutorial,
+  onShowMe,
+  onSkipStep,
 }) => {
   const [overlay, setOverlay] = useState<ComputedOverlay | null>(null);
   const [shaking, setShaking] = useState(false);
+  const [elapsedMs, setElapsedMs] = useState(0);
+
+  useEffect(() => {
+    setElapsedMs(0);
+    const showMeTid = window.setTimeout(() => {
+      setElapsedMs((prev) => Math.max(prev, TUTORIAL_SHOW_ME_DELAY_MS));
+    }, TUTORIAL_SHOW_ME_DELAY_MS);
+    const skipStepTid = window.setTimeout(() => {
+      setElapsedMs((prev) => Math.max(prev, TUTORIAL_SKIP_STEP_DELAY_MS));
+    }, TUTORIAL_SKIP_STEP_DELAY_MS);
+    return () => {
+      window.clearTimeout(showMeTid);
+      window.clearTimeout(skipStepTid);
+    };
+  }, [info.stepProgressKey]);
 
   useEffect(() => {
     if (info.shakeToken === 0) return;
@@ -236,6 +275,10 @@ export const GuidedTutorialOverlay: React.FC<GuidedTutorialOverlayProps> = ({
   const copy = getStepCopy(info);
   const isModalStep =
     info.step === 7 || (info.step === 6 && info.step6Phase === 'watch_rival');
+  const { showShowMe, showSkipStep } = getTutorialSafetyValveState(
+    elapsedMs,
+    info.wrongTapsOnStep
+  );
 
   return (
     <>
@@ -431,6 +474,35 @@ export const GuidedTutorialOverlay: React.FC<GuidedTutorialOverlayProps> = ({
           <p className="mt-1 text-xs leading-relaxed text-slate-200 sm:text-[13px]">
             {copy.body}
           </p>
+
+          {!isModalStep && (showShowMe || showSkipStep) && (
+            <div className="mt-2.5 flex items-center justify-between gap-3 border-t border-slate-800/80 pt-2">
+              {showShowMe ? (
+                <button
+                  type="button"
+                  onClick={onShowMe}
+                  className="rounded-lg px-3 py-1.5 text-xs font-bold tracking-wide transition-all hover:brightness-110 active:scale-[0.97]"
+                  style={{
+                    backgroundColor: moldDef.color,
+                    color: moldDef.contrastText,
+                  }}
+                >
+                  Show me
+                </button>
+              ) : (
+                <span />
+              )}
+              {showSkipStep && (
+                <button
+                  type="button"
+                  onClick={onSkipStep}
+                  className="text-[11px] font-medium text-slate-400 underline-offset-2 transition-colors hover:text-slate-200 hover:underline"
+                >
+                  Skip this step
+                </button>
+              )}
+            </div>
+          )}
 
           {info.step === 6 && info.step6Phase === 'watch_rival' && (
             <div className="mt-2.5 flex justify-end">

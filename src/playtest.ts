@@ -222,6 +222,8 @@ export interface PlaytestTutorialStepLog {
   seconds: number | null;
   wrongTaps: number;
   completed: boolean;
+  autoHelped: boolean;
+  skippedStep: boolean;
 }
 
 export interface PlaytestEndTurnNudgeLog {
@@ -857,7 +859,8 @@ export function diffGameStatesForEvents(
         const pressureValue = getAttackerPressure(
           before.hexes,
           attacker,
-          beforeHex
+          beforeHex,
+          before.difficulty
         ).pressure;
         events.push({
           turn,
@@ -1450,8 +1453,13 @@ export function startPlaytestTutorialStep(
         seconds: null,
         wrongTaps: 0,
         completed: false,
+        autoHelped: false,
+        skippedStep: false,
       });
       rec.lastActiveAt = nowIso;
+    } else {
+      if (typeof existing.autoHelped !== 'boolean') existing.autoHelped = false;
+      if (typeof existing.skippedStep !== 'boolean') existing.skippedStep = false;
     }
   });
 }
@@ -1472,10 +1480,79 @@ export function recordPlaytestTutorialWrongTap(
         seconds: null,
         wrongTaps: 0,
         completed: false,
+        autoHelped: false,
+        skippedStep: false,
       };
       rec.tutorialSteps.push(entry);
     }
+    if (typeof entry.autoHelped !== 'boolean') entry.autoHelped = false;
+    if (typeof entry.skippedStep !== 'boolean') entry.skippedStep = false;
     entry.wrongTaps += 1;
+    rec.lastActiveAt = nowIso;
+  });
+}
+
+export function recordPlaytestTutorialAutoHelped(
+  gameId: string | null,
+  stepId: string
+): void {
+  mutateGame(gameId, (rec) => {
+    if (!Array.isArray(rec.tutorialSteps)) rec.tutorialSteps = [];
+    const nowIso = new Date().toISOString();
+    let entry = rec.tutorialSteps.find((s) => s.stepId === stepId);
+    if (!entry) {
+      entry = {
+        stepId,
+        startedAt: nowIso,
+        completedAt: null,
+        seconds: null,
+        wrongTaps: 0,
+        completed: false,
+        autoHelped: true,
+        skippedStep: false,
+      };
+      rec.tutorialSteps.push(entry);
+    } else {
+      entry.autoHelped = true;
+      if (typeof entry.skippedStep !== 'boolean') entry.skippedStep = false;
+    }
+    rec.lastActiveAt = nowIso;
+  });
+}
+
+export function recordPlaytestTutorialStepSkipped(
+  gameId: string | null,
+  stepId: string
+): void {
+  mutateGame(gameId, (rec) => {
+    if (!Array.isArray(rec.tutorialSteps)) rec.tutorialSteps = [];
+    const nowIso = new Date().toISOString();
+    let entry = rec.tutorialSteps.find((s) => s.stepId === stepId);
+    if (!entry) {
+      entry = {
+        stepId,
+        startedAt: nowIso,
+        completedAt: nowIso,
+        seconds: 0,
+        wrongTaps: 0,
+        completed: false,
+        autoHelped: false,
+        skippedStep: true,
+      };
+      rec.tutorialSteps.push(entry);
+    } else {
+      if (typeof entry.autoHelped !== 'boolean') entry.autoHelped = false;
+      entry.skippedStep = true;
+      if (!entry.completedAt) {
+        entry.completedAt = nowIso;
+        const startMs = Date.parse(entry.startedAt);
+        const endMs = Date.parse(nowIso);
+        entry.seconds =
+          Number.isFinite(startMs) && Number.isFinite(endMs)
+            ? Math.max(0, Math.round(((endMs - startMs) / 1000) * 10) / 10)
+            : 0;
+      }
+    }
     rec.lastActiveAt = nowIso;
   });
 }
@@ -1496,6 +1573,8 @@ export function completePlaytestTutorialStep(
         seconds: 0,
         wrongTaps: 0,
         completed: true,
+        autoHelped: false,
+        skippedStep: false,
       };
       rec.tutorialSteps.push(entry);
     } else if (!entry.completed) {
@@ -1507,6 +1586,8 @@ export function completePlaytestTutorialStep(
           ? Math.max(0, Math.round(((endMs - startMs) / 1000) * 10) / 10)
           : 0;
       entry.completed = true;
+      if (typeof entry.autoHelped !== 'boolean') entry.autoHelped = false;
+      if (typeof entry.skippedStep !== 'boolean') entry.skippedStep = false;
     }
     rec.lastActiveAt = nowIso;
   });

@@ -22,9 +22,11 @@ import {
   SQRT3,
   TERRAIN_WORLD_HALF,
   axialToPixel,
+  clearTerrainCanvasCache,
   computeTerrainSignature,
   drawAnimatedTerrainAccents,
   getCachedTerrainCanvas,
+  releaseCanvas,
   traceHexPath,
 } from './drawTerrain';
 import {
@@ -688,11 +690,11 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     reduceEffects,
   ]);
 
-  // Resize observer + wheel listener + requestAnimationFrame render loop
+  // Resize observer + wheel listener + context recovery + requestAnimationFrame render loop
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d', { alpha: false });
+    const ctx = canvas.getContext('2d', { alpha: false }) ?? canvas.getContext('2d');
     if (!ctx) return;
 
     const prefersReducedMotion =
@@ -773,6 +775,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       viewportRef.current = { width, height, dpr };
       canvas.width = Math.round(width * dpr);
       canvas.height = Math.round(height * dpr);
+      releaseCanvas(vignetteCanvasRef.current);
       vignetteCanvasRef.current = buildVignetteCanvas(width, height);
 
       const newBaseScale = computeBaseScale(width, height);
@@ -822,11 +825,45 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       scheduleImmediateFrame();
     };
 
+    const handleContextLost = (e: Event) => {
+      e.preventDefault();
+      cancelScheduled();
+    };
+
+    const handleContextRestored = () => {
+      clearTerrainCanvasCache();
+      terrainCanvasRef.current = null;
+      terrainStrategicCanvasRef.current = null;
+      terrainSigRef.current = '';
+      releaseCanvas(moldCanvasRef.current);
+      moldCanvasRef.current = null;
+      moldFullRebuildRef.current = true;
+      moldDirtyKeysRef.current.clear();
+      updateCanvasSize();
+      scheduleImmediateFrame();
+    };
+
     const handleVisibilityChange = () => {
       if (document.hidden) {
         cancelScheduled();
       } else {
         lastFrameTime = performance.now();
+        // If mobile browser evicted offscreen backing stores while backgrounded, trigger clean rebuild
+        if (
+          terrainCanvasRef.current &&
+          (terrainCanvasRef.current.width <= 0 || terrainCanvasRef.current.height <= 0)
+        ) {
+          terrainCanvasRef.current = null;
+          terrainStrategicCanvasRef.current = null;
+          terrainSigRef.current = '';
+        }
+        if (
+          moldCanvasRef.current &&
+          (moldCanvasRef.current.width <= 0 || moldCanvasRef.current.height <= 0)
+        ) {
+          moldCanvasRef.current = null;
+          moldFullRebuildRef.current = true;
+        }
         scheduleImmediateFrame();
       }
     };
@@ -834,6 +871,12 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     function render(now: number) {
       rafId = 0;
       if (isDestroyed || document.hidden || !ctx) return;
+      const ctxWithLoss = ctx as CanvasRenderingContext2D & {
+        isContextLost?: () => boolean;
+      };
+      if (typeof ctxWithLoss.isContextLost === 'function' && ctxWithLoss.isContextLost()) {
+        return;
+      }
 
       const dtSec = Math.min(0.1, Math.max(0.001, (now - lastFrameTime) / 1000));
       lastFrameTime = now;
@@ -841,6 +884,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       const { width, height, dpr } = viewportRef.current;
       if (width <= 0 || height <= 0) return;
       const cam = cameraRef.current;
+
+      try {
 
       // Advance smooth camera pan if active (e.g. "Find rival")
       const panAnim = panAnimRef.current;
@@ -903,12 +948,30 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         }
       }
 
+      // Ensure static terrain canvas is valid (self-heals if GPU evicted or cleared)
+      if (
+        !terrainCanvasRef.current ||
+        terrainCanvasRef.current.width <= 0 ||
+        terrainCanvasRef.current.height <= 0
+      ) {
+        terrainSigRef.current = computeTerrainSignature(currentHexes);
+        terrainCanvasRef.current = getCachedTerrainCanvas(currentHexes, {
+          lowDetail: false,
+        });
+        terrainStrategicCanvasRef.current = null;
+      }
+
       // Full rebuild ONLY on fresh map / trait / mold change; otherwise incrementally patch changed hexes + 2-hex margin
-      if (moldFullRebuildRef.current || !moldCanvasRef.current) {
+      const moldMissingOrEvicted =
+        !moldCanvasRef.current ||
+        moldCanvasRef.current.width <= 0 ||
+        moldCanvasRef.current.height <= 0;
+      if (moldFullRebuildRef.current || moldMissingOrEvicted) {
         const animatingKeys = new Set<string>();
         for (const [key, tr] of transitions.entries()) {
           if (!tr.bakedInStatic) animatingKeys.add(key);
         }
+        const prevMoldCanvas = moldCanvasRef.current;
         moldCanvasRef.current = renderStaticMoldCanvas(
           currentHexes,
           animatingKeys,
@@ -919,9 +982,12 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           currentPlayerMold,
           currentRivalMold
         );
+        if (prevMoldCanvas && prevMoldCanvas !== moldCanvasRef.current) {
+          releaseCanvas(prevMoldCanvas);
+        }
         moldFullRebuildRef.current = false;
         moldDirtyKeysRef.current.clear();
-      } else if (moldDirtyKeysRef.current.size > 0) {
+      } else if (moldDirtyKeysRef.current.size > 0 && moldCanvasRef.current) {
         const animatingKeys = new Set<string>();
         for (const [key, tr] of transitions.entries()) {
           if (!tr.bakedInStatic) animatingKeys.add(key);
@@ -978,10 +1044,20 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       const isStrategicView = cam.scale < cam.baseScale * 0.62;
 
       // Pass 1: Blit pre-rendered organic static bread landscape (falls back to full detail until idle strategic finishes)
-      const activeTerrainCanvas = isStrategicView
-        ? (terrainStrategicCanvasRef.current ?? terrainCanvasRef.current)
-        : terrainCanvasRef.current;
-      if (activeTerrainCanvas) {
+      const strategicCandidate = terrainStrategicCanvasRef.current;
+      const strategicReady =
+        strategicCandidate !== null &&
+        strategicCandidate.width > 0 &&
+        strategicCandidate.height > 0;
+      const activeTerrainCanvas =
+        isStrategicView && strategicReady
+          ? strategicCandidate
+          : terrainCanvasRef.current;
+      if (
+        activeTerrainCanvas &&
+        activeTerrainCanvas.width > 0 &&
+        activeTerrainCanvas.height > 0
+      ) {
         ctx.drawImage(
           activeTerrainCanvas,
           -TERRAIN_WORLD_HALF,
@@ -1006,7 +1082,11 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       }
 
       // Pass 2: Blit cached fuzzy mold carpets + hyphal thread networks directly (no costly full-layer globalAlpha)
-      if (moldCanvasRef.current) {
+      if (
+        moldCanvasRef.current &&
+        moldCanvasRef.current.width > 0 &&
+        moldCanvasRef.current.height > 0
+      ) {
         ctx.drawImage(
           moldCanvasRef.current,
           -TERRAIN_WORLD_HALF,
@@ -1868,7 +1948,11 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       ctx.restore();
 
       // --- Screen-Space Dark Vignette framing the viewport (cached offscreen; rebuilt only on resize) ---
-      if (vignetteCanvasRef.current) {
+      if (
+        vignetteCanvasRef.current &&
+        vignetteCanvasRef.current.width > 0 &&
+        vignetteCanvasRef.current.height > 0
+      ) {
         ctx.drawImage(vignetteCanvasRef.current, 0, 0, width, height);
       }
 
@@ -1892,12 +1976,23 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       } else if (!currentIsGameOver && !disableAmbient) {
         scheduleAmbientFrame();
       }
+      } catch {
+        // Recover cleanly from transient canvas/GPU errors without killing the render loop
+        try {
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        } catch {
+          // Ignore if context is currently lost
+        }
+        scheduleAmbientFrame();
+      }
     }
 
     updateCanvasSize();
     const resizeObserver = new ResizeObserver(updateCanvasSize);
     resizeObserver.observe(canvas);
     canvas.addEventListener('wheel', handleWheel, { passive: false });
+    canvas.addEventListener('contextlost', handleContextLost);
+    canvas.addEventListener('contextrestored', handleContextRestored);
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
@@ -1906,7 +2001,13 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       cancelScheduled();
       resizeObserver.disconnect();
       canvas.removeEventListener('wheel', handleWheel);
+      canvas.removeEventListener('contextlost', handleContextLost);
+      canvas.removeEventListener('contextrestored', handleContextRestored);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      releaseCanvas(moldCanvasRef.current);
+      moldCanvasRef.current = null;
+      releaseCanvas(vignetteCanvasRef.current);
+      vignetteCanvasRef.current = null;
     };
   }, []);
 

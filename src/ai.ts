@@ -1189,7 +1189,12 @@ function generateClaimCandidates(
       'rival',
       hex
     );
-    const playerPressureAfter = getAttackerPressure(state.hexes, 'player', hex).pressure;
+    const playerPressureAfter = getAttackerPressure(
+      state.hexes,
+      'player',
+      hex,
+      state.difficulty
+    ).pressure;
     const playerLeechAfter = getLeechYeastBonus(
       countAdjacentColonyYeastByStrain(state.yeastCells, 'player', hex, 'leech')
     );

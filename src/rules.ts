@@ -618,7 +618,7 @@ export const CONFIG = {
       color: '#e0349a',
       textColor: '#f78acb',
       contrastText: '#ffffff',
-      abilityText: 'Starts with Invasive Hyphae (2 conquests/turn, -0.5x cost)',
+      abilityText: 'Starts with Invasive Hyphae (2 conquests per turn, conquests 25% cheaper)',
       startingTrait: 'invasive_hyphae',
       hasFireWaker: false,
     },
@@ -942,7 +942,7 @@ export const CONFIG = {
       tier: 2,
       category: 'defend',
       name: 'Mycotoxin',
-      effectText: 'The enemy pays +1× more to conquer your hexes. Swarms that eat your hex take 1 damage.',
+      effectText: 'The enemy pays 50% more to conquer your hexes. Swarms that eat your hex take 1 damage.',
       baseCost: 120,
       adaptTarget: 5,
       adaptConditionLabel: 'lose 5 hexes',
@@ -962,7 +962,7 @@ export const CONFIG = {
       tier: 2,
       category: 'disperse',
       name: 'Invasive Hyphae',
-      effectText: 'Conquer 2 hexes per turn, at −0.5× conquest cost.',
+      effectText: 'Conquer 2 hexes per turn, and conquests cost 25% less.',
       baseCost: 200,
       adaptTarget: 4,
       adaptConditionLabel: 'conquer 4 hexes',
@@ -1911,9 +1911,13 @@ export function getTotalDryMoistureDrainForColony(
 export function getAttackerPressure(
   hexes: Map<string, HexTile>,
   attacker: ColonyId,
-  targetHex: HexTile
+  targetHex: HexTile,
+  difficulty: DifficultyId = 'hard'
 ): AttackerPressureInfo {
   if (targetHex.isCapital) {
+    return { thirds: 0, pressure: 0, sourceKeys: [] };
+  }
+  if (attacker === 'rival' && difficulty !== 'hard') {
     return { thirds: 0, pressure: 0, sourceKeys: [] };
   }
   let thirds = 0;
@@ -2225,7 +2229,12 @@ export function getConquestBreakdown(
   const defenderNeighbors = defender === 'player' ? counts.player : counts.rival;
   const touching = attackerNeighbors > 0;
 
-  const pressureInfo = getAttackerPressure(state.hexes, attacker, hex);
+  const pressureInfo = getAttackerPressure(
+    state.hexes,
+    attacker,
+    hex,
+    state.difficulty
+  );
   const leechCount = Math.min(
     CONFIG.yeastMaxStack,
     countAdjacentColonyYeastByStrain(state.yeastCells, attacker, hex, 'leech')
@@ -2773,7 +2782,7 @@ function applyColonyYeastUpkeep(
   ) {
     const newest = ownYeasts.shift();
     if (!newest) break;
-    starvedIds.add(newest.id);
+    starvedIds.add(newest.id || newest.key);
     starvedKeys.push(newest.key);
   }
 
@@ -2781,7 +2790,7 @@ function applyColonyYeastUpkeep(
   const sugarAfterUpkeep = Math.max(0, availableSugar - upkeepPaid);
   const nextYeastCells =
     starvedIds.size > 0
-      ? yeastCells.filter((c) => !starvedIds.has(c.id))
+      ? yeastCells.filter((c) => !starvedIds.has(c.id || c.key))
       : yeastCells;
 
   return {
