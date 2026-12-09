@@ -300,7 +300,8 @@ export const HowToPlayGuide: React.FC<HowToPlayGuideProps> = ({
               </li>
               <li>
                 <strong className="text-emerald-300">3. Turn limit:</strong>{' '}
-                have more Spores when Turn {CONFIG.turnLimit} ends.
+                have the highest Score (Spores + {CONFIG.landScorePerHex} × hexes)
+                when Turn {CONFIG.turnLimit} ends.
               </li>
             </ul>
           </>
@@ -338,8 +339,9 @@ export const HowToPlayGuide: React.FC<HowToPlayGuideProps> = ({
               <div className="rounded-xl border border-emerald-400/25 bg-emerald-500/10 p-3">
                 <div className="font-semibold text-emerald-200">Spores</div>
                 <p className="mt-0.5 text-xs leading-relaxed text-slate-200">
-                  Used to buy Evolution traits — and also counts as your final
-                  score at Turn {CONFIG.turnLimit}.
+                  Used to buy Evolution traits — and combines with your land
+                  (Spores + {CONFIG.landScorePerHex} × hexes) for your final
+                  Score at Turn {CONFIG.turnLimit}.
                 </p>
               </div>
             </div>
@@ -490,8 +492,9 @@ export const HowToPlayGuide: React.FC<HowToPlayGuideProps> = ({
               </p>
               <p>
                 <strong className="text-amber-200">Watch your score:</strong>{' '}
-                Spores are also your tie-breaker at Turn {CONFIG.turnLimit}, so
-                balance buying traits with banking Spores late in the game.
+                Final Score at Turn {CONFIG.turnLimit} is Spores +{' '}
+                {CONFIG.landScorePerHex} × hexes, so balance buying traits with
+                growing your land and banking Spores.
               </p>
             </div>
           </>
@@ -513,21 +516,20 @@ export const HowToPlayGuide: React.FC<HowToPlayGuideProps> = ({
                 { q: 0, r: 1, kind: 'rival', label: '2' },
                 { q: 1, r: -1, kind: 'empty' },
               ]}
-              caption="3 − 2 = 1 → you can conquer"
+              caption="Badge shows support/needed · Green = ready to conquer"
             />
             <p className="text-sm leading-relaxed text-slate-300">
-              To conquer an enemy hex, count neighbours around it: you need at
-              least{' '}
-              <strong className="font-mono text-white">
-                {CONFIG.baseConquestMargin} more
-              </strong>{' '}
-              green neighbours than pink neighbours (costs{' '}
-              {CONFIG.conquestCostMultiplier}× normal claim cost,{' '}
-              {CONFIG.maxConquestsPerTurn} conquest/turn).
+              Each enemy hex touching your colony shows a{' '}
+              <strong className="font-mono text-emerald-300">support/needed</strong>{' '}
+              badge (costs {CONFIG.conquestCostMultiplier}× normal claim cost,{' '}
+              {CONFIG.maxConquestsPerTurn} conquest/turn). Support counts your
+              neighbours minus theirs, plus{' '}
+              <strong className="text-amber-200">Attacker Pressure</strong> from
+              your hexes 2 steps away (+1/3 each, or +2/3 with a district; never
+              on a Capital), plus Leech Yeast.
             </p>
             <p className="text-xs leading-relaxed text-slate-400">
-              A straight front line is usually 2–3 neighbours short on its own —
-              wrap around corners, or use Spread Yeast to break through.
+              Tap any enemy hex to see the exact reason if you can&apos;t conquer it yet.
             </p>
           </>
         );
@@ -548,11 +550,11 @@ export const HowToPlayGuide: React.FC<HowToPlayGuideProps> = ({
                 { q: 0, r: 1, kind: 'rival', target: true },
                 { q: 2, r: 0, kind: 'rival' },
               ]}
-              caption={`Yeast makes outlined enemy hexes ${CONFIG.yeastLeechDiscount} easier to conquer`}
+              caption="Leech weakens borders (stacks up to 3) · Dry drains Moisture"
             />
             <p className="text-sm leading-relaxed text-slate-300">
-              Tap <strong className="text-[#f3e2b3]">YEAST</strong>, then tap
-              one of your border hexes touching the rival.
+              Tap <strong className="text-[#f3e2b3]">YEAST</strong>, pick a
+              strain, then tap one of your border hexes touching the rival.
             </p>
             <ul className="space-y-1 text-xs leading-relaxed text-slate-200">
               <li>
@@ -560,22 +562,28 @@ export const HowToPlayGuide: React.FC<HowToPlayGuideProps> = ({
                 <strong className="font-mono text-amber-200">
                   {CONFIG.yeastSpreadCost} Sugar
                 </strong>{' '}
-                and lasts{' '}
-                <strong className="font-mono text-white">
-                  {CONFIG.yeastSpreadTurns} turns
-                </strong>
-                .
-              </li>
-              <li>
-                • Enemy hexes next to your Yeast need{' '}
-                <strong className="font-mono text-emerald-300">
-                  {CONFIG.yeastLeechDiscount} fewer
+                to place and{' '}
+                <strong className="font-mono text-amber-200">
+                  {CONFIG.yeastUpkeepCost} Sugar/turn
                 </strong>{' '}
-                neighbours to conquer.
+                upkeep (max {CONFIG.yeastMaxAlive} alive, 1 new/turn).
               </li>
               <li>
-                • Max {CONFIG.yeastMaxAlive} Yeast alive at once (1 new per
-                turn).
+                • <strong className="text-rose-300">Leech:</strong> halves
+                adjacent enemy yields and gives −2/−3/−4 conquest margin (stacks
+                up to 3).
+              </li>
+              <li>
+                • <strong className="text-sky-300">Dry</strong> (unlocked by
+                Osmotic Yeast): drains {CONFIG.yeastDryDrain} Moisture per
+                adjacent enemy hex each turn (stacks up to 3).
+              </li>
+              <li>
+                • Destroy an enemy Yeast touching your colony for{' '}
+                <strong className="font-mono text-white">
+                  {CONFIG.yeastKillCost} Sugar
+                </strong>
+                , or kill it with a Brush.
               </li>
             </ul>
           </>

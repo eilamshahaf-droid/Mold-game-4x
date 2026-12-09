@@ -378,16 +378,18 @@ export function deserializeGameState(raw: unknown): GameState | null {
             typeof obj.r === 'number'
           );
         })
-        .map((y) => ({
+        .map((y, idx) => ({
           id: y.id as string,
           owner: y.owner as ColonyId,
+          strain: y.strain === 'dry' ? ('dry' as const) : ('leech' as const),
           q: y.q as number,
           r: y.r as number,
           key: typeof y.key === 'string' ? y.key : hexKey(y.q as number, y.r as number),
-          turnsLeft:
-            typeof y.turnsLeft === 'number' && Number.isFinite(y.turnsLeft) && y.turnsLeft >= 1
-              ? Math.floor(y.turnsLeft)
-              : CONFIG.yeastSpreadTurns,
+          turnsLeft: 0,
+          createdSeq:
+            typeof y.createdSeq === 'number' && Number.isFinite(y.createdSeq)
+              ? Math.floor(y.createdSeq)
+              : idx + 1,
         }))
     : [];
 
@@ -478,6 +480,9 @@ export function deserializeGameState(raw: unknown): GameState | null {
     yeastCells,
     nextYeastSeq: typeof s.nextYeastSeq === 'number' ? s.nextYeastSeq : 1,
     nestsDestroyed: typeof s.nestsDestroyed === 'number' ? s.nestsDestroyed : 0,
+    playerYeastTurnMetrics: { upkeepPaid: 0, starvedCount: 0, starvedKeys: [], dryMoistureDrained: 0 },
+    rivalYeastTurnMetrics: { upkeepPaid: 0, starvedCount: 0, starvedKeys: [], dryMoistureDrained: 0 },
+    lastBrushKilledYeast: [],
     lastEvent: typeof s.lastEvent === 'string' ? s.lastEvent : null,
     lastTurnEffects: { id: 0, swarmMoves: [], eatenHexKeys: [] },
     lastEvolutionEvent: null,

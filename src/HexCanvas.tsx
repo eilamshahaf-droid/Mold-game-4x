@@ -12,9 +12,11 @@ import {
   TraitId,
   TurnVisualEffects,
   YeastCell,
+  YeastStrain,
+  getEnemyDryStackCount,
+  getEnemyLeechStackCount,
   hexDistance,
   hexKey,
-  isHexLeechedByEnemy,
 } from './rules';
 import {
   SQRT3,
@@ -65,6 +67,12 @@ export interface AlertPulseTarget {
   token: number;
 }
 
+export interface ConquestBadgeInfo {
+  support: number;
+  needed: number;
+  conquerable: boolean;
+}
+
 interface HexCanvasProps {
   hexes: Map<string, HexTile>;
   nests: readonly BacteriaNest[];
@@ -78,18 +86,24 @@ interface HexCanvasProps {
   rivalTraits: readonly TraitId[];
   claimableKeys: Set<string>;
   conquerableKeys: Set<string>;
+  conquestBadges?: Map<string, ConquestBadgeInfo>;
+  pressureHighlightKeys?: Set<string>;
   spreadYeastKeys?: Set<string>;
+  spreadYeastStrain?: YeastStrain;
   selectedKey: string | null;
   turnEffects: TurnVisualEffects;
   lastEvolutionEvent: EvolutionPulseEvent | null;
   resetViewToken: number;
   focusTarget: CameraFocusTarget | null;
   alertPulse?: AlertPulseTarget | null;
+  happyBurst?: AlertPulseTarget | null;
+  tutorialHighlightKeys?: Set<string>;
   brighterClaimablePulse?: boolean;
   projectCoordRef?: React.MutableRefObject<CoordProjector | null>;
   isGameOver?: boolean;
   reduceEffects?: boolean;
   onSelectHex: (key: string | null) => void;
+  onHoverHex?: (info: { key: string; screenX: number; screenY: number } | null) => void;
 }
 
 interface TrackedMoldTransition extends MoldTransition {
@@ -207,18 +221,24 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   rivalTraits,
   claimableKeys,
   conquerableKeys,
+  conquestBadges,
+  pressureHighlightKeys,
   spreadYeastKeys,
+  spreadYeastStrain = 'leech',
   selectedKey,
   turnEffects,
   lastEvolutionEvent,
   resetViewToken,
   focusTarget,
   alertPulse = null,
+  happyBurst = null,
+  tutorialHighlightKeys,
   brighterClaimablePulse = false,
   projectCoordRef,
   isGameOver = false,
   reduceEffects = false,
   onSelectHex,
+  onHoverHex,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const requestRenderRef = useRef<(() => void) | null>(null);
@@ -237,12 +257,17 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     rivalTraits,
     claimableKeys,
     conquerableKeys,
+    conquestBadges,
+    pressureHighlightKeys,
     spreadYeastKeys,
+    spreadYeastStrain,
+    tutorialHighlightKeys,
     selectedKey,
     brighterClaimablePulse,
     isGameOver,
     reduceEffects,
     onSelectHex,
+    onHoverHex,
   });
   propsRef.current = {
     hexes,
@@ -257,12 +282,17 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     rivalTraits,
     claimableKeys,
     conquerableKeys,
+    conquestBadges,
+    pressureHighlightKeys,
     spreadYeastKeys,
+    spreadYeastStrain,
+    tutorialHighlightKeys,
     selectedKey,
     brighterClaimablePulse,
     isGameOver,
     reduceEffects,
     onSelectHex,
+    onHoverHex,
   };
 
   const cameraRef = useRef<CameraState>({
@@ -332,6 +362,12 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     startTime: number;
   } | null>(null);
   const lastAlertPulseTokenRef = useRef<number>(0);
+  const happyBurstAnimRef = useRef<{
+    key: string;
+    color: string;
+    startTime: number;
+  } | null>(null);
+  const lastHappyBurstTokenRef = useRef<number>(0);
   const lastEffectIdRef = useRef<number>(0);
   const lastEvolutionIdRef = useRef<number>(0);
 
@@ -553,6 +589,17 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     };
   }, [alertPulse]);
 
+  // Trigger joyful completion burst on a hex when a tutorial step succeeds
+  useEffect(() => {
+    if (!happyBurst || happyBurst.token === lastHappyBurstTokenRef.current) return;
+    lastHappyBurstTokenRef.current = happyBurst.token;
+    happyBurstAnimRef.current = {
+      key: happyBurst.key,
+      color: happyBurst.color,
+      startTime: performance.now(),
+    };
+  }, [happyBurst]);
+
   // Smoothly pan camera when "Find rival" or a Rival Alert banner is pressed
   useEffect(() => {
     if (!focusTarget || focusTarget.token === lastFocusTokenRef.current) return;
@@ -625,12 +672,17 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     rivalTraits,
     claimableKeys,
     conquerableKeys,
+    conquestBadges,
+    pressureHighlightKeys,
     spreadYeastKeys,
+    spreadYeastStrain,
     selectedKey,
     turnEffects,
     lastEvolutionEvent,
     focusTarget,
     alertPulse,
+    happyBurst,
+    tutorialHighlightKeys,
     brighterClaimablePulse,
     isGameOver,
     reduceEffects,
@@ -824,7 +876,10 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         rivalTraits: currentRivalTraits,
         claimableKeys: currentClaimable,
         conquerableKeys: currentConquerable,
+        conquestBadges: currentConquestBadges,
+        pressureHighlightKeys: currentPressureHighlights,
         spreadYeastKeys: currentSpreadYeastKeys,
+        spreadYeastStrain: currentSpreadYeastStrain,
         selectedKey: currentSelected,
         isGameOver: currentIsGameOver,
         reduceEffects: currentReduceEffects,
@@ -1418,8 +1473,35 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         ctx.restore();
       }
 
-      // Pass 7c: Valid border hexes when player is in Spread Yeast mode — pulsing cream & red outline
+      // Pass 7b2: Soft amber highlight on distance-2 hexes that add Attacker Pressure
+      if (currentPressureHighlights && currentPressureHighlights.size > 0) {
+        const pulse = disableAmbient
+          ? 0.72
+          : 0.58 + 0.42 * Math.sin(now * CONFIG.pulseSpeedRadPerMs * 0.9);
+        ctx.save();
+        ctx.lineJoin = 'round';
+        const insetRadius = size * 0.87;
+        for (const key of currentPressureHighlights) {
+          const hex = currentHexes.get(key);
+          if (!hex) continue;
+          const pos = axialToPixel(hex.q, hex.r, size);
+          if (pos.x < minX || pos.x > maxX || pos.y < minY || pos.y > maxY) {
+            continue;
+          }
+          traceHexPath(ctx, pos.x, pos.y, insetRadius);
+          ctx.fillStyle = `rgba(251, 191, 36, ${(0.1 + 0.08 * pulse).toFixed(3)})`;
+          ctx.fill();
+          ctx.strokeStyle = `rgba(252, 211, 77, ${(0.48 + 0.28 * pulse).toFixed(3)})`;
+          ctx.lineWidth = Math.max(1.4, 2.0 / cam.scale);
+          ctx.setLineDash([4, 4]);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // Pass 7c: Valid border hexes when player is in Spread Yeast mode — pulsing Leech cream or Dry frost-blue outline
       if (currentSpreadYeastKeys && currentSpreadYeastKeys.size > 0) {
+        const isDryMode = currentSpreadYeastStrain === 'dry';
         const pulse = disableAmbient
           ? 0.85
           : 0.65 + 0.35 * Math.sin(now * CONFIG.pulseSpeedRadPerMs * 1.3);
@@ -1437,12 +1519,14 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           }
 
           traceHexPath(ctx, pos.x, pos.y, insetRadius);
-          ctx.fillStyle = `rgba(243, 226, 179, ${(0.12 + 0.1 * pulse).toFixed(3)})`;
+          ctx.fillStyle = isDryMode
+            ? `rgba(186, 230, 253, ${(0.14 + 0.1 * pulse).toFixed(3)})`
+            : `rgba(243, 226, 179, ${(0.12 + 0.1 * pulse).toFixed(3)})`;
           ctx.fill();
           ctx.strokeStyle = 'rgba(11, 13, 18, 0.78)';
           ctx.lineWidth = Math.max(3.2, 4.2 / cam.scale);
           ctx.stroke();
-          ctx.strokeStyle = CONFIG.colors.yeastFill;
+          ctx.strokeStyle = isDryMode ? CONFIG.colors.yeastDryFill : CONFIG.colors.yeastFill;
           ctx.globalAlpha = 0.82 + 0.18 * pulse;
           ctx.lineWidth = Math.max(1.8, 2.5 / cam.scale);
           ctx.stroke();
@@ -1451,7 +1535,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         ctx.restore();
       }
 
-      // Pass 7d: LEECH effect — thin red hatch + crisp "½" on every hex affected by an enemy LEECH cell (both player & rival)
+      // Pass 7d: Yeast 2.0 effects — Leech hatch + "½" + 1-3 red dots, and Dry frost rim + 1-3 sky-blue dots
       if (currentYeastCells.length > 0) {
         ctx.save();
         ctx.font = `800 ${Math.round(size * 0.26)}px ui-sans-serif, system-ui, -apple-system, sans-serif`;
@@ -1461,58 +1545,214 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
 
         for (const hex of colonyHexList) {
           if (hex.owner === null) continue;
-          if (!isHexLeechedByEnemy(currentYeastCells, hex.owner, hex)) continue;
+          const leechStacks = getEnemyLeechStackCount(currentYeastCells, hex.owner, hex);
+          const dryStacks = getEnemyDryStackCount(currentYeastCells, hex.owner, hex);
+          if (leechStacks === 0 && dryStacks === 0) continue;
+
           const pos = axialToPixel(hex.q, hex.r, size);
           if (pos.x < minX || pos.x > maxX || pos.y < minY || pos.y > maxY) {
             continue;
           }
 
-          // Thin diagonal red hatch clipped to the affected hex
-          ctx.save();
-          traceHexPath(ctx, pos.x, pos.y, size * 0.96);
-          ctx.clip();
-          ctx.fillStyle = 'rgba(239, 68, 68, 0.09)';
-          ctx.fill();
-          ctx.strokeStyle = 'rgba(239, 68, 68, 0.42)';
-          ctx.lineWidth = Math.max(0.9, 1.15 / cam.scale);
-          ctx.beginPath();
-          for (let d = -size * 1.8; d <= size * 1.8; d += hatchSpacing) {
-            ctx.moveTo(pos.x + d - size, pos.y - size);
-            ctx.lineTo(pos.x + d + size, pos.y + size);
+          if (leechStacks > 0) {
+            // Thin diagonal red hatch clipped to the affected hex
+            ctx.save();
+            traceHexPath(ctx, pos.x, pos.y, size * 0.96);
+            ctx.clip();
+            ctx.fillStyle = 'rgba(239, 68, 68, 0.09)';
+            ctx.fill();
+            ctx.strokeStyle = 'rgba(239, 68, 68, 0.42)';
+            ctx.lineWidth = Math.max(0.9, 1.15 / cam.scale);
+            ctx.beginPath();
+            for (let d = -size * 1.8; d <= size * 1.8; d += hatchSpacing) {
+              ctx.moveTo(pos.x + d - size, pos.y - size);
+              ctx.lineTo(pos.x + d + size, pos.y + size);
+            }
+            ctx.stroke();
+            ctx.restore();
+
+            // Crisp "½" badge on each leeched hex
+            const bx = pos.x + size * 0.42;
+            const by = pos.y - size * 0.42;
+            const br = size * 0.21;
+
+            ctx.fillStyle = 'rgba(14, 12, 16, 0.92)';
+            ctx.strokeStyle = CONFIG.colors.yeastLeechRing;
+            ctx.lineWidth = Math.max(1.1, 1.4 / cam.scale);
+            ctx.beginPath();
+            ctx.arc(bx, by, br, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+
+            ctx.fillStyle = '#fca5a5';
+            ctx.fillText('½', bx, by + 0.5);
           }
-          ctx.stroke();
-          ctx.restore();
 
-          // Crisp "½" badge on each leeched hex
-          const bx = pos.x + size * 0.42;
-          const by = pos.y - size * 0.42;
-          const br = size * 0.21;
+          if (dryStacks > 0) {
+            // Subtle frost rim indicating Moisture drain
+            ctx.save();
+            traceHexPath(ctx, pos.x, pos.y, size * 0.92);
+            ctx.fillStyle = 'rgba(56, 189, 248, 0.08)';
+            ctx.fill();
+            ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
+            ctx.lineWidth = Math.max(1.1, 1.4 / cam.scale);
+            ctx.stroke();
+            ctx.restore();
+          }
 
-          ctx.fillStyle = 'rgba(14, 12, 16, 0.92)';
-          ctx.strokeStyle = CONFIG.colors.yeastLeechRing;
-          ctx.lineWidth = Math.max(1.1, 1.4 / cam.scale);
-          ctx.beginPath();
-          ctx.arc(bx, by, br, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.stroke();
-
-          ctx.fillStyle = '#fca5a5';
-          ctx.fillText('½', bx, by + 0.5);
+          // 1-3 small stacking dots on the affected hex (red = Leech, sky-blue = Dry)
+          const dotR = Math.max(2.6, size * 0.078);
+          const dotStep = dotR * 2.45;
+          if (leechStacks > 0) {
+            const startX = pos.x - size * 0.44;
+            const dotY = pos.y - size * 0.44;
+            for (let i = 0; i < leechStacks; i++) {
+              const dx = startX + i * dotStep;
+              ctx.fillStyle = 'rgba(11, 13, 18, 0.9)';
+              ctx.beginPath();
+              ctx.arc(dx, dotY, dotR + 1.1, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.fillStyle = '#f87171';
+              ctx.beginPath();
+              ctx.arc(dx, dotY, dotR, 0, Math.PI * 2);
+              ctx.fill();
+            }
+          }
+          if (dryStacks > 0) {
+            const startX = pos.x - size * 0.44;
+            const dotY = leechStacks > 0 ? pos.y - size * 0.24 : pos.y - size * 0.44;
+            for (let i = 0; i < dryStacks; i++) {
+              const dx = startX + i * dotStep;
+              ctx.fillStyle = 'rgba(11, 13, 18, 0.9)';
+              ctx.beginPath();
+              ctx.arc(dx, dotY, dotR + 1.1, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.fillStyle = '#38bdf8';
+              ctx.beginPath();
+              ctx.arc(dx, dotY, dotR, 0, Math.PI * 2);
+              ctx.fill();
+            }
+          }
         }
         ctx.restore();
       }
 
-      // Pass 8a: Subtle dark hover cue on desktop pointer (no harsh white box)
+      // Pass 7e: Conquest support badge ("2/3") on every enemy hex touching player's colony
+      if (currentConquestBadges && currentConquestBadges.size > 0 && !currentIsGameOver) {
+        ctx.save();
+        const fontSize = Math.max(10, Math.round(size * 0.25));
+        ctx.font = `800 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+
+        for (const [key, badge] of currentConquestBadges.entries()) {
+          const hex = currentHexes.get(key);
+          if (!hex) continue;
+          const pos = axialToPixel(hex.q, hex.r, size);
+          if (pos.x < minX || pos.x > maxX || pos.y < minY || pos.y > maxY) {
+            continue;
+          }
+
+          const label = `${badge.support}/${badge.needed}`;
+          const textW = ctx.measureText(label).width;
+          const padX = Math.max(4, size * 0.12);
+          const pillW = Math.max(size * 0.56, textW + padX * 2);
+          const pillH = Math.max(14, size * 0.34);
+          const pillR = pillH * 0.46;
+          const cx = pos.x;
+          const cy = pos.y + size * 0.48;
+          const left = cx - pillW * 0.5;
+          const top = cy - pillH * 0.5;
+
+          ctx.fillStyle = badge.conquerable
+            ? 'rgba(6, 95, 70, 0.95)'
+            : 'rgba(13, 18, 29, 0.9)';
+          ctx.strokeStyle = badge.conquerable
+            ? '#34d399'
+            : 'rgba(203, 213, 225, 0.45)';
+          ctx.lineWidth = Math.max(1.1, 1.4 / cam.scale);
+
+          ctx.beginPath();
+          ctx.moveTo(left + pillR, top);
+          ctx.lineTo(left + pillW - pillR, top);
+          ctx.quadraticCurveTo(left + pillW, top, left + pillW, top + pillR);
+          ctx.lineTo(left + pillW, top + pillH - pillR);
+          ctx.quadraticCurveTo(left + pillW, top + pillH, left + pillW - pillR, top + pillH);
+          ctx.lineTo(left + pillR, top + pillH);
+          ctx.quadraticCurveTo(left, top + pillH, left, top + pillH - pillR);
+          ctx.lineTo(left, top + pillR);
+          ctx.quadraticCurveTo(left, top, left + pillR, top);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+
+          ctx.fillStyle = badge.conquerable ? '#ecfdf5' : '#e2e8f0';
+          ctx.fillText(label, cx, cy + 0.5);
+        }
+        ctx.restore();
+      }
+
+      // Pass 8a: Hover cue on desktop pointer — crisp glow on claimable/conquerable hexes
       const hoveredKey = hoveredKeyRef.current;
       if (hoveredKey && hoveredKey !== currentSelected) {
         const hoveredHex = currentHexes.get(hoveredKey);
         if (hoveredHex) {
           const pos = axialToPixel(hoveredHex.q, hoveredHex.r, size);
-          traceHexPath(ctx, pos.x, pos.y, size);
-          ctx.strokeStyle = 'rgba(18, 12, 8, 0.24)';
-          ctx.lineWidth = Math.max(1.1, 1.4 / cam.scale);
+          const isClaimableHover = currentClaimable.has(hoveredKey);
+          const isConquerableHover = currentConquerable.has(hoveredKey);
+          if (isClaimableHover || isConquerableHover) {
+            const hoverColor = isClaimableHover
+              ? CONFIG.molds[currentPlayerMold].color
+              : CONFIG.molds[currentPlayerMold].textColor;
+            ctx.save();
+            ctx.lineJoin = 'round';
+            traceHexPath(ctx, pos.x, pos.y, size * 0.93);
+            ctx.fillStyle = hoverColor;
+            ctx.globalAlpha = 0.22;
+            ctx.fill();
+            ctx.globalAlpha = 0.95;
+            ctx.strokeStyle = '#fef08a';
+            ctx.lineWidth = Math.max(2.0, 2.8 / cam.scale);
+            ctx.stroke();
+            ctx.restore();
+          } else {
+            traceHexPath(ctx, pos.x, pos.y, size);
+            ctx.strokeStyle = 'rgba(18, 12, 8, 0.24)';
+            ctx.lineWidth = Math.max(1.1, 1.4 / cam.scale);
+            ctx.stroke();
+          }
+        }
+      }
+
+      // Pass 8a2: Pulsing golden glow on active tutorial target hex(es)
+      const currentTutHighlights = propsRef.current.tutorialHighlightKeys;
+      if (currentTutHighlights && currentTutHighlights.size > 0) {
+        const tutPulse = disableAmbient
+          ? 0.85
+          : 0.55 + 0.45 * Math.sin(now * 0.0065);
+        ctx.save();
+        ctx.lineJoin = 'round';
+        for (const key of currentTutHighlights) {
+          const hex = currentHexes.get(key);
+          if (!hex) continue;
+          const pos = axialToPixel(hex.q, hex.r, size);
+          if (pos.x < minX || pos.x > maxX || pos.y < minY || pos.y > maxY) {
+            continue;
+          }
+          traceHexPath(ctx, pos.x, pos.y, size * 0.92);
+          ctx.fillStyle = '#fef08a';
+          ctx.globalAlpha = 0.14 + 0.18 * tutPulse;
+          ctx.fill();
+
+          ctx.globalAlpha = 0.8 + 0.2 * tutPulse;
+          ctx.strokeStyle = '#0b0d12';
+          ctx.lineWidth = Math.max(4.0, 5.2 / cam.scale);
+          ctx.stroke();
+          ctx.strokeStyle = '#fef08a';
+          ctx.lineWidth = Math.max(2.4, 3.2 / cam.scale);
           ctx.stroke();
         }
+        ctx.restore();
       }
 
       // Pass 8b: Selected hex — 30% dark outer hex border + crisp luminous inner highlight
@@ -1585,6 +1825,46 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         }
       }
 
+      // Pass 8d: Joyful sparkle burst on hex when a tutorial step completes
+      const activeHappy = happyBurstAnimRef.current;
+      if (activeHappy) {
+        const BURST_MS = 780;
+        const elapsed = now - activeHappy.startTime;
+        if (elapsed >= BURST_MS) {
+          happyBurstAnimRef.current = null;
+        } else {
+          const hex = currentHexes.get(activeHappy.key);
+          if (hex) {
+            const pos = axialToPixel(hex.q, hex.r, size);
+            const t = Math.max(0, Math.min(1, elapsed / BURST_MS));
+            const eased = 1 - Math.pow(1 - t, 3);
+            const fade = 1 - t;
+            ctx.save();
+            // Expanding golden celebration ring
+            ctx.beginPath();
+            ctx.arc(pos.x, pos.y, size * (0.65 + eased * 1.1), 0, Math.PI * 2);
+            ctx.globalAlpha = fade * 0.9;
+            ctx.strokeStyle = '#fef08a';
+            ctx.lineWidth = Math.max(2.5, 3.4 / cam.scale);
+            ctx.stroke();
+
+            // 8 outward burst particles
+            for (let i = 0; i < 8; i++) {
+              const ang = (Math.PI * 2 * i) / 8 + 0.25;
+              const dist = size * (0.45 + eased * 1.15);
+              const px = pos.x + Math.cos(ang) * dist;
+              const py = pos.y + Math.sin(ang) * dist;
+              ctx.beginPath();
+              ctx.arc(px, py, Math.max(2.4, (4.2 * (1 - t * 0.5)) / cam.scale), 0, Math.PI * 2);
+              ctx.fillStyle = i % 2 === 0 ? '#fef08a' : activeHappy.color;
+              ctx.globalAlpha = fade * 0.95;
+              ctx.fill();
+            }
+            ctx.restore();
+          }
+        }
+      }
+
       ctx.restore();
 
       // --- Screen-Space Dark Vignette framing the viewport (cached offscreen; rebuilt only on resize) ---
@@ -1603,6 +1883,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         flashAnimsRef.current.length > 0 ||
         evolutionPulsesRef.current.length > 0 ||
         alertPulseAnimRef.current !== null ||
+        happyBurstAnimRef.current !== null ||
+        (currentTutHighlights !== undefined && currentTutHighlights.size > 0) ||
         pointersRef.current.size > 0;
 
       if (hasActiveTimedAnim) {
@@ -1682,10 +1964,20 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         const axial = pixelToAxial(wx, wy, CONFIG.hexSize);
         const key = hexKey(axial.q, axial.r);
         const nextHover = propsRef.current.hexes.has(key) ? key : null;
+        const isInteractiveHover =
+          nextHover !== null &&
+          (propsRef.current.claimableKeys.has(nextHover) ||
+            propsRef.current.conquerableKeys.has(nextHover) ||
+            Boolean(propsRef.current.spreadYeastKeys?.has(nextHover)) ||
+            Boolean(propsRef.current.tutorialHighlightKeys?.has(nextHover)));
+        canvas.style.cursor = isInteractiveHover ? 'pointer' : '';
         if (nextHover !== hoveredKeyRef.current) {
           hoveredKeyRef.current = nextHover;
           requestRenderRef.current?.();
         }
+        propsRef.current.onHoverHex?.(
+          nextHover ? { key: nextHover, screenX: e.clientX, screenY: e.clientY } : null
+        );
       }
       return;
     }
@@ -1702,6 +1994,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         gestureRef.current.totalDragDist > 3 ||
         gestureRef.current.hadPinch
       ) {
+        propsRef.current.onHoverHex?.(null);
         panAnimRef.current = null;
         cam.x -= dx / cam.scale;
         cam.y -= dy / cam.scale;
@@ -1781,10 +2074,14 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   };
 
   const handlePointerLeave = () => {
+    if (canvasRef.current) {
+      canvasRef.current.style.cursor = '';
+    }
     if (hoveredKeyRef.current !== null) {
       hoveredKeyRef.current = null;
       requestRenderRef.current?.();
     }
+    propsRef.current.onHoverHex?.(null);
   };
 
   return (

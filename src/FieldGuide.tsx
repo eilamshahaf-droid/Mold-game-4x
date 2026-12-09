@@ -260,10 +260,12 @@ const UnitArtCanvas: React.FC<{
       const sampleCell: YeastCell = {
         id: 'guide-yeast',
         owner: 'player',
+        strain: 'leech',
         q: 0,
         r: 0,
         key: '0,0',
-        turnsLeft: CONFIG.yeastSpreadTurns,
+        turnsLeft: 0,
+        createdSeq: 1,
       };
       drawYeastCell(
         ctx,
@@ -778,7 +780,7 @@ export const FieldGuide: React.FC<FieldGuideProps> = ({
                             {def.effectText}
                           </p>
                           <p className="mt-0.5 text-[11px] text-slate-400">
-                            Half price: {def.adaptConditionLabel}
+                            Half price when: {def.adaptConditionLabel}
                           </p>
                         </div>
                       );
@@ -797,7 +799,13 @@ export const FieldGuide: React.FC<FieldGuideProps> = ({
                 <div className="min-w-0 flex-1">
                   <h3 className="text-base font-bold text-white">Yeast</h3>
                   <p className="mt-1.5 text-sm leading-relaxed text-slate-300">
-                    Spread Yeast on your border: enemy hexes next to it are 2 easier to conquer for 3 turns.
+                    Place Yeast on your border ({CONFIG.yeastSpreadCost} Sugar,{' '}
+                    {CONFIG.yeastUpkeepCost} Sugar/turn upkeep, max{' '}
+                    {CONFIG.yeastMaxAlive} alive). <strong className="text-rose-300">Leech</strong>{' '}
+                    halves enemy yields and reduces conquest margin by 2/3/4 (stacks up to 3).{' '}
+                    <strong className="text-sky-300">Dry</strong> (Osmotic Yeast trait) drains{' '}
+                    {CONFIG.yeastDryDrain} Moisture per adjacent enemy hex each turn. Destroy
+                    enemy Yeast touching your colony for {CONFIG.yeastKillCost} Sugar.
                   </p>
                 </div>
               </div>
@@ -933,18 +941,19 @@ export const FieldGuide: React.FC<FieldGuideProps> = ({
                   <span className="font-mono font-semibold text-white">
                     {CONFIG.turnLimit}
                   </span>{' '}
-                  turns, the mold with more Spores wins.
+                  turns, the mold with the highest Score (Spores +{' '}
+                  {CONFIG.landScorePerHex} × hexes) wins.
                 </p>
               </div>
 
               <div className="rounded-xl border border-white/12 bg-[#0e1420] p-4">
                 <div className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                  Reading the score bar
+                  Reading the race bar
                 </div>
                 <p className="mt-1.5 text-sm leading-relaxed text-slate-200">
-                  Left shows your mold and Spores, middle shows the rival&apos;s mold and
-                  Spores, right shows <span className="font-mono text-white">your food hexes / total food hexes · rival food hexes</span>,
-                  and the white line on the bar marks the Domination target.
+                  Shows your food hexes, the rival&apos;s food hexes, the Domination goal,
+                  and live Score (Spores + {CONFIG.landScorePerHex} × hexes). Tap the bar
+                  anytime for full win progress.
                 </p>
               </div>
             </div>
@@ -960,7 +969,7 @@ export const FieldGuide: React.FC<FieldGuideProps> = ({
                   'Build Pin Forests on Seed Hills and Spore Heads on Butter.',
                   'Keep a Brush near nests and near the rival.',
                   "Don't spread too thin: every hex costs Moisture.",
-                  "Spores win the game if time runs out, so don't spend every last one.",
+                  `Final Score is Spores + ${CONFIG.landScorePerHex} × hexes — keep spreading and banking Spores.`,
                 ].map((tip, idx) => (
                   <li
                     key={idx}

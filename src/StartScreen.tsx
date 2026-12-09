@@ -1,4 +1,4 @@
-import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { GeneratedMap } from './mapgen';
 import { getCachedTerrainCanvas } from './drawTerrain';
 import {
@@ -20,10 +20,6 @@ import {
 import { SaveRecord, formatSavedTimestamp } from './saves';
 import { BUILD_VERSION_LABEL } from './testerTools';
 
-const LazyHowToPlayModal = React.lazy(() =>
-  import('./Tutorial').then((m) => ({ default: m.HowToPlayModal }))
-);
-
 export type RivalChoice = 'random' | MoldId;
 
 interface StartScreenProps {
@@ -33,6 +29,8 @@ interface StartScreenProps {
   difficulty: DifficultyId;
   mapType: MapTypeId;
   tutorialEnabled: boolean;
+  isFirstGame: boolean;
+  isTouchDevice: boolean;
   devMode: boolean;
   reduceEffects?: boolean;
   autosave: SaveRecord | null;
@@ -47,6 +45,7 @@ interface StartScreenProps {
   onToggleTutorial: (enabled: boolean) => void;
   onToggleDevMode: (enabled: boolean) => void;
   onOpenFieldGuide: () => void;
+  onOpenHowToPlay: () => void;
   onContinue: () => void;
   onOpenSaves: () => void;
   onStart: () => void;
@@ -325,6 +324,8 @@ export const StartScreen: React.FC<StartScreenProps> = ({
   difficulty,
   mapType,
   tutorialEnabled,
+  isFirstGame,
+  isTouchDevice,
   devMode,
   reduceEffects = false,
   autosave,
@@ -339,11 +340,11 @@ export const StartScreen: React.FC<StartScreenProps> = ({
   onToggleTutorial,
   onToggleDevMode,
   onOpenFieldGuide,
+  onOpenHowToPlay,
   onContinue,
   onOpenSaves,
   onStart,
 }) => {
-  const [showHowToPlay, setShowHowToPlay] = useState(false);
   const [devToast, setDevToast] = useState<string | null>(null);
   const versionTapCountRef = useRef<number>(0);
   const versionTapTimerRef = useRef<number | null>(null);
@@ -543,10 +544,10 @@ export const StartScreen: React.FC<StartScreenProps> = ({
 
                     <button
                       type="button"
-                      onClick={() => setShowHowToPlay(true)}
+                      onClick={onOpenHowToPlay}
                       className="h-12 rounded-xl border border-white/15 bg-white/6 px-4 text-xs font-semibold text-slate-200 transition-colors hover:border-white/30 hover:bg-white/12 hover:text-white active:scale-[0.98]"
                     >
-                      How to play
+                      How to Play
                     </button>
 
                     {hasAnySaves && (
@@ -573,7 +574,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                   The Six Molds
                 </h2>
                 <span className="text-[11px] text-slate-400">
-                  Tap a mold to play as it
+                  {isTouchDevice ? 'Tap' : 'Click'} a mold to play as it
                 </span>
               </div>
 
@@ -849,45 +850,66 @@ export const StartScreen: React.FC<StartScreenProps> = ({
               })}
             </div>
 
-            <p className="text-[11px] text-slate-300/90">
-              {difficulty === 'easy'
-                ? 'Rival gets -15% Sugar'
-                : difficulty === 'hard'
-                  ? 'Rival gets +15% Sugar and avoids bacteria'
-                  : 'Standard rival'}
-            </p>
+            <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-[11px]">
+              <p className="text-slate-300/90">
+                {difficulty === 'easy'
+                  ? 'Rival gets -15% Sugar'
+                  : difficulty === 'hard'
+                    ? 'Rival gets +15% Sugar and avoids bacteria'
+                    : 'Standard rival'}
+              </p>
+              <p className="font-medium text-emerald-300/90">
+                First game? We recommend Easy.
+              </p>
+            </div>
           </section>
 
-          {/* Tutorial switch & How to play */}
+          {/* Tutorial switch & How to Play */}
           <div className="flex items-center justify-between gap-3 rounded-xl border border-white/12 bg-[#101520]/84 px-3.5 py-2.5 backdrop-blur-md">
             <button
               type="button"
               role="switch"
-              aria-checked={tutorialEnabled}
-              onClick={() => onToggleTutorial(!tutorialEnabled)}
-              className="flex items-center gap-2.5 text-left focus:outline-none"
+              aria-checked={isFirstGame ? true : tutorialEnabled}
+              disabled={isFirstGame}
+              onClick={() => {
+                if (!isFirstGame) onToggleTutorial(!tutorialEnabled);
+              }}
+              className={`flex items-center gap-2.5 text-left focus:outline-none ${
+                isFirstGame ? 'cursor-not-allowed opacity-90' : ''
+              }`}
             >
               <span
                 className="relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border border-white/15 transition-colors"
                 style={{
-                  backgroundColor: tutorialEnabled
-                    ? selectedMoldDef.color
-                    : 'rgba(255, 255, 255, 0.14)',
+                  backgroundColor:
+                    isFirstGame || tutorialEnabled
+                      ? selectedMoldDef.color
+                      : 'rgba(255, 255, 255, 0.14)',
                 }}
               >
                 <span
                   className={`inline-block h-4 w-4 rounded-full shadow transition-transform ${
-                    tutorialEnabled ? 'translate-x-5' : 'translate-x-1'
+                    isFirstGame || tutorialEnabled
+                      ? 'translate-x-5'
+                      : 'translate-x-1'
                   }`}
                   style={{
-                    backgroundColor: tutorialEnabled
-                      ? selectedMoldDef.contrastText
-                      : '#cbd5e1',
+                    backgroundColor:
+                      isFirstGame || tutorialEnabled
+                        ? selectedMoldDef.contrastText
+                        : '#cbd5e1',
                   }}
                 />
               </span>
-              <span className="text-xs font-semibold text-slate-200">
-                Tutorial
+              <span className="flex flex-col">
+                <span className="text-xs font-semibold text-slate-200">
+                  Tutorial
+                </span>
+                {isFirstGame && (
+                  <span className="text-[10px] text-slate-400">
+                    On for first game
+                  </span>
+                )}
               </span>
             </button>
 
@@ -908,10 +930,10 @@ export const StartScreen: React.FC<StartScreenProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => setShowHowToPlay(true)}
+                onClick={onOpenHowToPlay}
                 className="rounded-lg border border-white/15 bg-white/6 px-2.5 py-1.5 text-xs font-semibold text-slate-200 transition-colors hover:border-white/30 hover:bg-white/12 hover:text-white active:scale-[0.98]"
               >
-                How to play
+                How to Play
               </button>
             </div>
           </div>
@@ -1018,18 +1040,6 @@ export const StartScreen: React.FC<StartScreenProps> = ({
         >
           {devToast}
         </div>
-      )}
-
-      {showHowToPlay && (
-        <Suspense fallback={null}>
-          <LazyHowToPlayModal
-            open={showHowToPlay}
-            accentColor={selectedMoldDef.color}
-            accentTextColor={selectedMoldDef.textColor}
-            accentContrastText={selectedMoldDef.contrastText}
-            onClose={() => setShowHowToPlay(false)}
-          />
-        </Suspense>
       )}
     </div>
   );

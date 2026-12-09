@@ -9,9 +9,13 @@ import {
   MoldId,
   TerrainType,
   TraitId,
+  YeastStrain,
   calculateTurnIncomeForColony,
   countColonyHexes,
   countColonyYeastCells,
+  countColonyYeastCellsByStrain,
+  getAttackerPressure,
+  getColonyScoreBreakdown,
   hexDistance,
   isColonyOverextended,
   isHexLeechedByEnemy,
@@ -38,6 +42,9 @@ export const LONG_PAUSE_THRESHOLD_MS = 120_000;
 const CONSENT_STORAGE_KEY = 'mold_city_playtest_consent_v1';
 const GAMES_STORAGE_KEY = 'mold_city_playtest_games_v1';
 const GUIDE_STORAGE_KEY = 'mold_city_playtest_guide_v1';
+const TUTORIAL_COMPLETED_KEY = 'mold_city_tutorial_completed_v1';
+const ONBOARDING_CARDS_SEEN_KEY = 'mold_city_onboarding_cards_v1';
+const END_TURN_NUDGE_DISABLED_KEY = 'mold_city_hide_end_turn_nudge_v1';
 
 const ALL_TERRAINS: readonly TerrainType[] = [
   'crumb',
@@ -103,6 +110,14 @@ export interface PlaytestColonyTurnSnapshot {
   districts: Record<DistrictType, number>;
   traits: TraitId[];
   yeastAlive: number;
+  yeastByStrain: {
+    leech: number;
+    dry: number;
+  };
+  yeastUpkeepPaid: number;
+  yeastStarved: number;
+  droughtTurn: boolean;
+  score: number;
   overextended: boolean;
   hexesConquered: number;
   hexesLostToConquest: number;
@@ -125,6 +140,10 @@ export type PlaytestEventType =
   | 'district'
   | 'trait'
   | 'yeast'
+  | 'yeast_placed'
+  | 'yeast_killed'
+  | 'yeast_starved'
+  | 'conquest_blocked'
   | 'attack'
   | 'hex_lost'
   | 'etch'
@@ -150,6 +169,12 @@ export interface PlaytestEvent {
   key?: string;
   terrain?: TerrainType;
   detail?: string;
+  strain?: YeastStrain;
+  by?: 'player' | 'rival' | 'brush' | 'conquest';
+  reason?: string;
+  support?: number;
+  needed?: number;
+  pressureValue?: number;
   resourcesSpent: {
     sugar: number;
     moisture: number;
@@ -190,11 +215,31 @@ export interface PlaytestSurveyResponse {
   submittedAt: string;
 }
 
+export interface PlaytestTutorialStepLog {
+  stepId: string;
+  startedAt: string;
+  completedAt: string | null;
+  seconds: number | null;
+  wrongTaps: number;
+  completed: boolean;
+}
+
+export interface PlaytestEndTurnNudgeLog {
+  turn: number;
+  claimableHexes: number;
+  sugar: number;
+  choice: 'keep' | 'end' | 'dont_remind';
+}
+
+export type PlaytestGameStatus = 'in_progress' | 'finished' | 'abandoned';
+
 export interface PlaytestGameRecord {
   schema: typeof PLAYTEST_SCHEMA;
   gameId: string;
   testerCode: string;
   startedAt: string;
+  lastActiveAt: string;
+  status: PlaytestGameStatus;
   buildVersion: string;
   map: MapTypeId;
   playerMold: MoldId;
@@ -202,6 +247,11 @@ export interface PlaytestGameRecord {
   difficulty: DifficultyId;
   seed: number;
   tutorialEnabled: boolean;
+  firstGame: boolean;
+  tutorialSkipped: boolean;
+  tutorialSteps: PlaytestTutorialStepLog[];
+  endTurnNudges: PlaytestEndTurnNudgeLog[];
+  raceBarTaps: number;
   configSnapshot: Record<string, unknown>;
   initialMap: PlaytestInitialMap;
   turns: PlaytestTurnSnapshot[];
@@ -214,6 +264,10 @@ export interface PlaytestGameRecord {
   endedAt?: string;
   finalHexes?: { player: number; rival: number };
   finalSpores?: { player: number; rival: number };
+  scoreBreakdown?: {
+    player: { spores: number; land: number; total: number };
+    rival: { spores: number; land: number; total: number };
+  };
   totalMinutes?: number;
   survey?: PlaytestSurveyResponse;
 }
@@ -231,6 +285,9 @@ interface StoredPlaytestGameWrapper {
 let memConsent: PlaytestConsentState | null = null;
 let memGames: StoredPlaytestGameWrapper[] | null = null;
 let memGuideMetrics: PlaytestGuideMetrics | null = null;
+let memTutorialCompleted = false;
+let memOnboardingCardsSeen = false;
+let memEndTurnNudgeDisabled = false;
 
 function getStorage(): Storage | null {
   try {
@@ -671,8 +728,13 @@ function buildColonySnapshot(
     state.yeastCells
   );
 
+  const yeastMetrics = isPlayer
+    ? state.playerYeastTurnMetrics
+    : state.rivalYeastTurnMetrics;
+  const scoreBd = getColonyScoreBreakdown(state, colony);
+
   return {
-    hexes: countColonyHexes(state.hexes, colony),
+    hexes: scoreBd.hexes,
     sugar: resources.sugar,
     moisture: resources.moisture,
     spores: resources.spores,
@@ -684,6 +746,11 @@ function buildColonySnapshot(
     districts: countDistrictsByType(state, colony),
     traits: [...traits],
     yeastAlive: countColonyYeastCells(state.yeastCells, colony),
+    yeastByStrain: countColonyYeastCellsByStrain(state.yeastCells, colony),
+    yeastUpkeepPaid: yeastMetrics?.upkeepPaid ?? 0,
+    yeastStarved: yeastMetrics?.starvedCount ?? 0,
+    droughtTurn: isPlayer ? state.isDrought : state.rival.isDrought,
+    score: scoreBd.total,
     overextended: isColonyOverextended(state.hexes, colony),
     hexesConquered: isPlayer
       ? state.playerHexesConquered
@@ -787,6 +854,11 @@ export function diffGameStatesForEvents(
           before.hexes,
           defender
         );
+        const pressureValue = getAttackerPressure(
+          before.hexes,
+          attacker,
+          beforeHex
+        ).pressure;
         events.push({
           turn,
           side: attacker,
@@ -794,6 +866,7 @@ export function diffGameStatesForEvents(
           key,
           terrain: afterHex.terrain,
           detail: beforeHex.isCapital ? 'capital' : undefined,
+          pressureValue,
           resourcesSpent: spentFor(attacker),
           ...(attacker === 'player' && msSinceTurnStart !== undefined
             ? { msSinceTurnStart }
@@ -890,22 +963,113 @@ export function diffGameStatesForEvents(
     }
   }
 
-  // 3. Yeast spread
-  const beforeYeastIds = new Set(before.yeastCells.map((y) => y.id));
+  // 3. Yeast placed, killed, or starved
+  const beforeYeastById = new Map(before.yeastCells.map((y) => [y.id, y]));
+  const afterYeastById = new Map(after.yeastCells.map((y) => [y.id, y]));
+
   for (const y of after.yeastCells) {
-    if (!beforeYeastIds.has(y.id)) {
+    if (!beforeYeastById.has(y.id)) {
       const tile = after.hexes.get(y.key);
       events.push({
         turn,
         side: y.owner,
-        type: 'yeast',
+        type: 'yeast_placed',
         key: y.key,
+        strain: y.strain,
+        detail: y.strain,
         terrain: tile?.terrain,
         resourcesSpent: spentFor(y.owner),
         ...(y.owner === 'player' && msSinceTurnStart !== undefined
           ? { msSinceTurnStart }
           : {}),
         ...(y.owner === 'rival' ? { aiReasoning: attachReasoningOnce() } : {}),
+      });
+      primaryActionEmitted = true;
+    }
+  }
+
+  const playerStarvedKeys =
+    after.playerYeastTurnMetrics !== before.playerYeastTurnMetrics
+      ? new Set(after.playerYeastTurnMetrics?.starvedKeys ?? [])
+      : new Set<string>();
+  const rivalStarvedKeys =
+    after.rivalYeastTurnMetrics !== before.rivalYeastTurnMetrics
+      ? new Set(after.rivalYeastTurnMetrics?.starvedKeys ?? [])
+      : new Set<string>();
+  const brushKilledKeys =
+    after.lastBrushKilledYeast !== before.lastBrushKilledYeast
+      ? new Set((after.lastBrushKilledYeast ?? []).map((item) => item.key))
+      : new Set<string>();
+
+  for (const [id, by] of beforeYeastById.entries()) {
+    if (afterYeastById.has(id)) continue;
+    const tile = after.hexes.get(by.key);
+    const beforeTile = before.hexes.get(by.key);
+    const wasStarved =
+      (by.owner === 'player' && playerStarvedKeys.has(by.key)) ||
+      (by.owner === 'rival' && rivalStarvedKeys.has(by.key));
+
+    if (wasStarved) {
+      events.push({
+        turn,
+        side: by.owner,
+        type: 'yeast_starved',
+        key: by.key,
+        strain: by.strain,
+        detail: by.strain,
+        terrain: tile?.terrain,
+        resourcesSpent: zeroSpent,
+      });
+      continue;
+    }
+
+    if (brushKilledKeys.has(by.key)) {
+      const killerSide: ColonyId = by.owner === 'player' ? 'rival' : 'player';
+      events.push({
+        turn,
+        side: killerSide,
+        type: 'yeast_killed',
+        by: 'brush',
+        key: by.key,
+        strain: by.strain,
+        detail: by.strain,
+        terrain: tile?.terrain,
+        resourcesSpent: zeroSpent,
+      });
+      continue;
+    }
+
+    const hexFlipped = beforeTile && tile && beforeTile.owner !== tile.owner;
+    if (hexFlipped) {
+      events.push({
+        turn,
+        side: tile.owner ?? (actorSide ?? 'bacteria'),
+        type: 'yeast_killed',
+        by: 'conquest',
+        key: by.key,
+        strain: by.strain,
+        detail: by.strain,
+        terrain: tile.terrain,
+        resourcesSpent: zeroSpent,
+      });
+      continue;
+    }
+
+    if (actorSide === 'player' || actorSide === 'rival') {
+      events.push({
+        turn,
+        side: actorSide,
+        type: 'yeast_killed',
+        by: actorSide,
+        key: by.key,
+        strain: by.strain,
+        detail: by.strain,
+        terrain: tile?.terrain,
+        resourcesSpent: spentFor(actorSide),
+        ...(actorSide === 'player' && msSinceTurnStart !== undefined
+          ? { msSinceTurnStart }
+          : {}),
+        ...(actorSide === 'rival' ? { aiReasoning: attachReasoningOnce() } : {}),
       });
       primaryActionEmitted = true;
     }
@@ -1030,21 +1194,101 @@ export function diffGameStatesForEvents(
   return events;
 }
 
+export function hasCompletedTutorialOnce(): boolean {
+  if (memTutorialCompleted) return true;
+  const storage = getStorage();
+  if (!storage) return false;
+  try {
+    const val = storage.getItem(TUTORIAL_COMPLETED_KEY) === '1';
+    if (val) memTutorialCompleted = true;
+    return val;
+  } catch {
+    return false;
+  }
+}
+
+export function markTutorialCompletedOnce(): void {
+  memTutorialCompleted = true;
+  const storage = getStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(TUTORIAL_COMPLETED_KEY, '1');
+  } catch {
+    // ignore
+  }
+}
+
+export function hasSeenOnboardingCards(): boolean {
+  if (memOnboardingCardsSeen) return true;
+  const storage = getStorage();
+  if (!storage) return false;
+  try {
+    const val = storage.getItem(ONBOARDING_CARDS_SEEN_KEY) === '1';
+    if (val) memOnboardingCardsSeen = true;
+    return val;
+  } catch {
+    return false;
+  }
+}
+
+export function markOnboardingCardsSeen(): void {
+  memOnboardingCardsSeen = true;
+  const storage = getStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(ONBOARDING_CARDS_SEEN_KEY, '1');
+  } catch {
+    // ignore
+  }
+}
+
+export function isEndTurnNudgeDisabled(): boolean {
+  if (memEndTurnNudgeDisabled) return true;
+  const storage = getStorage();
+  if (!storage) return false;
+  try {
+    const val = storage.getItem(END_TURN_NUDGE_DISABLED_KEY) === '1';
+    if (val) memEndTurnNudgeDisabled = true;
+    return val;
+  } catch {
+    return false;
+  }
+}
+
+export function setEndTurnNudgeDisabled(disabled: boolean): void {
+  memEndTurnNudgeDisabled = disabled;
+  const storage = getStorage();
+  if (!storage) return;
+  try {
+    if (disabled) {
+      storage.setItem(END_TURN_NUDGE_DISABLED_KEY, '1');
+    } else {
+      storage.removeItem(END_TURN_NUDGE_DISABLED_KEY);
+    }
+  } catch {
+    // ignore
+  }
+}
+
 export function startPlaytestGame(
   state: GameState,
-  tutorialEnabled: boolean
+  tutorialEnabled: boolean,
+  firstGame = false
 ): string | null {
   const consent = getPlaytestConsent();
   if (!consent.accepted || !consent.testerCode) return null;
 
   const gameId = `g-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const writeKey = generateWriteKey();
+  const nowIso = new Date().toISOString();
 
   const record: PlaytestGameRecord = {
     schema: PLAYTEST_SCHEMA,
     gameId,
     testerCode: consent.testerCode,
-    startedAt: new Date().toISOString(),
+    startedAt: nowIso,
+    lastActiveAt: nowIso,
+    status: 'in_progress',
     buildVersion: BUILD_VERSION_SHORT,
     map: state.mapType,
     playerMold: state.playerMold,
@@ -1052,6 +1296,11 @@ export function startPlaytestGame(
     difficulty: state.difficulty,
     seed: state.seed,
     tutorialEnabled,
+    firstGame,
+    tutorialSkipped: false,
+    tutorialSteps: [],
+    endTurnNudges: [],
+    raceBarTaps: 0,
     configSnapshot: buildPlaytestConfigSnapshot(),
     initialMap: buildPlaytestInitialMap(state),
     turns: [],
@@ -1071,6 +1320,49 @@ export function startPlaytestGame(
   });
   persistStoredGames(games);
   return gameId;
+}
+
+/**
+ * Resumes an existing unfinished playtest record matching a loaded autosave
+ * (clearing any transient "abandoned" or "closed_tab" marker from a mobile tab switch),
+ * or starts a fresh playtest record if no match exists.
+ */
+export function resumeOrStartPlaytestGame(
+  state: GameState,
+  tutorialEnabled: boolean,
+  firstGame = false
+): string | null {
+  const consent = getPlaytestConsent();
+  if (!consent.accepted || !consent.testerCode) return null;
+
+  const games = loadStoredGames();
+  for (let i = games.length - 1; i >= 0; i--) {
+    const w = games[i];
+    const r = w.record;
+    if (
+      !r.finished &&
+      r.seed === state.seed &&
+      r.playerMold === state.playerMold &&
+      r.rivalMold === state.rival.mold &&
+      r.map === state.mapType
+    ) {
+      if (r.reason === 'abandoned' || r.reason === 'closed_tab') {
+        r.reason = undefined;
+        r.endedAt = undefined;
+      }
+      r.status = 'in_progress';
+      r.lastActiveAt = new Date().toISOString();
+      if (!Array.isArray(r.tutorialSteps)) r.tutorialSteps = [];
+      if (!Array.isArray(r.endTurnNudges)) r.endTurnNudges = [];
+      if (typeof r.raceBarTaps !== 'number') r.raceBarTaps = 0;
+      if (typeof r.tutorialSkipped !== 'boolean') r.tutorialSkipped = false;
+      if (typeof r.firstGame !== 'boolean') r.firstGame = firstGame;
+      w.localRevision += 1;
+      persistStoredGames(games);
+      return w.gameId;
+    }
+  }
+  return startPlaytestGame(state, tutorialEnabled, firstGame);
 }
 
 function mutateGame(
@@ -1131,6 +1423,117 @@ export function recordPlaytestTurn(
     } else {
       rec.turns.push(snapshot);
     }
+    rec.lastActiveAt = new Date().toISOString();
+    if (!rec.finished) {
+      rec.status = 'in_progress';
+      if (rec.reason === 'closed_tab') {
+        rec.reason = undefined;
+        rec.endedAt = undefined;
+      }
+    }
+  });
+}
+
+export function startPlaytestTutorialStep(
+  gameId: string | null,
+  stepId: string
+): void {
+  mutateGame(gameId, (rec) => {
+    if (!Array.isArray(rec.tutorialSteps)) rec.tutorialSteps = [];
+    const existing = rec.tutorialSteps.find((s) => s.stepId === stepId);
+    if (!existing) {
+      const nowIso = new Date().toISOString();
+      rec.tutorialSteps.push({
+        stepId,
+        startedAt: nowIso,
+        completedAt: null,
+        seconds: null,
+        wrongTaps: 0,
+        completed: false,
+      });
+      rec.lastActiveAt = nowIso;
+    }
+  });
+}
+
+export function recordPlaytestTutorialWrongTap(
+  gameId: string | null,
+  stepId: string
+): void {
+  mutateGame(gameId, (rec) => {
+    if (!Array.isArray(rec.tutorialSteps)) rec.tutorialSteps = [];
+    const nowIso = new Date().toISOString();
+    let entry = rec.tutorialSteps.find((s) => s.stepId === stepId);
+    if (!entry) {
+      entry = {
+        stepId,
+        startedAt: nowIso,
+        completedAt: null,
+        seconds: null,
+        wrongTaps: 0,
+        completed: false,
+      };
+      rec.tutorialSteps.push(entry);
+    }
+    entry.wrongTaps += 1;
+    rec.lastActiveAt = nowIso;
+  });
+}
+
+export function completePlaytestTutorialStep(
+  gameId: string | null,
+  stepId: string
+): void {
+  mutateGame(gameId, (rec) => {
+    if (!Array.isArray(rec.tutorialSteps)) rec.tutorialSteps = [];
+    const nowIso = new Date().toISOString();
+    let entry = rec.tutorialSteps.find((s) => s.stepId === stepId);
+    if (!entry) {
+      entry = {
+        stepId,
+        startedAt: nowIso,
+        completedAt: nowIso,
+        seconds: 0,
+        wrongTaps: 0,
+        completed: true,
+      };
+      rec.tutorialSteps.push(entry);
+    } else if (!entry.completed) {
+      entry.completedAt = nowIso;
+      const startMs = Date.parse(entry.startedAt);
+      const endMs = Date.parse(nowIso);
+      entry.seconds =
+        Number.isFinite(startMs) && Number.isFinite(endMs)
+          ? Math.max(0, Math.round(((endMs - startMs) / 1000) * 10) / 10)
+          : 0;
+      entry.completed = true;
+    }
+    rec.lastActiveAt = nowIso;
+  });
+}
+
+export function recordPlaytestTutorialSkipped(gameId: string | null): void {
+  mutateGame(gameId, (rec) => {
+    rec.tutorialSkipped = true;
+    rec.lastActiveAt = new Date().toISOString();
+  });
+}
+
+export function recordPlaytestEndTurnNudge(
+  gameId: string | null,
+  entry: PlaytestEndTurnNudgeLog
+): void {
+  mutateGame(gameId, (rec) => {
+    if (!Array.isArray(rec.endTurnNudges)) rec.endTurnNudges = [];
+    rec.endTurnNudges.push(entry);
+    rec.lastActiveAt = new Date().toISOString();
+  });
+}
+
+export function recordPlaytestRaceBarTap(gameId: string | null): void {
+  mutateGame(gameId, (rec) => {
+    rec.raceBarTaps = (rec.raceBarTaps ?? 0) + 1;
+    rec.lastActiveAt = new Date().toISOString();
   });
 }
 
@@ -1184,6 +1587,35 @@ export function recordPlaytestLongPause(
   });
 }
 
+export function recordPlaytestConquestBlocked(
+  gameId: string | null,
+  info: {
+    turn: number;
+    key: string;
+    reason: string;
+    support: number;
+    needed: number;
+    msSinceTurnStart?: number;
+  }
+): void {
+  mutateGame(gameId, (rec) => {
+    rec.events.push({
+      turn: info.turn,
+      side: 'player',
+      type: 'conquest_blocked',
+      key: info.key,
+      reason: info.reason,
+      support: info.support,
+      needed: info.needed,
+      resourcesSpent: { sugar: 0, moisture: 0, spores: 0 },
+      ...(info.msSinceTurnStart !== undefined
+        ? { msSinceTurnStart: info.msSinceTurnStart }
+        : {}),
+    });
+    rec.lastActiveAt = new Date().toISOString();
+  });
+}
+
 function computeTotalMinutes(startedAt: string, endedAt: string): number {
   const startMs = Date.parse(startedAt);
   const endMs = Date.parse(endedAt);
@@ -1198,18 +1630,34 @@ export function finalizePlaytestGame(
   if (!state.isGameOver) return false;
   const wrapper = mutateGame(gameId, (rec) => {
     const endedAt = new Date().toISOString();
+    const playerScore = getColonyScoreBreakdown(state, 'player');
+    const rivalScore = getColonyScoreBreakdown(state, 'rival');
     rec.finished = true;
+    rec.status = 'finished';
+    rec.lastActiveAt = endedAt;
     rec.winner = state.winner ?? 'draw';
     rec.reason = state.gameOverReason ?? 'ended';
     rec.endTurn = state.turn;
     rec.endedAt = endedAt;
     rec.finalHexes = {
-      player: countColonyHexes(state.hexes, 'player'),
-      rival: countColonyHexes(state.hexes, 'rival'),
+      player: playerScore.hexes,
+      rival: rivalScore.hexes,
     };
     rec.finalSpores = {
-      player: state.resources.spores,
-      rival: state.rival.resources.spores,
+      player: playerScore.spores,
+      rival: rivalScore.spores,
+    };
+    rec.scoreBreakdown = {
+      player: {
+        spores: playerScore.spores,
+        land: playerScore.land,
+        total: playerScore.total,
+      },
+      rival: {
+        spores: rivalScore.spores,
+        land: rivalScore.land,
+        total: rivalScore.total,
+      },
     };
     rec.totalMinutes = computeTotalMinutes(rec.startedAt, endedAt);
   });
@@ -1218,22 +1666,39 @@ export function finalizePlaytestGame(
 
 export function abandonPlaytestGame(
   gameId: string | null,
-  state: GameState
+  state: GameState,
+  reason: 'abandoned' | 'closed_tab' = 'abandoned'
 ): boolean {
   const wrapper = mutateGame(gameId, (rec) => {
     if (rec.finished) return;
     const endedAt = new Date().toISOString();
+    const playerScore = getColonyScoreBreakdown(state, 'player');
+    const rivalScore = getColonyScoreBreakdown(state, 'rival');
     rec.finished = false;
-    rec.reason = 'abandoned';
+    rec.status = reason === 'closed_tab' ? 'in_progress' : 'abandoned';
+    rec.lastActiveAt = endedAt;
+    rec.reason = reason;
     rec.endTurn = state.turn;
     rec.endedAt = endedAt;
     rec.finalHexes = {
-      player: countColonyHexes(state.hexes, 'player'),
-      rival: countColonyHexes(state.hexes, 'rival'),
+      player: playerScore.hexes,
+      rival: rivalScore.hexes,
     };
     rec.finalSpores = {
-      player: state.resources.spores,
-      rival: state.rival.resources.spores,
+      player: playerScore.spores,
+      rival: rivalScore.spores,
+    };
+    rec.scoreBreakdown = {
+      player: {
+        spores: playerScore.spores,
+        land: playerScore.land,
+        total: playerScore.total,
+      },
+      rival: {
+        spores: rivalScore.spores,
+        land: rivalScore.land,
+        total: rivalScore.total,
+      },
     };
     rec.totalMinutes = computeTotalMinutes(rec.startedAt, endedAt);
   });
@@ -1292,6 +1757,11 @@ export function serializePlaytestPayloadJson(
 }
 
 const activeSyncPromises = new Map<string, Promise<boolean>>();
+let lastPlaytestSyncError: string | null = null;
+
+export function getLastPlaytestSyncError(): string | null {
+  return lastPlaytestSyncError;
+}
 
 export async function syncPlaytestGameToFirestore(
   gameId: string | null
@@ -1332,6 +1802,7 @@ export async function syncPlaytestGameToFirestore(
 
     try {
       await setDoc(docRef, docPayload);
+      lastPlaytestSyncError = null;
       const latestGames = loadStoredGames();
       const latestWrapper = latestGames.find((g) => g.gameId === gameId);
       if (latestWrapper) {
@@ -1344,6 +1815,18 @@ export async function syncPlaytestGameToFirestore(
       }
       return true;
     } catch (error) {
+      const code =
+        typeof error === 'object' &&
+        error !== null &&
+        'code' in error &&
+        typeof (error as { code?: unknown }).code === 'string'
+          ? (error as { code: string }).code
+          : null;
+      const rawMsg = error instanceof Error ? error.message : String(error);
+      lastPlaytestSyncError = (code ? `${code}: ${rawMsg}` : rawMsg).slice(
+        0,
+        140
+      );
       try {
         handleFirestoreError(error, OperationType.WRITE, path);
       } catch {

@@ -48,6 +48,7 @@ interface SaveModalProps {
   onReturnToMenu?: () => void;
   onOpenFeedback?: () => void;
   onOpenFieldGuide?: () => void;
+  onOpenHowToPlay?: () => void;
   onOpenGameLog?: () => void;
   reduceEffects?: boolean;
   onToggleReduceEffects?: (enabled: boolean) => void;
@@ -83,6 +84,7 @@ export const SaveModal: React.FC<SaveModalProps> = ({
   onReturnToMenu,
   onOpenFeedback,
   onOpenFieldGuide,
+  onOpenHowToPlay,
   onOpenGameLog,
   reduceEffects = false,
   onToggleReduceEffects,
@@ -819,6 +821,18 @@ export const SaveModal: React.FC<SaveModalProps> = ({
                   className="rounded-lg border border-white/14 bg-white/5 px-3 py-1.5 text-xs font-semibold text-slate-200 transition-colors hover:border-white/28 hover:bg-white/12"
                 >
                   Field Guide
+                </button>
+              )}
+              {mode === 'ingame' && onOpenHowToPlay && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenHowToPlay();
+                  }}
+                  className="rounded-lg border border-white/14 bg-white/5 px-3 py-1.5 text-xs font-semibold text-slate-200 transition-colors hover:border-white/28 hover:bg-white/12"
+                >
+                  How to Play
                 </button>
               )}
               {onOpenGameLog && (

@@ -6,7 +6,12 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { AlertPulseTarget, CameraFocusTarget, HexCanvas } from './HexCanvas';
+import {
+  AlertPulseTarget,
+  CameraFocusTarget,
+  ConquestBadgeInfo,
+  HexCanvas,
+} from './HexCanvas';
 import type { GuideTabId } from './FieldGuide';
 import { RivalChoice, StartScreen } from './StartScreen';
 import type {
@@ -55,18 +60,32 @@ import {
   PlaytestSurveyResponse,
   abandonPlaytestGame,
   appendPlaytestEvents,
+  completePlaytestTutorialStep,
   diffGameStatesForEvents,
   finalizePlaytestGame,
   grantPlaytestConsent,
+  hasCompletedTutorialOnce,
   hasPlaytestConsent,
+  hasSeenOnboardingCards,
+  isEndTurnNudgeDisabled,
+  markOnboardingCardsSeen,
+  markTutorialCompletedOnce,
+  recordPlaytestConquestBlocked,
+  recordPlaytestEndTurnNudge,
   recordPlaytestFieldGuideTab,
   recordPlaytestLongPause,
   recordPlaytestNotice,
+  recordPlaytestRaceBarTap,
   recordPlaytestTurn,
+  recordPlaytestTutorialSkipped,
   recordPlaytestTutorialTip,
+  recordPlaytestTutorialWrongTap,
+  resumeOrStartPlaytestGame,
   retryPendingPlaytestSaves,
   savePlaytestSurveyResponse,
+  setEndTurnNudgeDisabled,
   startPlaytestGame,
+  startPlaytestTutorialStep,
   syncPlaytestGameToFirestore,
 } from './playtest';
 import { TesterConsentModal } from './TesterConsentModal';
@@ -74,6 +93,14 @@ import { HowToPlayGuide } from './HowToPlayGuide';
 import { PlaytestPanel } from './PlaytestPanel';
 import { PostGameSurveyModal } from './PostGameSurveyModal';
 import { AdminExportPage } from './AdminExportPage';
+import { OnboardingCardsModal } from './OnboardingCardsModal';
+import {
+  GuidedStepInfo,
+  GuidedStepNumber,
+  GuidedTutorialOverlay,
+  SugarIncomeFlight,
+} from './GuidedTutorial';
+import { EndTurnNudgeModal, WinConditionsModal } from './EndTurnNudgeModal';
 import { GeneratedMap, generateMap, generateRandomSeed } from './mapgen';
 
 const LazyFieldGuide = React.lazy(() =>
@@ -121,6 +148,7 @@ import {
   TRAIT_CATEGORY_ORDER,
   TraitCategory,
   TraitId,
+  YeastStrain,
   addDebugSugar,
   applyRivalStartOfTurn,
   attackBacteria,
@@ -132,6 +160,7 @@ import {
   canBuildSpecificDistrictForColony,
   canClaimHex,
   canConquerHexForColony,
+  canKillEnemyYeast,
   claimHex,
   conquerHex,
   countColonyHexes,
@@ -142,9 +171,13 @@ import {
   debugSpawnAllSwarms,
   finishTurnAfterRival,
   formatYieldParts,
+  getAttackerPressure,
   getClaimCostForHex,
   getClaimableHexKeys,
+  getColonyScoreBreakdown,
+  getColonyYeastUpkeep,
   getConquerableHexKeysForColony,
+  getConquestBreakdown,
   getConquestCostForColony,
   getDifficultyDefinition,
   getDistrictCost,
@@ -156,15 +189,18 @@ import {
   getMoldDefinition,
   getNestAtKey,
   getNextUpkeep,
+  getPressureTargetKeysFromHex,
   getRequiredConquestMargin,
   getRequiredConquestMarginForHex,
   getSpreadableYeastHexKeys,
   getSwarmAtKey,
   getTerrainDefinition,
+  getTotalDryMoistureDrainForColony,
   getTraitDefinition,
   getTraitStatusInfo,
   getYeastAtKey,
   hasAnyAffordableTrait,
+  hasColonyTrait,
   hasFireWaker,
   hexDistance,
   hexKey,
@@ -173,6 +209,7 @@ import {
   isColonyWithinDistance,
   isHabitableForColony,
   isHexLeechedByEnemy,
+  killEnemyYeast,
   resolveRivalMold,
   spreadYeast,
 } from './rules';
@@ -485,6 +522,80 @@ function findBestBuildableCoord(state: GameState): AxialCoord | null {
   return preferred ?? fallback;
 }
 
+function detectIsTouchDevice(): boolean {
+  if (typeof window === 'undefined') return false;
+  const maxTouch = typeof navigator !== 'undefined' ? navigator.maxTouchPoints : 0;
+  const coarse =
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(pointer: coarse)').matches;
+  return maxTouch > 0 || coarse;
+}
+
+function getAffordableClaimableKeys(
+  state: GameState,
+  claimable: Set<string>
+): Set<string> {
+  const result = new Set<string>();
+  for (const key of claimable) {
+    const cost = getClaimCostForHex(state, 'player', key);
+    if (cost !== null && state.resources.sugar >= cost) {
+      result.add(key);
+    }
+  }
+  return result;
+}
+
+function findCheapestClaimableKey(
+  state: GameState,
+  affordableKeys: Set<string>
+): string | null {
+  let bestKey: string | null = null;
+  let bestCost = Infinity;
+  let bestDist = Infinity;
+  for (const key of affordableKeys) {
+    const hex = state.hexes.get(key);
+    if (!hex) continue;
+    const cost = getClaimCostForHex(state, 'player', key);
+    if (cost === null) continue;
+    const d = hexDistance(hex, state.playerCapitalCoord);
+    if (cost < bestCost || (cost === bestCost && d < bestDist)) {
+      bestCost = cost;
+      bestDist = d;
+      bestKey = key;
+    }
+  }
+  return bestKey;
+}
+
+function findStep4BuildableKey(state: GameState): string | null {
+  let preferredKey: string | null = null;
+  let preferredDist = Infinity;
+  let fallbackKey: string | null = null;
+  let fallbackDist = Infinity;
+
+  for (const hex of state.hexes.values()) {
+    if (hex.owner !== 'player' || hex.isCapital || hex.district !== null) {
+      continue;
+    }
+    const canBuildAny = DISTRICT_ORDER.some((distType) =>
+      canBuildSpecificDistrictForColony(state, 'player', hex.key, distType)
+    );
+    if (!canBuildAny) continue;
+
+    const d = hexDistance(hex, state.playerCapitalCoord);
+    if (hex.terrain === 'seed_hills' || hex.terrain === 'marsh') {
+      if (d < preferredDist) {
+        preferredDist = d;
+        preferredKey = hex.key;
+      }
+    } else if (d < fallbackDist) {
+      fallbackDist = d;
+      fallbackKey = hex.key;
+    }
+  }
+  return preferredKey ?? fallbackKey;
+}
+
 function isValidMoldId(value: unknown): value is MoldId {
   return typeof value === 'string' && (MOLD_ORDER as readonly string[]).includes(value);
 }
@@ -596,12 +707,45 @@ export default function App() {
   const [selectedMapType, setSelectedMapType] = useState<MapTypeId>(
     initialChoices.mapType
   );
+  const isTouchDevice = useMemo(() => detectIsTouchDevice(), []);
+  const [isWideScreen, setIsWideScreen] = useState<boolean>(
+    () => typeof window !== 'undefined' && window.innerWidth >= 768
+  );
+  const [isFirstGame, setIsFirstGame] = useState<boolean>(
+    () => !hasCompletedTutorialOnce()
+  );
   const [tutorialEnabled, setTutorialEnabled] = useState<boolean>(
-    initialChoices.tutorialEnabled
+    () => initialChoices.tutorialEnabled || !hasCompletedTutorialOnce()
   );
   const [tutorial, setTutorial] = useState<TutorialMatchState>(() =>
     createInitialTutorialState()
   );
+  const [showOnboardingCards, setShowOnboardingCards] = useState<boolean>(false);
+  const [guidedStep, setGuidedStep] = useState<GuidedStepNumber | null>(null);
+  const [step2ClaimsDone, setStep2ClaimsDone] = useState<number>(0);
+  const [step6Phase, setStep6Phase] = useState<'end_turn' | 'watch_rival'>(
+    'end_turn'
+  );
+  const [guidedShakeToken, setGuidedShakeToken] = useState<number>(0);
+  const [happyBurst, setHappyBurst] = useState<AlertPulseTarget | null>(null);
+  const [guidedToast, setGuidedToast] = useState<string | null>(null);
+  const [sugarFlightAmount, setSugarFlightAmount] = useState<number | null>(
+    null
+  );
+  const [showEndTurnNudge, setShowEndTurnNudge] = useState<boolean>(false);
+  const [nudgeHighlightActive, setNudgeHighlightActive] =
+    useState<boolean>(false);
+  const [showWinConditions, setShowWinConditions] = useState<boolean>(false);
+  const [raceBarPopToken, setRaceBarPopToken] = useState<number>(0);
+  const [hoveredHexInfo, setHoveredHexInfo] = useState<{
+    key: string;
+    screenX: number;
+    screenY: number;
+  } | null>(null);
+  const [floatingCardPos, setFloatingCardPos] = useState<{
+    left: number;
+    top: number;
+  } | null>(null);
 
   // Shared initial map so StartScreen backdrop and first match reuse the exact same terrain canvas
   const [preparedMap, setPreparedMap] = useState<{
@@ -657,6 +801,9 @@ export default function App() {
   const [rivalAlertQueue, setRivalAlertQueue] = useState<RivalAlertItem[]>([]);
   const [alertPulse, setAlertPulse] = useState<AlertPulseTarget | null>(null);
   const [spreadYeastMode, setSpreadYeastMode] = useState<boolean>(false);
+  const [selectedYeastStrain, setSelectedYeastStrain] =
+    useState<YeastStrain>('leech');
+  const endTurnNudgeDismissedKeyRef = useRef<string | null>(null);
   const [showGameLog, setShowGameLog] = useState<boolean>(false);
   const [gameLogEntries, setGameLogEntries] = useState<GameLogEntry[]>([]);
   const [gameLogCopied, setGameLogCopied] = useState<boolean>(false);
@@ -712,6 +859,77 @@ export default function App() {
     createEmptyBacteriaEvents()
   );
   const turnLoggedForGameOverRef = useRef<boolean>(false);
+  const guidedStepRef = useRef<GuidedStepNumber | null>(guidedStep);
+  guidedStepRef.current = guidedStep;
+  const step6PhaseRef = useRef<'end_turn' | 'watch_rival'>(step6Phase);
+  step6PhaseRef.current = step6Phase;
+  const guidedToastTimerRef = useRef<number | null>(null);
+  const sugarFlightTimerRef = useRef<number | null>(null);
+  const nudgeHighlightTimerRef = useRef<number | null>(null);
+  const startAfterOnboardingRef = useRef<boolean>(false);
+  const prevRaceCountsRef = useRef<{ player: number; rival: number }>({
+    player: 0,
+    rival: 0,
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onResize = () => setIsWideScreen(window.innerWidth >= 768);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const showGuidedToastMessage = useCallback((text: string) => {
+    if (guidedToastTimerRef.current !== null) {
+      window.clearTimeout(guidedToastTimerRef.current);
+    }
+    setGuidedToast(text);
+    guidedToastTimerRef.current = window.setTimeout(() => {
+      setGuidedToast(null);
+      guidedToastTimerRef.current = null;
+    }, 3000);
+  }, []);
+
+  const triggerHappyBurst = useCallback((key: string, color: string) => {
+    setHappyBurst((prev) => ({
+      key,
+      color,
+      token: (prev?.token ?? 0) + 1,
+    }));
+  }, []);
+
+  const triggerSugarFlight = useCallback((amount: number) => {
+    if (amount <= 0) return;
+    if (sugarFlightTimerRef.current !== null) {
+      window.clearTimeout(sugarFlightTimerRef.current);
+    }
+    setSugarFlightAmount(amount);
+    sugarFlightTimerRef.current = window.setTimeout(() => {
+      setSugarFlightAmount(null);
+      sugarFlightTimerRef.current = null;
+    }, 950);
+  }, []);
+
+  const triggerNudgeHighlight = useCallback(() => {
+    if (nudgeHighlightTimerRef.current !== null) {
+      window.clearTimeout(nudgeHighlightTimerRef.current);
+    }
+    setNudgeHighlightActive(true);
+    nudgeHighlightTimerRef.current = window.setTimeout(() => {
+      setNudgeHighlightActive(false);
+      nudgeHighlightTimerRef.current = null;
+    }, 3500);
+  }, []);
+
+  const triggerGuidedWrongTap = useCallback(() => {
+    const step = guidedStepRef.current;
+    if (step === null) return;
+    setGuidedShakeToken((n) => n + 1);
+    recordPlaytestTutorialWrongTap(
+      activePlaytestGameIdRef.current,
+      `step_${step}`
+    );
+  }, []);
 
   const syncPlaytestAndRefresh = useCallback((ptId: string | null) => {
     if (!ptId) return;
@@ -804,8 +1022,8 @@ export default function App() {
     markWelcomeSeen();
     setPlaytestConsented(true);
     setTutorialEnabled(true);
-    setHowToGuideIsReopen(false);
-    setShowHowToGuide(true);
+    startAfterOnboardingRef.current = false;
+    setShowOnboardingCards(true);
     setPlaytestStatusVersion((v) => v + 1);
   }, []);
 
@@ -815,6 +1033,7 @@ export default function App() {
     surveyPlaytestGameIdRef.current = null;
     setShowPostGameSurvey(false);
     setShowHowToGuide(false);
+    setShowOnboardingCards(false);
     setPlaytestConsented(false);
     setPlaytestStatusVersion((v) => v + 1);
   }, []);
@@ -924,8 +1143,9 @@ export default function App() {
   const projectCoordRef = useRef<CoordProjector | null>(null);
   const headerRef = useRef<HTMLElement | null>(null);
   const topBarRef = useRef<HTMLDivElement | null>(null);
+  const sugarRef = useRef<HTMLDivElement | null>(null);
   const moistureRef = useRef<HTMLDivElement | null>(null);
-  const dominationBarRef = useRef<HTMLDivElement | null>(null);
+  const dominationBarRef = useRef<HTMLButtonElement | null>(null);
   const bottomHudRef = useRef<HTMLDivElement | null>(null);
   const claimBtnRef = useRef<HTMLButtonElement | null>(null);
   const buildGridRef = useRef<HTMLDivElement | null>(null);
@@ -989,6 +1209,18 @@ export default function App() {
         window.clearTimeout(uploadToastTimerRef.current);
         uploadToastTimerRef.current = null;
       }
+      if (guidedToastTimerRef.current !== null) {
+        window.clearTimeout(guidedToastTimerRef.current);
+        guidedToastTimerRef.current = null;
+      }
+      if (sugarFlightTimerRef.current !== null) {
+        window.clearTimeout(sugarFlightTimerRef.current);
+        sugarFlightTimerRef.current = null;
+      }
+      if (nudgeHighlightTimerRef.current !== null) {
+        window.clearTimeout(nudgeHighlightTimerRef.current);
+        nudgeHighlightTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -1001,14 +1233,19 @@ export default function App() {
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
-  // Retry any unsaved playtest games on app start (or right after consent)
+  // Retry any unsaved playtest games on app start, after consent, or when reconnecting online
   useEffect(() => {
     if (!playtestConsented) return;
-    void retryPendingPlaytestSaves().then(({ savedCount }) => {
-      if (savedCount > 0) {
-        setPlaytestStatusVersion((v) => v + 1);
-      }
-    });
+    const flushPending = () => {
+      void retryPendingPlaytestSaves().then(({ savedCount }) => {
+        if (savedCount > 0) {
+          setPlaytestStatusVersion((v) => v + 1);
+        }
+      });
+    };
+    flushPending();
+    window.addEventListener('online', flushPending);
+    return () => window.removeEventListener('online', flushPending);
   }, [playtestConsented]);
 
   // Track how long each in-game tutorial tip stays visible for playtest friction telemetry
@@ -1066,7 +1303,7 @@ export default function App() {
     });
   }, [authReady, cloudUser?.uid, showUploadToast]);
 
-  // If the user leaves the tab mid-match, mark the game abandoned and queue/sync it
+  // If the user leaves or hides the tab mid-match, try one last Firestore save with reason "closed_tab"
   useEffect(() => {
     const onPageHide = () => {
       if (screenRef.current !== 'playing') return;
@@ -1081,14 +1318,28 @@ export default function App() {
       }
       const ptId = activePlaytestGameIdRef.current;
       if (ptId && finalizedPlaytestGameIdRef.current !== ptId) {
-        finalizedPlaytestGameIdRef.current = ptId;
-        if (abandonPlaytestGame(ptId, gameStateRef.current)) {
+        if (abandonPlaytestGame(ptId, gameStateRef.current, 'closed_tab')) {
+          void syncPlaytestGameToFirestore(ptId);
+        }
+      }
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'hidden') return;
+      if (screenRef.current !== 'playing') return;
+      if (gameStateRef.current.isGameOver) return;
+      const ptId = activePlaytestGameIdRef.current;
+      if (ptId && finalizedPlaytestGameIdRef.current !== ptId) {
+        if (abandonPlaytestGame(ptId, gameStateRef.current, 'closed_tab')) {
           void syncPlaytestGameToFirestore(ptId);
         }
       }
     };
     window.addEventListener('pagehide', onPageHide);
-    return () => window.removeEventListener('pagehide', onPageHide);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('pagehide', onPageHide);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, []);
 
   useEffect(() => {
@@ -1252,25 +1503,48 @@ export default function App() {
     setGameState(initialState);
     activeGameLogIdRef.current = startGameLogEntry(initialState);
     finalizedGameLogIdRef.current = null;
-    activePlaytestGameIdRef.current = startPlaytestGame(
+    const effectiveTutorial = tutorialEnabled || isFirstGame;
+    const ptGameId = startPlaytestGame(
       initialState,
-      tutorialEnabled
+      effectiveTutorial,
+      isFirstGame
     );
+    activePlaytestGameIdRef.current = ptGameId;
     finalizedPlaytestGameIdRef.current = null;
     surveyPlaytestGameIdRef.current = null;
     setShowPostGameSurvey(false);
+    setShowEndTurnNudge(false);
+    setNudgeHighlightActive(false);
+    setShowWinConditions(false);
     setPlaytestStatusVersion((v) => v + 1);
     lastActivityAtRef.current = Date.now();
     turnLoggedForGameOverRef.current = false;
     turnStartTimeRef.current = Date.now();
     turnActionsRef.current = createEmptyPlayerTurnActions();
     turnPlayerBacteriaRef.current = createEmptyBacteriaEvents();
-    setTutorial(createInitialTutorialState());
+    if (effectiveTutorial) {
+      setGuidedStep(1);
+      setStep2ClaimsDone(0);
+      setStep6Phase('end_turn');
+      setTutorial({
+        ...createInitialTutorialState(),
+        shownTips: [1, 2, 3, 4, 5],
+      });
+      startPlaytestTutorialStep(ptGameId, 'step_1');
+    } else {
+      setGuidedStep(null);
+      setStep2ClaimsDone(0);
+      setStep6Phase('end_turn');
+      setTutorial(createInitialTutorialState());
+    }
     lastFocusedTipRef.current = null;
     lastRecordedLogKeyRef.current = '';
     rivalCloseToDomAlertedRef.current = false;
     setRivalAlertQueue([]);
     setAlertPulse(null);
+    setHappyBurst(null);
+    setGuidedToast(null);
+    setSugarFlightAmount(null);
     setSpreadYeastMode(false);
     setShowGameLog(false);
     setLogHistory([]);
@@ -1278,6 +1552,7 @@ export default function App() {
     setShowFeedback(false);
     setSeedDraft(String(nextSeed));
     setSelectedKey(null);
+    setHoveredHexInfo(null);
     setResetViewToken((n) => n + 1);
     setScreen('playing');
     triggerMatchBanner();
@@ -1291,8 +1566,40 @@ export default function App() {
     selectedDifficulty,
     selectedMapType,
     tutorialEnabled,
+    isFirstGame,
     triggerMatchBanner,
   ]);
+
+  const handleStartFromStartScreen = useCallback(() => {
+    if (!hasSeenOnboardingCards()) {
+      startAfterOnboardingRef.current = true;
+      setShowOnboardingCards(true);
+      return;
+    }
+    handleStartMatch();
+  }, [handleStartMatch]);
+
+  const handleFinishOnboardingCards = useCallback(() => {
+    markOnboardingCardsSeen();
+    setShowOnboardingCards(false);
+    if (startAfterOnboardingRef.current) {
+      startAfterOnboardingRef.current = false;
+      handleStartMatch();
+    } else {
+      setStartView('setup');
+    }
+  }, [handleStartMatch]);
+
+  const handleToggleTutorial = useCallback(
+    (enabled: boolean) => {
+      if (isFirstGame) {
+        setTutorialEnabled(true);
+        return;
+      }
+      setTutorialEnabled(enabled);
+    },
+    [isFirstGame]
+  );
 
   const handleChangeMold = useCallback(() => {
     abandonActiveGameIfUnfinished();
@@ -1301,6 +1608,13 @@ export default function App() {
     setShowMatchBanner(false);
     setRivalAlertQueue([]);
     setAlertPulse(null);
+    setHappyBurst(null);
+    setGuidedStep(null);
+    setGuidedToast(null);
+    setSugarFlightAmount(null);
+    setShowEndTurnNudge(false);
+    setNudgeHighlightActive(false);
+    setShowWinConditions(false);
     setSpreadYeastMode(false);
     setShowGameLog(false);
     setShowLogHistory(false);
@@ -1308,6 +1622,7 @@ export default function App() {
     setShowSaves(false);
     setShowFeedback(false);
     setSelectedKey(null);
+    setHoveredHexInfo(null);
     activeGameLogIdRef.current = null;
     finalizedGameLogIdRef.current = null;
     activePlaytestGameIdRef.current = null;
@@ -1344,6 +1659,12 @@ export default function App() {
       setShowMatchBanner(false);
       setRivalAlertQueue([]);
       setAlertPulse(null);
+      setHappyBurst(null);
+      setGuidedToast(null);
+      setSugarFlightAmount(null);
+      setShowEndTurnNudge(false);
+      setNudgeHighlightActive(false);
+      setShowWinConditions(false);
       setSpreadYeastMode(false);
       setShowGameLog(false);
       setShowLogHistory(false);
@@ -1354,9 +1675,13 @@ export default function App() {
       rivalCloseToDomAlertedRef.current = isRivalCloseToDomination(loaded);
       activeGameLogIdRef.current = null;
       finalizedGameLogIdRef.current = null;
-      activePlaytestGameIdRef.current = null;
+      const ptGameId = loaded.isGameOver
+        ? null
+        : resumeOrStartPlaytestGame(loaded, tutorialEnabled, isFirstGame);
+      activePlaytestGameIdRef.current = ptGameId;
       finalizedPlaytestGameIdRef.current = null;
       surveyPlaytestGameIdRef.current = null;
+      setPlaytestStatusVersion((v) => v + 1);
       setShowPostGameSurvey(false);
       turnLoggedForGameOverRef.current = false;
       turnStartTimeRef.current = Date.now();
@@ -1366,16 +1691,35 @@ export default function App() {
       setGameState({ ...loaded, lastEvent: `Loaded: ${label}` });
       setSeedDraft(String(loaded.seed));
       setSelectedKey(null);
-      setTutorial(
-        loaded.turn > 1
-          ? { ...createInitialTutorialState(), skipped: true }
-          : createInitialTutorialState()
-      );
+      setHoveredHexInfo(null);
+      if (loaded.turn > 1 || !tutorialEnabled) {
+        setGuidedStep(null);
+        setTutorial(
+          loaded.turn > 1
+            ? { ...createInitialTutorialState(), skipped: true }
+            : createInitialTutorialState()
+        );
+      } else {
+        setGuidedStep(1);
+        setStep2ClaimsDone(0);
+        setStep6Phase('end_turn');
+        setTutorial({
+          ...createInitialTutorialState(),
+          shownTips: [1, 2, 3, 4, 5],
+        });
+        startPlaytestTutorialStep(ptGameId, 'step_1');
+      }
       lastFocusedTipRef.current = null;
       setResetViewToken((n) => n + 1);
       setScreen('playing');
     },
-    [abandonActiveGameIfUnfinished, cancelRivalPlayback, clearMatchBannerTimer]
+    [
+      abandonActiveGameIfUnfinished,
+      cancelRivalPlayback,
+      clearMatchBannerTimer,
+      tutorialEnabled,
+      isFirstGame,
+    ]
   );
 
   const handleContinueAutosave = useCallback(() => {
@@ -1436,6 +1780,33 @@ export default function App() {
     () => countColonyYeastCells(gameState.yeastCells, 'player'),
     [gameState.yeastCells]
   );
+  const playerYeastUpkeep = useMemo(
+    () => getColonyYeastUpkeep(gameState.yeastCells, 'player'),
+    [gameState.yeastCells]
+  );
+  const playerDryDrain = useMemo(
+    () =>
+      getTotalDryMoistureDrainForColony(
+        gameState.hexes,
+        gameState.yeastCells,
+        'player'
+      ),
+    [gameState.hexes, gameState.yeastCells]
+  );
+  const playerScoreBreakdown = useMemo(
+    () => getColonyScoreBreakdown(gameState, 'player'),
+    [gameState]
+  );
+  const rivalScoreBreakdown = useMemo(
+    () => getColonyScoreBreakdown(gameState, 'rival'),
+    [gameState]
+  );
+  const playerHasOsmoticYeast = useMemo(
+    () => hasColonyTrait(gameState, 'player', 'osmotic_yeast'),
+    [gameState]
+  );
+  const activeYeastStrain: YeastStrain =
+    selectedYeastStrain === 'dry' && playerHasOsmoticYeast ? 'dry' : 'leech';
   const playerOverextended = useMemo(
     () => isColonyOverextended(gameState.hexes, 'player'),
     [gameState.hexes]
@@ -1452,16 +1823,46 @@ export default function App() {
     () => getClaimableHexKeys(gameState),
     [gameState]
   );
+  const affordableClaimableKeys = useMemo(
+    () => getAffordableClaimableKeys(gameState, claimableKeys),
+    [gameState, claimableKeys]
+  );
+  const step1TargetKey = useMemo(
+    () =>
+      guidedStep === 1
+        ? findCheapestClaimableKey(gameState, affordableClaimableKeys)
+        : null,
+    [guidedStep, gameState, affordableClaimableKeys]
+  );
+  const step4TargetKey = useMemo(
+    () => (guidedStep === 4 ? findStep4BuildableKey(gameState) : null),
+    [guidedStep, gameState]
+  );
   const conquerableKeys = useMemo(
     () => getConquerableHexKeysForColony(gameState, 'player'),
     [gameState]
   );
+  const conquestBadges = useMemo(() => {
+    const map = new Map<string, ConquestBadgeInfo>();
+    if (gameState.isGameOver) return map;
+    for (const hex of gameState.hexes.values()) {
+      if (hex.owner !== 'rival') continue;
+      const bd = getConquestBreakdown(gameState, 'player', hex.key);
+      if (!bd || !bd.touching) continue;
+      map.set(hex.key, {
+        support: bd.support,
+        needed: bd.needed,
+        conquerable: bd.canConquerWithSugar,
+      });
+    }
+    return map;
+  }, [gameState]);
   const spreadableYeastKeys = useMemo(
     () =>
       isRivalTurn || gameState.isGameOver
         ? EMPTY_KEY_SET
-        : getSpreadableYeastHexKeys(gameState),
-    [gameState, isRivalTurn]
+        : getSpreadableYeastHexKeys(gameState, activeYeastStrain),
+    [gameState, isRivalTurn, activeYeastStrain]
   );
 
   useEffect(() => {
@@ -1469,6 +1870,55 @@ export default function App() {
       setSpreadYeastMode(false);
     }
   }, [spreadYeastMode, spreadableYeastKeys]);
+
+  // Animate Race Bar counts whenever territory totals change
+  useEffect(() => {
+    const prev = prevRaceCountsRef.current;
+    if (
+      screen === 'playing' &&
+      (prev.player !== habitableControl.playerHabitable ||
+        prev.rival !== habitableControl.rivalHabitable)
+    ) {
+      if (prev.player > 0 || prev.rival > 0) {
+        setRaceBarPopToken((n) => n + 1);
+      }
+      prevRaceCountsRef.current = {
+        player: habitableControl.playerHabitable,
+        rival: habitableControl.rivalHabitable,
+      };
+    }
+  }, [
+    screen,
+    habitableControl.playerHabitable,
+    habitableControl.rivalHabitable,
+  ]);
+
+  // Auto-pan to off-screen target hex when entering guided Step 1 or Step 4
+  useEffect(() => {
+    if (screen !== 'playing' || showMatchBanner || isRivalTurn) return;
+    const key =
+      guidedStep === 1 ? step1TargetKey : guidedStep === 4 ? step4TargetKey : null;
+    if (!key || !projectCoordRef.current) return;
+    const hex = gameState.hexes.get(key);
+    if (!hex) return;
+    const proj = projectCoordRef.current({ q: hex.q, r: hex.r });
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    if (proj.x < 70 || proj.x > vw - 70 || proj.y < 130 || proj.y > vh - 190) {
+      setFocusTarget((prev) => ({
+        coord: { q: hex.q, r: hex.r },
+        token: (prev?.token ?? 0) + 1,
+      }));
+    }
+  }, [
+    screen,
+    showMatchBanner,
+    isRivalTurn,
+    guidedStep,
+    step1TargetKey,
+    step4TargetKey,
+    gameState.hexes,
+  ]);
 
   const selectedHex = selectedKey
     ? gameState.hexes.get(selectedKey) ?? null
@@ -1504,35 +1954,36 @@ export default function App() {
 
   const selectedIsRivalHex = selectedHex?.owner === 'rival';
 
-  const selectedNeighborCounts = useMemo(() => {
+  const selectedConquestBreakdown = useMemo(() => {
     if (!selectedHex || !selectedIsRivalHex) return null;
-    return countNeighborOwners(gameState.hexes, selectedHex);
-  }, [gameState.hexes, selectedHex, selectedIsRivalHex]);
+    return getConquestBreakdown(gameState, 'player', selectedHex.key);
+  }, [gameState, selectedHex, selectedIsRivalHex]);
 
-  const baseRivalConquestMargin = useMemo(
-    () => getRequiredConquestMargin(gameState, 'rival'),
-    [gameState]
-  );
+  const pressureHighlightKeys = useMemo(() => {
+    if (!selectedHex || gameState.isGameOver) return EMPTY_KEY_SET;
+    if (selectedHex.owner === 'player') {
+      const targets = getPressureTargetKeysFromHex(
+        gameState.hexes,
+        'player',
+        selectedHex
+      );
+      return targets.length > 0 ? new Set(targets) : EMPTY_KEY_SET;
+    }
+    if (selectedHex.owner === 'rival') {
+      const info = getAttackerPressure(gameState.hexes, 'player', selectedHex);
+      return info.sourceKeys.length > 0
+        ? new Set(info.sourceKeys)
+        : EMPTY_KEY_SET;
+    }
+    return EMPTY_KEY_SET;
+  }, [gameState.hexes, gameState.isGameOver, selectedHex]);
 
-  const rivalConquestMargin = useMemo(() => {
-    if (!selectedHex || !selectedIsRivalHex) return baseRivalConquestMargin;
-    return getRequiredConquestMarginForHex(
-      gameState,
-      'player',
-      'rival',
-      selectedHex
-    );
-  }, [gameState, selectedHex, selectedIsRivalHex, baseRivalConquestMargin]);
-
-  const selectedHasLeechDiscount =
-    selectedIsRivalHex &&
+  const selectedCanKillEnemyYeast =
     selectedHex !== null &&
-    isHexLeechedByEnemy(gameState.yeastCells, 'rival', selectedHex);
-
-  const selectedHasMoreNeighbors =
-    selectedNeighborCounts !== null &&
-    selectedNeighborCounts.player >=
-      selectedNeighborCounts.rival + rivalConquestMargin;
+    selectedYeast !== null &&
+    selectedYeast.owner === 'rival'
+      ? canKillEnemyYeast(gameState, selectedHex.key)
+      : false;
 
   const selectedCanConquer = selectedHex
     ? canConquerHexForColony(gameState, 'player', selectedHex.key)
@@ -1554,16 +2005,8 @@ export default function App() {
   );
 
   const selectedConquestCost =
-    selectedHex && selectedIsRivalHex && selectedHasMoreNeighbors
-      ? getConquestCostForColony(
-          'player',
-          selectedHex.terrain,
-          ownedCount,
-          gameState.isDrought,
-          gameState.playerTraits,
-          gameState.rival.traits,
-          gameState.playerMold
-        )
+    selectedConquestBreakdown && selectedConquestBreakdown.canConquerIgnoringSugar
+      ? selectedConquestBreakdown.cost
       : null;
 
   const canAffordSelectedClaim =
@@ -1603,23 +2046,32 @@ export default function App() {
     finalizedGameLogIdRef.current = null;
     activePlaytestGameIdRef.current = startPlaytestGame(
       nextState,
-      tutorialEnabled
+      tutorialEnabled,
+      isFirstGame
     );
     finalizedPlaytestGameIdRef.current = null;
     surveyPlaytestGameIdRef.current = null;
     setShowPostGameSurvey(false);
+    setShowEndTurnNudge(false);
+    setNudgeHighlightActive(false);
     setPlaytestStatusVersion((v) => v + 1);
     lastActivityAtRef.current = Date.now();
     turnLoggedForGameOverRef.current = false;
     turnStartTimeRef.current = Date.now();
     turnActionsRef.current = createEmptyPlayerTurnActions();
     turnPlayerBacteriaRef.current = createEmptyBacteriaEvents();
+    setGuidedStep(null);
     setTutorial(createInitialTutorialState());
     lastFocusedTipRef.current = null;
     setSeedDraft(String(nextSeed));
     setSelectedKey(null);
     setResetViewToken((n) => n + 1);
-  }, [abandonActiveGameIfUnfinished, cancelRivalPlayback, tutorialEnabled]);
+  }, [
+    abandonActiveGameIfUnfinished,
+    cancelRivalPlayback,
+    tutorialEnabled,
+    isFirstGame,
+  ]);
 
   const handleLoadSeed = useCallback(
     (e: React.FormEvent) => {
@@ -1653,17 +2105,21 @@ export default function App() {
       finalizedGameLogIdRef.current = null;
       activePlaytestGameIdRef.current = startPlaytestGame(
         nextState,
-        tutorialEnabled
+        tutorialEnabled,
+        isFirstGame
       );
       finalizedPlaytestGameIdRef.current = null;
       surveyPlaytestGameIdRef.current = null;
       setShowPostGameSurvey(false);
+      setShowEndTurnNudge(false);
+      setNudgeHighlightActive(false);
       setPlaytestStatusVersion((v) => v + 1);
       lastActivityAtRef.current = Date.now();
       turnLoggedForGameOverRef.current = false;
       turnStartTimeRef.current = Date.now();
       turnActionsRef.current = createEmptyPlayerTurnActions();
       turnPlayerBacteriaRef.current = createEmptyBacteriaEvents();
+      setGuidedStep(null);
       setTutorial(createInitialTutorialState());
       lastFocusedTipRef.current = null;
       setSeedDraft(String(parsed));
@@ -1675,6 +2131,7 @@ export default function App() {
       abandonActiveGameIfUnfinished,
       cancelRivalPlayback,
       tutorialEnabled,
+      isFirstGame,
     ]
   );
 
@@ -1688,6 +2145,15 @@ export default function App() {
 
   const handleClaimSelected = useCallback(() => {
     if (!selectedKey || isRivalTurn) return;
+    const step = guidedStepRef.current;
+    if (step !== null && step !== 1 && step !== 2 && step !== 5) {
+      triggerGuidedWrongTap();
+      return;
+    }
+    if (step === 1 && step1TargetKey && selectedKey !== step1TargetKey) {
+      triggerGuidedWrongTap();
+      return;
+    }
     notePlayerActivity();
     const current = gameStateRef.current;
     const next = claimHex(current, selectedKey);
@@ -1697,8 +2163,9 @@ export default function App() {
       0,
       Math.round(Date.now() - turnStartTimeRef.current)
     );
+    const ptId = activePlaytestGameIdRef.current;
     appendPlaytestEvents(
-      activePlaytestGameIdRef.current,
+      ptId,
       diffGameStatesForEvents(current, next, {
         turn: current.turn,
         actorSide: 'player',
@@ -1717,54 +2184,78 @@ export default function App() {
       sporeCost: 0,
     });
     setGameState(next);
+    setNudgeHighlightActive(false);
 
-    // Tutorial: first claim finishes Tip 3 and triggers Tip 4
-    setTutorial((prev) => {
-      if (prev.hasClaimed) return prev;
-      const updated: TutorialMatchState = { ...prev, hasClaimed: true };
-      if (!tutorialEnabled || prev.skipped || prev.hasBuilt) {
-        return prev.activeTip === 3
-          ? activateFromQueue(updated, next.turn)
-          : updated;
+    // Interactive guided tutorial progression on claim
+    if (step === 1) {
+      const moldColor = CONFIG.molds[next.playerMold].color;
+      triggerHappyBurst(selectedKey, moldColor);
+      showGuidedToastMessage('+1 hex! More land = more income.');
+      completePlaytestTutorialStep(ptId, 'step_1');
+      setSelectedKey(null);
+      const remAff = getAffordableClaimableKeys(next, getClaimableHexKeys(next));
+      if (remAff.size > 0) {
+        setStep2ClaimsDone(0);
+        setGuidedStep(2);
+        startPlaytestTutorialStep(ptId, 'step_2');
+      } else {
+        setGuidedStep(3);
+        startPlaytestTutorialStep(ptId, 'step_3');
       }
-      if (prev.activeTip === 3) {
-        const shownTips = prev.shownTips.includes(4)
-          ? prev.shownTips
-          : [...prev.shownTips, 4 as TutorialTipId];
-        return {
-          ...updated,
-          activeTip: 4,
-          shownTips,
-          queue: prev.queue.filter((id) => id !== 4),
-          tip4ShownTurn: next.turn,
-        };
+    } else if (step === 2) {
+      const moldColor = CONFIG.molds[next.playerMold].color;
+      triggerHappyBurst(selectedKey, moldColor);
+      const nextDone = step2ClaimsDone + 1;
+      setStep2ClaimsDone(nextDone);
+      setSelectedKey(null);
+      const remAff = getAffordableClaimableKeys(next, getClaimableHexKeys(next));
+      if (nextDone >= 2 || remAff.size === 0) {
+        showGuidedToastMessage(
+          nextDone >= 2
+            ? 'Nice! Your colony is spreading.'
+            : 'Out of Sugar — time to end your turn!'
+        );
+        completePlaytestTutorialStep(ptId, 'step_2');
+        setGuidedStep(3);
+        startPlaytestTutorialStep(ptId, 'step_3');
       }
-      if (!prev.shownTips.includes(4) && prev.shownTips.includes(2)) {
-        if (prev.activeTip === null) {
-          return {
-            ...updated,
-            activeTip: 4,
-            shownTips: [...prev.shownTips, 4 as TutorialTipId],
-            queue: prev.queue.filter((id) => id !== 4),
-            tip4ShownTurn: next.turn,
-          };
-        }
-        if (!prev.queue.includes(4)) {
-          return { ...updated, queue: [4, ...prev.queue] };
-        }
+    } else if (step === 5) {
+      const moldColor = CONFIG.molds[next.playerMold].color;
+      triggerHappyBurst(selectedKey, moldColor);
+      setSelectedKey(null);
+      const remAff = getAffordableClaimableKeys(next, getClaimableHexKeys(next));
+      if (remAff.size === 0) {
+        showGuidedToastMessage(
+          'Golden rule: never end a turn with Sugar left for a claim.'
+        );
+        completePlaytestTutorialStep(ptId, 'step_5');
+        setStep6Phase('end_turn');
+        setGuidedStep(6);
+        startPlaytestTutorialStep(ptId, 'step_6');
       }
-      return updated;
-    });
+    }
+
+    setTutorial((prev) =>
+      prev.hasClaimed ? prev : { ...prev, hasClaimed: true }
+    );
   }, [
     selectedKey,
     isRivalTurn,
-    tutorialEnabled,
+    step1TargetKey,
+    step2ClaimsDone,
     recordPlayerAction,
     notePlayerActivity,
+    triggerGuidedWrongTap,
+    triggerHappyBurst,
+    showGuidedToastMessage,
   ]);
 
   const handleConquerSelected = useCallback(() => {
     if (!selectedKey || isRivalTurn) return;
+    if (guidedStepRef.current !== null) {
+      triggerGuidedWrongTap();
+      return;
+    }
     notePlayerActivity();
     const current = gameStateRef.current;
     const next = conquerHex(current, selectedKey);
@@ -1794,11 +2285,26 @@ export default function App() {
       sporeCost: 0,
     });
     setGameState(next);
-  }, [selectedKey, isRivalTurn, recordPlayerAction, notePlayerActivity]);
+  }, [
+    selectedKey,
+    isRivalTurn,
+    recordPlayerAction,
+    notePlayerActivity,
+    triggerGuidedWrongTap,
+  ]);
 
   const handleBuildDistrict = useCallback(
     (district: DistrictType) => {
       if (!selectedKey || isRivalTurn) return;
+      const step = guidedStepRef.current;
+      if (step !== null && step !== 4) {
+        triggerGuidedWrongTap();
+        return;
+      }
+      if (step === 4 && step4TargetKey && selectedKey !== step4TargetKey) {
+        triggerGuidedWrongTap();
+        return;
+      }
       notePlayerActivity();
       const current = gameStateRef.current;
       const next = buildDistrict(current, selectedKey, district);
@@ -1808,8 +2314,9 @@ export default function App() {
         0,
         Math.round(Date.now() - turnStartTimeRef.current)
       );
+      const ptId = activePlaytestGameIdRef.current;
       appendPlaytestEvents(
-        activePlaytestGameIdRef.current,
+        ptId,
         diffGameStatesForEvents(current, next, {
           turn: current.turn,
           actorSide: 'player',
@@ -1830,40 +2337,50 @@ export default function App() {
       });
       setGameState(next);
 
-      // Tutorial: first district finishes Tip 4 and triggers Tip 5 (END TURN)
-      setTutorial((prev) => {
-        if (prev.hasBuilt) return prev;
-        const updated: TutorialMatchState = { ...prev, hasBuilt: true };
-        if (!tutorialEnabled || prev.skipped || prev.shownTips.includes(5)) {
-          return prev.activeTip === 4
-            ? activateFromQueue(updated, next.turn)
-            : updated;
+      if (step === 4) {
+        const moldColor = CONFIG.molds[next.playerMold].color;
+        triggerHappyBurst(selectedKey, moldColor);
+        showGuidedToastMessage('Building ready! Faster income = faster growth.');
+        completePlaytestTutorialStep(ptId, 'step_4');
+        setSelectedKey(null);
+        const remAff = getAffordableClaimableKeys(
+          next,
+          getClaimableHexKeys(next)
+        );
+        if (remAff.size > 0) {
+          setGuidedStep(5);
+          startPlaytestTutorialStep(ptId, 'step_5');
+        } else {
+          startPlaytestTutorialStep(ptId, 'step_5');
+          completePlaytestTutorialStep(ptId, 'step_5');
+          setStep6Phase('end_turn');
+          setGuidedStep(6);
+          startPlaytestTutorialStep(ptId, 'step_6');
         }
-        if (prev.activeTip === 4 || prev.activeTip === null) {
-          return {
-            ...updated,
-            activeTip: 5,
-            shownTips: [...prev.shownTips, 5 as TutorialTipId],
-            queue: prev.queue.filter((id) => id !== 5),
-          };
-        }
-        if (!prev.queue.includes(5)) {
-          return { ...updated, queue: [5, ...prev.queue] };
-        }
-        return updated;
-      });
+      }
+
+      setTutorial((prev) =>
+        prev.hasBuilt ? prev : { ...prev, hasBuilt: true }
+      );
     },
     [
       selectedKey,
       isRivalTurn,
-      tutorialEnabled,
+      step4TargetKey,
       recordPlayerAction,
       notePlayerActivity,
+      triggerGuidedWrongTap,
+      triggerHappyBurst,
+      showGuidedToastMessage,
     ]
   );
 
   const handleAttackSelected = useCallback(() => {
     if (!selectedKey || isRivalTurn) return;
+    if (guidedStepRef.current !== null) {
+      triggerGuidedWrongTap();
+      return;
+    }
     notePlayerActivity();
     const current = gameStateRef.current;
     const hadSwarm = current.swarms.some((s) => s.key === selectedKey);
@@ -1906,10 +2423,20 @@ export default function App() {
       sporeCost: 0,
     });
     setGameState(next);
-  }, [selectedKey, isRivalTurn, recordPlayerAction, notePlayerActivity]);
+  }, [
+    selectedKey,
+    isRivalTurn,
+    recordPlayerAction,
+    notePlayerActivity,
+    triggerGuidedWrongTap,
+  ]);
 
   const handleToggleSpreadYeast = useCallback(() => {
     if (isRivalTurn || gameStateRef.current.isGameOver) return;
+    if (guidedStepRef.current !== null) {
+      triggerGuidedWrongTap();
+      return;
+    }
     notePlayerActivity();
     setSpreadYeastMode((prev) => {
       const next = !prev;
@@ -1924,15 +2451,86 @@ export default function App() {
       }
       return next;
     });
-  }, [isRivalTurn, notePlayerActivity]);
+  }, [isRivalTurn, notePlayerActivity, triggerGuidedWrongTap]);
+
+  const handleKillSelectedYeast = useCallback(() => {
+    if (!selectedKey || isRivalTurn || gameStateRef.current.isGameOver) return;
+    if (guidedStepRef.current !== null) {
+      triggerGuidedWrongTap();
+      return;
+    }
+    notePlayerActivity();
+    const current = gameStateRef.current;
+    const next = killEnemyYeast(current, selectedKey);
+    if (next === current) return;
+    const msSinceTurnStart = Math.max(
+      0,
+      Math.round(Date.now() - turnStartTimeRef.current)
+    );
+    appendPlaytestEvents(
+      activePlaytestGameIdRef.current,
+      diffGameStatesForEvents(current, next, {
+        turn: current.turn,
+        actorSide: 'player',
+        msSinceTurnStart,
+      })
+    );
+    recordPlayerAction({
+      turn: current.turn,
+      type: 'attack_bacteria',
+      key: selectedKey,
+      detail: 'kill_yeast',
+      sugarCost: CONFIG.yeastKillCost,
+      moistureCost: 0,
+      sporeCost: 0,
+    });
+    setGameState(next);
+  }, [
+    selectedKey,
+    isRivalTurn,
+    recordPlayerAction,
+    notePlayerActivity,
+    triggerGuidedWrongTap,
+  ]);
 
   const handleSelectHex = useCallback(
     (key: string | null) => {
       notePlayerActivity();
+      const step = guidedStepRef.current;
+      if (step !== null) {
+        if (step === 1) {
+          if (key !== null && key === step1TargetKey) {
+            setSelectedKey(key);
+          } else {
+            triggerGuidedWrongTap();
+          }
+          return;
+        }
+        if (step === 2 || step === 5) {
+          if (key !== null && affordableClaimableKeys.has(key)) {
+            setSelectedKey(key);
+          } else {
+            triggerGuidedWrongTap();
+          }
+          return;
+        }
+        if (step === 4) {
+          if (key !== null && key === step4TargetKey) {
+            setSelectedKey(key);
+          } else {
+            triggerGuidedWrongTap();
+          }
+          return;
+        }
+        // Steps 3, 6, 7 do not accept hex taps
+        triggerGuidedWrongTap();
+        return;
+      }
+
       if (spreadYeastMode) {
         if (key !== null && !isRivalTurn && spreadableYeastKeys.has(key)) {
           const current = gameStateRef.current;
-          const next = spreadYeast(current, key);
+          const next = spreadYeast(current, key, activeYeastStrain);
           if (next !== current) {
             turnActionsRef.current.yeastSpread += 1;
             const msSinceTurnStart = Math.max(
@@ -1951,6 +2549,7 @@ export default function App() {
               turn: current.turn,
               type: 'yeast',
               key,
+              detail: activeYeastStrain,
               sugarCost: CONFIG.yeastSpreadCost,
               moistureCost: 0,
               sporeCost: 0,
@@ -1972,19 +2571,50 @@ export default function App() {
           return;
         }
       }
+
+      if (key !== null && !isRivalTurn) {
+        const current = gameStateRef.current;
+        const tappedHex = current.hexes.get(key);
+        if (tappedHex && tappedHex.owner === 'rival' && !current.isGameOver) {
+          const bd = getConquestBreakdown(current, 'player', key);
+          if (bd && !bd.canConquerWithSugar && bd.blockedReason) {
+            const msSinceTurnStart = Math.max(
+              0,
+              Math.round(Date.now() - turnStartTimeRef.current)
+            );
+            recordPlaytestConquestBlocked(activePlaytestGameIdRef.current, {
+              turn: current.turn,
+              key,
+              reason: bd.blockedReason,
+              support: bd.support,
+              needed: bd.needed,
+              msSinceTurnStart,
+            });
+          }
+        }
+      }
       setSelectedKey(key);
     },
     [
       spreadYeastMode,
+      activeYeastStrain,
       isRivalTurn,
       spreadableYeastKeys,
+      step1TargetKey,
+      step4TargetKey,
+      affordableClaimableKeys,
       recordPlayerAction,
       notePlayerActivity,
+      triggerGuidedWrongTap,
     ]
   );
 
   const handleTapRivalAlert = useCallback(
     (alert: RivalAlertItem) => {
+      if (guidedStepRef.current !== null) {
+        triggerGuidedWrongTap();
+        return;
+      }
       if (alert.isSummary) {
         setShowLogHistory(true);
         return;
@@ -2001,12 +2631,16 @@ export default function App() {
         token: (prev?.token ?? 0) + 1,
       }));
     },
-    []
+    [triggerGuidedWrongTap]
   );
 
   const handleBuyTrait = useCallback(
     (trait: TraitId) => {
       if (isRivalTurn) return;
+      if (guidedStepRef.current !== null) {
+        triggerGuidedWrongTap();
+        return;
+      }
       notePlayerActivity();
       const current = gameStateRef.current;
       const next = buyTrait(current, trait);
@@ -2037,20 +2671,19 @@ export default function App() {
       });
       setGameState(next);
     },
-    [isRivalTurn, recordPlayerAction, notePlayerActivity]
+    [isRivalTurn, recordPlayerAction, notePlayerActivity, triggerGuidedWrongTap]
   );
 
-  const handleEndTurn = useCallback(() => {
+  const executeEndTurn = useCallback(() => {
     const current = gameStateRef.current;
     if (current.isGameOver || isRivalTurn) return;
     notePlayerActivity();
 
-    // Auto-dismiss Tip 5 ("Out of Sugar? END TURN...") once player ends turn
+    // Auto-dismiss Tip 5 if active
     setTutorial((prev) =>
       prev.activeTip === 5 ? activateFromQueue(prev, current.turn) : prev
     );
 
-    // Capture turn timing, player action counts, and end_turn action for the persistent game log
     const completedTurn = current.turn;
     const playerTurnSeconds = (Date.now() - turnStartTimeRef.current) / 1000;
     const actionsSnapshot: PlayerTurnActions = { ...turnActionsRef.current };
@@ -2058,6 +2691,8 @@ export default function App() {
       turnPlayerBacteriaRef.current;
     const logId = activeGameLogIdRef.current;
     const ptId = activePlaytestGameIdRef.current;
+    const tutorialSafetyActive =
+      (tutorialEnabled || isFirstGame) && !tutorial.skipped && current.turn < 6;
 
     recordPlayerAction({
       turn: completedTurn,
@@ -2073,6 +2708,8 @@ export default function App() {
     cancelRivalPlayback();
     setShowEvolve(false);
     setSpreadYeastMode(false);
+    setNudgeHighlightActive(false);
+    setSelectedKey(null);
     setIsRivalTurn(true);
 
     // 1. Rival's income, upkeep, and drought first
@@ -2089,9 +2726,13 @@ export default function App() {
 
     // 2. Plan all discrete rival AI actions so they animate one by one (~150 ms each)
     const rivalDecisions: RivalActionDecisionRecord[] = [];
-    const rivalSteps = planRivalTurnActions(afterRivalStart, (rec) => {
-      rivalDecisions.push(rec);
-    });
+    const rivalSteps = planRivalTurnActions(
+      afterRivalStart,
+      (rec) => {
+        rivalDecisions.push(rec);
+      },
+      tutorialSafetyActive ? { forbidConquest: true } : undefined
+    );
 
     // Record all rival actions (including top-5 considered candidates) into the game log & playtest log
     const { actions: rivalActionLogs, bacteria: rivalAttackBacteria } =
@@ -2195,7 +2836,10 @@ export default function App() {
       }
 
       if (!finalRivalState.isGameOver) {
-        const finished = finishTurnAfterRival(finalRivalState);
+        const finished = finishTurnAfterRival(
+          finalRivalState,
+          tutorialSafetyActive ? { forbidNestSpawn: true } : undefined
+        );
         const phaseBacteria = extractBacteriaPhaseEvents(
           finalRivalState,
           finished
@@ -2213,7 +2857,8 @@ export default function App() {
             })
           );
           recordPlaytestTurn(ptId, finished, completedTurn, playerTurnSeconds);
-          if (completedTurn % 5 === 0 && !finished.isGameOver) {
+          // Save to Firestore at the END OF EVERY TURN with status "in_progress"
+          if (!finished.isGameOver) {
             syncPlaytestAndRefresh(ptId);
           }
         }
@@ -2255,6 +2900,43 @@ export default function App() {
             ? { ...finished, lastEvent: finalEventText }
             : finished
         );
+
+        // Guided tutorial transitions after turn ends
+        if (!finished.isGameOver) {
+          if (guidedStepRef.current === 3) {
+            const gainedSugar = Math.max(
+              0,
+              finished.resources.sugar - finalRivalState.resources.sugar
+            );
+            triggerSugarFlight(gainedSugar);
+            completePlaytestTutorialStep(ptId, 'step_3');
+            const buildKey = findStep4BuildableKey(finished);
+            if (buildKey) {
+              setGuidedStep(4);
+              startPlaytestTutorialStep(ptId, 'step_4');
+            } else {
+              startPlaytestTutorialStep(ptId, 'step_4');
+              completePlaytestTutorialStep(ptId, 'step_4');
+              const remAff = getAffordableClaimableKeys(
+                finished,
+                getClaimableHexKeys(finished)
+              );
+              if (remAff.size > 0) {
+                setGuidedStep(5);
+                startPlaytestTutorialStep(ptId, 'step_5');
+              } else {
+                setStep6Phase('end_turn');
+                setGuidedStep(6);
+                startPlaytestTutorialStep(ptId, 'step_6');
+              }
+            }
+          } else if (
+            guidedStepRef.current === 6 &&
+            step6PhaseRef.current === 'end_turn'
+          ) {
+            setStep6Phase('watch_rival');
+          }
+        }
       } else {
         if (ptId) {
           recordPlaytestTurn(
@@ -2288,11 +2970,106 @@ export default function App() {
     rivalTimersRef.current = timers;
   }, [
     isRivalTurn,
+    tutorialEnabled,
+    isFirstGame,
+    tutorial.skipped,
     cancelRivalPlayback,
     recordPlayerAction,
     notePlayerActivity,
     syncPlaytestAndRefresh,
+    triggerSugarFlight,
   ]);
+
+  const handleEndTurn = useCallback(() => {
+    if (gameStateRef.current.isGameOver || isRivalTurn) return;
+    const step = guidedStepRef.current;
+    if (step !== null) {
+      if (step === 3 || (step === 6 && step6PhaseRef.current === 'end_turn')) {
+        executeEndTurn();
+      } else {
+        triggerGuidedWrongTap();
+      }
+      return;
+    }
+    const nudgeTurnKey = `${activeGameLogIdRef.current ?? ''}:${gameStateRef.current.seed}:${gameStateRef.current.turn}`;
+    if (
+      affordableClaimableKeys.size > 0 &&
+      !isEndTurnNudgeDisabled() &&
+      endTurnNudgeDismissedKeyRef.current !== nudgeTurnKey
+    ) {
+      setShowEndTurnNudge(true);
+      return;
+    }
+    executeEndTurn();
+  }, [
+    isRivalTurn,
+    affordableClaimableKeys.size,
+    executeEndTurn,
+    triggerGuidedWrongTap,
+  ]);
+
+  const handleEndTurnNudgeKeepPlaying = useCallback(
+    (dontRemind: boolean) => {
+      const nudgeTurnKey = `${activeGameLogIdRef.current ?? ''}:${gameStateRef.current.seed}:${gameStateRef.current.turn}`;
+      endTurnNudgeDismissedKeyRef.current = nudgeTurnKey;
+      if (dontRemind) {
+        setEndTurnNudgeDisabled(true);
+      }
+      recordPlaytestEndTurnNudge(activePlaytestGameIdRef.current, {
+        turn: gameStateRef.current.turn,
+        claimableHexes: affordableClaimableKeys.size,
+        sugar: gameStateRef.current.resources.sugar,
+        choice: dontRemind ? 'dont_remind' : 'keep',
+      });
+      setShowEndTurnNudge(false);
+      triggerNudgeHighlight();
+    },
+    [affordableClaimableKeys.size, triggerNudgeHighlight]
+  );
+
+  const handleEndTurnNudgeEndAnyway = useCallback(
+    (dontRemind: boolean) => {
+      const nudgeTurnKey = `${activeGameLogIdRef.current ?? ''}:${gameStateRef.current.seed}:${gameStateRef.current.turn}`;
+      endTurnNudgeDismissedKeyRef.current = nudgeTurnKey;
+      if (dontRemind) {
+        setEndTurnNudgeDisabled(true);
+      }
+      recordPlaytestEndTurnNudge(activePlaytestGameIdRef.current, {
+        turn: gameStateRef.current.turn,
+        claimableHexes: affordableClaimableKeys.size,
+        sugar: gameStateRef.current.resources.sugar,
+        choice: dontRemind ? 'dont_remind' : 'end',
+      });
+      setShowEndTurnNudge(false);
+      executeEndTurn();
+    },
+    [affordableClaimableKeys.size, executeEndTurn]
+  );
+
+  const handleContinueStep6 = useCallback(() => {
+    const ptId = activePlaytestGameIdRef.current;
+    completePlaytestTutorialStep(ptId, 'step_6');
+    setGuidedStep(7);
+    startPlaytestTutorialStep(ptId, 'step_7');
+  }, []);
+
+  const handleFinishStep7 = useCallback(() => {
+    const ptId = activePlaytestGameIdRef.current;
+    completePlaytestTutorialStep(ptId, 'step_7');
+    markTutorialCompletedOnce();
+    setIsFirstGame(false);
+    setGuidedStep(null);
+  }, []);
+
+  const handleRaceBarClick = useCallback(() => {
+    const step = guidedStepRef.current;
+    if (step !== null && !(step === 6 && step6PhaseRef.current === 'watch_rival')) {
+      triggerGuidedWrongTap();
+      return;
+    }
+    recordPlaytestRaceBarTap(activePlaytestGameIdRef.current);
+    setShowWinConditions(true);
+  }, [triggerGuidedWrongTap]);
 
   const handleSkipTurns = useCallback(() => {
     cancelRivalPlayback();
@@ -2528,14 +3305,14 @@ export default function App() {
         ? `Bacteria consumed ${rName}'s Capital on turn ${gameState.turn}.`
         : `Bacteria consumed your Capital on turn ${gameState.turn}.`;
     } else {
-      const pSpores = gameState.resources.spores;
-      const rSpores = gameState.rival.resources.spores;
-      if (pSpores === rSpores) {
-        reasonText = `Time up at turn ${CONFIG.turnLimit} — tied at ${pSpores} Spores (tie goes to you).`;
+      const pScore = playerScoreBreakdown.total;
+      const rScore = rivalScoreBreakdown.total;
+      if (pScore === rScore) {
+        reasonText = `Time up at turn ${CONFIG.turnLimit} — tied at Score ${pScore} (tie goes to you).`;
       } else if (isVictory) {
-        reasonText = `Time up at turn ${CONFIG.turnLimit} — you led ${pSpores} to ${rSpores} Spores.`;
+        reasonText = `Time up at turn ${CONFIG.turnLimit} — you led Score ${pScore} to ${rScore}.`;
       } else {
-        reasonText = `Time up at turn ${CONFIG.turnLimit} — ${rName} led ${rSpores} to ${pSpores} Spores.`;
+        reasonText = `Time up at turn ${CONFIG.turnLimit} — ${rName} led Score ${rScore} to ${pScore}.`;
       }
     }
 
@@ -2544,17 +3321,18 @@ export default function App() {
       isVictory,
       reasonText,
     };
-  }, [gameState, habitableControl]);
+  }, [gameState, habitableControl, playerScoreBreakdown, rivalScoreBreakdown]);
 
   const seedChanged = seedDraft.trim() !== String(gameState.seed);
-  const netMoisture = turnIncome.moisture - nextUpkeep;
+  const netMoisture = turnIncome.moisture - nextUpkeep - playerDryDrain;
 
-  // Tutorial trigger evaluation (runs when player has control during an active match)
+  // Contextual tutorial tips (only evaluate AFTER the 7-step guided tutorial finishes)
   useEffect(() => {
     if (
       screen !== 'playing' ||
       !tutorialEnabled ||
       tutorial.skipped ||
+      guidedStep !== null ||
       showMatchBanner ||
       isRivalTurn ||
       gameState.isGameOver ||
@@ -2563,7 +3341,10 @@ export default function App() {
       showGameLog ||
       showFieldGuide ||
       showFeedback ||
-      showWelcome
+      showWelcome ||
+      showEndTurnNudge ||
+      showWinConditions ||
+      showOnboardingCards
     ) {
       return;
     }
@@ -2675,6 +3456,7 @@ export default function App() {
     tutorialEnabled,
     tutorial.skipped,
     tutorial.activeTip,
+    guidedStep,
     showMatchBanner,
     isRivalTurn,
     gameState,
@@ -2684,6 +3466,9 @@ export default function App() {
     showFieldGuide,
     showFeedback,
     showWelcome,
+    showEndTurnNudge,
+    showWinConditions,
+    showOnboardingCards,
     turnIncome.moisture,
     nextUpkeep,
     hasAffordableTrait,
@@ -2778,15 +3563,23 @@ export default function App() {
   }, []);
 
   const handleSkipTutorial = useCallback(() => {
+    if (isFirstGame) return;
+    recordPlaytestTutorialSkipped(activePlaytestGameIdRef.current);
+    setGuidedStep(null);
+    setSelectedKey(null);
     setTutorial((prev) => ({
       ...prev,
       skipped: true,
       activeTip: null,
       queue: [],
     }));
-  }, []);
+  }, [isFirstGame]);
 
   const handleToggleEvolve = useCallback(() => {
+    if (guidedStepRef.current !== null) {
+      triggerGuidedWrongTap();
+      return;
+    }
     const nextOpen = !showEvolve;
     setShowEvolve(nextOpen);
     if (nextOpen) {
@@ -2796,12 +3589,13 @@ export default function App() {
           : prev
       );
     }
-  }, [showEvolve]);
+  }, [showEvolve, triggerGuidedWrongTap]);
 
   const visibleTutorialTip: TutorialTipId | null =
     screen === 'playing' &&
     tutorialEnabled &&
     !tutorial.skipped &&
+    guidedStep === null &&
     !showMatchBanner &&
     !showEvolve &&
     !showSaves &&
@@ -2809,6 +3603,8 @@ export default function App() {
     !showFieldGuide &&
     !showFeedback &&
     !showWelcome &&
+    !showEndTurnNudge &&
+    !showWinConditions &&
     !isRivalTurn &&
     !gameState.isGameOver
       ? tutorial.activeTip
@@ -2939,6 +3735,223 @@ export default function App() {
     habitableControl.totalHabitable > 0
       ? (habitableControl.rivalHabitable / habitableControl.totalHabitable) * 100
       : 0;
+
+  const isGuidedLocked =
+    screen === 'playing' &&
+    guidedStep !== null &&
+    !showMatchBanner &&
+    !gameState.isGameOver;
+
+  const isEndTurnEnabledInTutorial =
+    guidedStep === null ||
+    guidedStep === 3 ||
+    (guidedStep === 6 && step6Phase === 'end_turn');
+
+  // Map hex keys highlighted by either the guided tutorial, the End Turn nudge, or contextual tips
+  const tutorialHighlightKeys = useMemo(() => {
+    if (screen !== 'playing' || gameState.isGameOver || isRivalTurn) {
+      return EMPTY_KEY_SET;
+    }
+    if (guidedStep === 1 && step1TargetKey) {
+      return new Set([step1TargetKey]);
+    }
+    if (guidedStep === 2 || guidedStep === 5) {
+      return affordableClaimableKeys;
+    }
+    if (guidedStep === 4 && step4TargetKey) {
+      return new Set([step4TargetKey]);
+    }
+    if (nudgeHighlightActive) {
+      return affordableClaimableKeys;
+    }
+    // Non-locking target highlights for contextual tips after Step 7
+    if (visibleTutorialTip === 7) {
+      const attackableSwarms = new Set<string>();
+      for (const s of gameState.swarms) {
+        if (canAttackHex(gameState, s.key)) {
+          attackableSwarms.add(s.key);
+        }
+      }
+      return attackableSwarms.size > 0 ? attackableSwarms : EMPTY_KEY_SET;
+    }
+    if (visibleTutorialTip === 9 && conquerableKeys.size > 0) {
+      return conquerableKeys;
+    }
+    if (visibleTutorialTip === 11 && spreadableYeastKeys.size > 0) {
+      return spreadableYeastKeys;
+    }
+    return EMPTY_KEY_SET;
+  }, [
+    screen,
+    gameState,
+    isRivalTurn,
+    guidedStep,
+    step1TargetKey,
+    step4TargetKey,
+    affordableClaimableKeys,
+    nudgeHighlightActive,
+    visibleTutorialTip,
+    conquerableKeys,
+    spreadableYeastKeys,
+  ]);
+
+  const guidedStepInfo: GuidedStepInfo | null = useMemo(() => {
+    if (
+      screen !== 'playing' ||
+      guidedStep === null ||
+      showMatchBanner ||
+      isRivalTurn ||
+      gameState.isGameOver ||
+      showOnboardingCards ||
+      showHowToGuide
+    ) {
+      return null;
+    }
+
+    const sortNearest = (keys: Set<string>, limit: number): AxialCoord[] => {
+      const list: Array<{ coord: AxialCoord; dist: number }> = [];
+      for (const k of keys) {
+        const h = gameState.hexes.get(k);
+        if (!h) continue;
+        list.push({
+          coord: { q: h.q, r: h.r },
+          dist: hexDistance(h, gameState.playerCapitalCoord),
+        });
+      }
+      list.sort((a, b) => a.dist - b.dist);
+      return list.slice(0, limit).map((item) => item.coord);
+    };
+
+    let targetHexKey: string | null = null;
+    let targetHexCoords: AxialCoord[] = [];
+    let hexSelected = false;
+    let targetDomRef: React.RefObject<HTMLElement | null> | undefined;
+
+    if (guidedStep === 1) {
+      targetHexKey = step1TargetKey;
+      const h = step1TargetKey ? gameState.hexes.get(step1TargetKey) : null;
+      if (h) targetHexCoords = [{ q: h.q, r: h.r }];
+      hexSelected =
+        selectedKey !== null &&
+        selectedKey === step1TargetKey &&
+        selectedCanClaim;
+      if (hexSelected) targetDomRef = claimBtnRef;
+    } else if (guidedStep === 2 || guidedStep === 5) {
+      targetHexCoords = sortNearest(affordableClaimableKeys, 6);
+      hexSelected =
+        selectedKey !== null &&
+        affordableClaimableKeys.has(selectedKey) &&
+        selectedCanClaim;
+      if (hexSelected) targetDomRef = claimBtnRef;
+    } else if (guidedStep === 3) {
+      targetDomRef = endTurnBtnRef;
+    } else if (guidedStep === 4) {
+      targetHexKey = step4TargetKey;
+      const h = step4TargetKey ? gameState.hexes.get(step4TargetKey) : null;
+      if (h) targetHexCoords = [{ q: h.q, r: h.r }];
+      hexSelected =
+        selectedKey !== null &&
+        selectedKey === step4TargetKey &&
+        selectedCanBuild;
+      if (hexSelected) targetDomRef = buildGridRef;
+    } else if (guidedStep === 6) {
+      targetDomRef =
+        step6Phase === 'end_turn' ? endTurnBtnRef : dominationBarRef;
+    }
+
+    return {
+      step: guidedStep,
+      step6Phase,
+      step2ClaimsDone,
+      targetHexKey,
+      targetHexCoords,
+      targetDomRef,
+      hexSelected,
+      isFirstGame,
+      isTouchDevice,
+      shakeToken: guidedShakeToken,
+    };
+  }, [
+    screen,
+    guidedStep,
+    step6Phase,
+    step2ClaimsDone,
+    showMatchBanner,
+    isRivalTurn,
+    gameState.isGameOver,
+    gameState.hexes,
+    gameState.playerCapitalCoord,
+    showOnboardingCards,
+    showHowToGuide,
+    step1TargetKey,
+    step4TargetKey,
+    affordableClaimableKeys,
+    selectedKey,
+    selectedCanClaim,
+    selectedCanBuild,
+    isFirstGame,
+    isTouchDevice,
+    guidedShakeToken,
+  ]);
+
+  // Wide-screen floating action card positioned right next to the selected hex
+  useEffect(() => {
+    if (
+      screen !== 'playing' ||
+      !isWideScreen ||
+      !selectedHex ||
+      gameState.isGameOver
+    ) {
+      setFloatingCardPos(null);
+      return;
+    }
+
+    let rafId = 0;
+    let lastSig = '';
+    const cardW = 328;
+    const estH = selectedCanBuild ? 236 : 124;
+
+    const updatePos = () => {
+      if (!projectCoordRef.current) {
+        rafId = requestAnimationFrame(updatePos);
+        return;
+      }
+      const p = projectCoordRef.current({ q: selectedHex.q, r: selectedHex.r });
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const headerBottom =
+        headerRef.current?.getBoundingClientRect().bottom ?? 108;
+      const bottomHudTop =
+        bottomHudRef.current?.getBoundingClientRect().top ?? vh - 96;
+
+      let left = p.x + p.radiusPx + 18;
+      if (left + cardW > vw - 14) {
+        left = p.x - p.radiusPx - 18 - cardW;
+      }
+      left = Math.max(14, Math.min(vw - cardW - 14, left));
+
+      let top = p.y - estH / 2;
+      const minTop = headerBottom + 10;
+      const maxTop = Math.max(minTop, bottomHudTop - estH - 12);
+      top = Math.max(minTop, Math.min(maxTop, top));
+
+      const sig = `${Math.round(left)},${Math.round(top)}`;
+      if (sig !== lastSig) {
+        lastSig = sig;
+        setFloatingCardPos({ left: Math.round(left), top: Math.round(top) });
+      }
+      rafId = requestAnimationFrame(updatePos);
+    };
+
+    rafId = requestAnimationFrame(updatePos);
+    return () => cancelAnimationFrame(rafId);
+  }, [
+    screen,
+    isWideScreen,
+    selectedHex,
+    selectedCanBuild,
+    gameState.isGameOver,
+  ]);
 
   const renderGameLogModal = () => {
     if (!showGameLog) return null;
@@ -3139,34 +4152,47 @@ export default function App() {
     );
   };
 
-  const renderPlaytestOverlays = () => (
-    <>
-      <TesterConsentModal
-        open={!playtestConsented}
-        onAccept={handleAcceptPlaytestConsent}
-      />
-      <HowToPlayGuide
-        open={playtestConsented && showHowToGuide}
-        isReopen={howToGuideIsReopen}
-        onClose={() => setShowHowToGuide(false)}
-      />
-      <PlaytestPanel
-        visible={playtestConsented}
-        isPlaying={screen === 'playing'}
-        statusVersion={playtestStatusVersion}
-        onOpenGuide={() => {
-          setHowToGuideIsReopen(true);
-          setShowHowToGuide(true);
-        }}
-        onDataDeleted={handlePlaytestDataDeleted}
-        onSyncComplete={() => setPlaytestStatusVersion((v) => v + 1)}
-      />
-      <PostGameSurveyModal
-        open={playtestConsented && showPostGameSurvey}
-        onComplete={handleCompletePostGameSurvey}
-      />
-    </>
-  );
+  const renderPlaytestOverlays = () => {
+    const activeMoldDef =
+      screen === 'playing'
+        ? playerMoldDef
+        : getMoldDefinition(selectedPlayerMold);
+    return (
+      <>
+        <TesterConsentModal
+          open={!playtestConsented}
+          onAccept={handleAcceptPlaytestConsent}
+        />
+        <OnboardingCardsModal
+          open={playtestConsented && showOnboardingCards}
+          accentColor={activeMoldDef.color}
+          accentContrastText={activeMoldDef.contrastText}
+          mapType={screen === 'playing' ? gameState.mapType : selectedMapType}
+          onStart={handleFinishOnboardingCards}
+        />
+        <HowToPlayGuide
+          open={playtestConsented && showHowToGuide}
+          isReopen={howToGuideIsReopen}
+          onClose={() => setShowHowToGuide(false)}
+        />
+        <PlaytestPanel
+          visible={playtestConsented}
+          isPlaying={screen === 'playing'}
+          statusVersion={playtestStatusVersion}
+          onOpenGuide={() => {
+            setHowToGuideIsReopen(true);
+            setShowHowToGuide(true);
+          }}
+          onDataDeleted={handlePlaytestDataDeleted}
+          onSyncComplete={() => setPlaytestStatusVersion((v) => v + 1)}
+        />
+        <PostGameSurveyModal
+          open={playtestConsented && showPostGameSurvey}
+          onComplete={handleCompletePostGameSurvey}
+        />
+      </>
+    );
+  };
 
   if (isAdminRoute) {
     return (
@@ -3192,6 +4218,8 @@ export default function App() {
           difficulty={selectedDifficulty}
           mapType={selectedMapType}
           tutorialEnabled={tutorialEnabled}
+          isFirstGame={isFirstGame}
+          isTouchDevice={isTouchDevice}
           devMode={devMode}
           reduceEffects={reduceEffects}
           autosave={startScreenAutosave}
@@ -3203,12 +4231,16 @@ export default function App() {
           onSelectRivalChoice={setRivalChoice}
           onSelectDifficulty={setSelectedDifficulty}
           onSelectMapType={handleSelectMapType}
-          onToggleTutorial={setTutorialEnabled}
+          onToggleTutorial={handleToggleTutorial}
           onToggleDevMode={handleToggleDevMode}
           onOpenFieldGuide={() => setShowFieldGuide(true)}
+          onOpenHowToPlay={() => {
+            setHowToGuideIsReopen(true);
+            setShowHowToGuide(true);
+          }}
           onContinue={handleContinueAutosave}
           onOpenSaves={() => setShowSaves(true)}
-          onStart={handleStartMatch}
+          onStart={handleStartFromStartScreen}
         />
         {showSaves && (
           <Suspense fallback={null}>
@@ -3274,18 +4306,29 @@ export default function App() {
         rivalTraits={gameState.rival.traits}
         claimableKeys={claimableKeys}
         conquerableKeys={conquerableKeys}
+        conquestBadges={conquestBadges}
+        pressureHighlightKeys={pressureHighlightKeys}
         spreadYeastKeys={spreadYeastMode ? spreadableYeastKeys : EMPTY_KEY_SET}
+        spreadYeastStrain={activeYeastStrain}
         selectedKey={selectedKey}
         turnEffects={gameState.lastTurnEffects}
         lastEvolutionEvent={gameState.lastEvolutionEvent}
         resetViewToken={resetViewToken}
         focusTarget={focusTarget}
         alertPulse={alertPulse}
-        brighterClaimablePulse={visibleTutorialTip === 3}
+        happyBurst={happyBurst}
+        tutorialHighlightKeys={tutorialHighlightKeys}
+        brighterClaimablePulse={
+          visibleTutorialTip === 3 ||
+          nudgeHighlightActive ||
+          guidedStep === 2 ||
+          guidedStep === 5
+        }
         projectCoordRef={projectCoordRef}
         isGameOver={gameState.isGameOver}
         reduceEffects={reduceEffects}
         onSelectHex={handleSelectHex}
+        onHoverHex={setHoveredHexInfo}
       />
 
       {/* 2-second match start banner ("<PlayerMold> vs <RivalMold>") */}
@@ -3322,12 +4365,19 @@ export default function App() {
         >
           <div className="mx-auto flex max-w-4xl items-center justify-between gap-2 px-3 py-2 sm:px-5 sm:py-2.5">
             <div className="grid grid-cols-3 gap-x-3 text-[11px] sm:flex sm:items-center sm:gap-x-6 sm:text-sm">
-              <div className="flex flex-col sm:flex-row sm:items-baseline sm:gap-1.5 whitespace-nowrap">
+              <div
+                ref={sugarRef}
+                className="flex flex-col sm:flex-row sm:items-baseline sm:gap-1.5 whitespace-nowrap"
+              >
                 <span className="text-[10px] text-slate-400 sm:text-xs">Sugar</span>
                 <span className="font-mono font-semibold tabular-nums text-amber-200">
                   {gameState.resources.sugar}{' '}
                   <span className="font-normal text-amber-200/70">
-                    (+{turnIncome.sugar})
+                    (+{turnIncome.sugar}
+                    {playerYeastUpkeep > 0
+                      ? ` −${playerYeastUpkeep} yeast`
+                      : ''}
+                    )
                   </span>
                 </span>
               </div>
@@ -3346,7 +4396,8 @@ export default function App() {
                 >
                   {gameState.resources.moisture}{' '}
                   <span className="font-normal text-slate-400">
-                    (+{turnIncome.moisture}/-{nextUpkeep})
+                    (+{turnIncome.moisture}/-{nextUpkeep}
+                    {playerDryDrain > 0 ? ` −${playerDryDrain} dry` : ''})
                   </span>
                 </span>
               </div>
@@ -3376,24 +4427,42 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
+                  if (isGuidedLocked) {
+                    triggerGuidedWrongTap();
+                    return;
+                  }
                   setShowEvolve(false);
                   setShowSaves(false);
                   setShowFieldGuide(true);
                 }}
+                aria-disabled={isGuidedLocked || undefined}
                 aria-label="Open Field Guide"
                 title="Field Guide"
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-white/18 bg-white/8 text-xs font-bold text-slate-100 transition-colors hover:border-white/35 hover:bg-white/15 active:scale-95"
+                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-white/18 bg-white/8 text-xs font-bold text-slate-100 transition-colors active:scale-95 ${
+                  isGuidedLocked
+                    ? 'cursor-not-allowed opacity-40'
+                    : 'hover:border-white/35 hover:bg-white/15'
+                }`}
               >
                 ?
               </button>
               <button
                 type="button"
                 onClick={() => {
+                  if (isGuidedLocked) {
+                    triggerGuidedWrongTap();
+                    return;
+                  }
                   setShowEvolve(false);
                   setShowSaves(true);
                 }}
                 disabled={isRivalTurn}
-                className="rounded border border-white/14 bg-white/6 px-2 py-1 text-[11px] font-semibold text-slate-200 transition-colors hover:border-white/30 hover:bg-white/12 hover:text-white disabled:opacity-40 whitespace-nowrap"
+                aria-disabled={isGuidedLocked || undefined}
+                className={`rounded border border-white/14 bg-white/6 px-2 py-1 text-[11px] font-semibold text-slate-200 transition-colors disabled:opacity-40 whitespace-nowrap ${
+                  isGuidedLocked
+                    ? 'cursor-not-allowed opacity-40'
+                    : 'hover:border-white/30 hover:bg-white/12 hover:text-white'
+                }`}
               >
                 Menu
               </button>
@@ -3410,74 +4479,109 @@ export default function App() {
           </div>
         </div>
 
-        {/* Clear two-row score bar under top bar: Row 1 hexes & domination goal + bar, Row 2 spores tiebreaker */}
+        {/* Always-visible Race Bar under top HUD — animated on change, clickable for win conditions */}
         {(() => {
+          const dominationPercent = Math.round(
+            currentMapDominationFraction * 100
+          );
           const dominationGoalHexes = Math.ceil(
             habitableControl.totalHabitable * currentMapDominationFraction
           );
+          const isStep6Pulse =
+            guidedStep === 6 && step6Phase === 'watch_rival';
           return (
-            <div className="pointer-events-auto border-b border-white/10 bg-[#0c1018]/90 backdrop-blur-sm">
+            <button
+              ref={dominationBarRef}
+              type="button"
+              onClick={handleRaceBarClick}
+              aria-label={`Territory race: You ${habitableControl.playerHabitable}, Rival ${habitableControl.rivalHabitable}, Goal ${dominationPercent}%. ${isTouchDevice ? 'Tap' : 'Click'} for win conditions.`}
+              className={`pointer-events-auto block w-full border-b border-white/10 bg-[#0c1018]/92 text-left backdrop-blur-sm transition-colors hover:bg-[#111726]/95 ${
+                isStep6Pulse ? 'race-bar-pulse' : ''
+              }`}
+            >
               <div className="mx-auto flex max-w-4xl items-center px-3 py-1.5 sm:px-5">
                 <div className="flex min-w-0 flex-1 flex-col gap-1">
-                  <div className="flex flex-wrap items-center gap-x-1 gap-y-0.5 text-[10.5px] leading-snug text-slate-300 sm:text-xs">
-                    <span className="inline-flex items-center gap-1 whitespace-nowrap">
-                      <span>
+                  <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] leading-snug text-slate-300 sm:text-xs">
+                    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                      <span
+                        key={`you-${raceBarPopToken}`}
+                        className={`inline-flex items-center gap-1 whitespace-nowrap ${
+                          raceBarPopToken > 0 ? 'race-count-pop' : ''
+                        }`}
+                      >
                         <span
                           className="font-semibold"
                           style={{ color: playerMoldDef.textColor }}
                         >
                           You
                         </span>{' '}
-                        <span className="font-mono font-semibold tabular-nums text-slate-100">
+                        <span className="font-mono font-bold tabular-nums text-white">
                           {habitableControl.playerHabitable}
-                        </span>{' '}
-                        hexes
+                        </span>
                       </span>
                       {playerOverextended && (
                         <span className="rounded border border-amber-400/45 bg-amber-500/18 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-amber-200">
                           Overextended: borders 1 easier to take
                         </span>
                       )}
-                    </span>
-                    <span className="text-slate-500" aria-hidden="true">
-                      ·
-                    </span>
-                    <span className="inline-flex items-center gap-1 whitespace-nowrap">
-                      <span>
+                      <span className="text-slate-500" aria-hidden="true">
+                        ·
+                      </span>
+                      <span
+                        key={`rival-${raceBarPopToken}`}
+                        className={`inline-flex items-center gap-1 whitespace-nowrap ${
+                          raceBarPopToken > 0 ? 'race-count-pop' : ''
+                        }`}
+                      >
                         <span
                           className="font-semibold"
                           style={{ color: rivalMoldDef.textColor }}
                         >
-                          {rivalMoldDef.name}
+                          Rival
                         </span>{' '}
-                        <span className="font-mono font-semibold tabular-nums text-slate-100">
+                        <span className="font-mono font-bold tabular-nums text-white">
                           {habitableControl.rivalHabitable}
-                        </span>{' '}
-                        hexes
+                        </span>
                       </span>
                       {rivalOverextended && (
                         <span className="rounded border border-amber-400/45 bg-amber-500/18 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-amber-200">
-                          Overextended: borders 1 easier to take
+                          Overextended
                         </span>
                       )}
-                    </span>
-                    <span className="text-slate-500" aria-hidden="true">
-                      ·
-                    </span>
-                    <span className="whitespace-nowrap text-slate-400">
-                      Goal{' '}
-                      <span className="font-mono font-semibold tabular-nums text-slate-200">
-                        {dominationGoalHexes}
+                      <span className="text-slate-500" aria-hidden="true">
+                        ·
+                      </span>
+                      <span className="whitespace-nowrap text-slate-300">
+                        Goal{' '}
+                        <span className="font-mono font-semibold tabular-nums text-white">
+                          {dominationPercent}%
+                        </span>
+                        <span className="hidden text-slate-500 sm:inline">
+                          {' '}
+                          ({dominationGoalHexes})
+                        </span>
+                      </span>
+                    </div>
+
+                    <span className="inline-flex items-baseline gap-1 text-[10px] text-slate-400 sm:text-[11px]">
+                      <span>Score</span>
+                      <span
+                        className="font-mono font-semibold tabular-nums"
+                        style={{ color: playerMoldDef.textColor }}
+                      >
+                        {playerScoreBreakdown.total}
+                      </span>
+                      <span className="text-slate-600">vs</span>
+                      <span
+                        className="font-mono font-semibold tabular-nums"
+                        style={{ color: rivalMoldDef.textColor }}
+                      >
+                        {rivalScoreBreakdown.total}
                       </span>
                     </span>
                   </div>
 
-                  <div
-                    ref={dominationBarRef}
-                    className="relative h-2 w-full overflow-hidden rounded-full bg-white/10"
-                    role="img"
-                    aria-label={`Food hex control: You ${habitableControl.playerHabitable}, ${rivalMoldDef.name} ${habitableControl.rivalHabitable}, goal ${dominationGoalHexes}`}
-                  >
+                  <div className="relative h-2 w-full overflow-hidden rounded-full bg-white/10">
                     <div
                       className="absolute inset-y-0 left-0 transition-all duration-300"
                       style={{
@@ -3492,34 +4596,16 @@ export default function App() {
                         backgroundColor: rivalMoldDef.color,
                       }}
                     />
-                    {/* Domination mark */}
+                    {/* Domination goal marker */}
                     <div
-                      className="absolute inset-y-0 w-[2px] -translate-x-1/2 bg-white/85"
+                      className="absolute inset-y-0 w-[2px] -translate-x-1/2 bg-white/90 shadow-sm"
                       style={{ left: `${currentMapDominationFraction * 100}%` }}
                       aria-hidden="true"
                     />
                   </div>
-
-                  <div className="flex flex-wrap items-baseline gap-x-1 text-[10px] leading-tight text-slate-400 sm:text-[11px]">
-                    <span>Spores</span>
-                    <span
-                      className="font-mono font-semibold tabular-nums"
-                      style={{ color: playerMoldDef.textColor }}
-                    >
-                      {gameState.resources.spores}
-                    </span>
-                    <span className="text-slate-500">vs</span>
-                    <span
-                      className="font-mono font-semibold tabular-nums"
-                      style={{ color: rivalMoldDef.textColor }}
-                    >
-                      {gameState.rival.resources.spores}
-                    </span>
-                    <span>(wins if time runs out)</span>
-                  </div>
                 </div>
               </div>
-            </div>
+            </button>
           );
         })()}
 
@@ -3678,16 +4764,44 @@ export default function App() {
           </div>
         )}
 
-        {/* Thin top banner while choosing a border hex for Spread Yeast */}
+        {/* Thin top banner while choosing a border hex & strain for Spread Yeast */}
         {spreadYeastMode && !gameState.isGameOver && (
           <div className="pointer-events-none flex justify-center px-3 pt-2">
-            <div className="pointer-events-auto flex items-center gap-2.5 rounded-full border border-[#f3e2b3]/40 bg-[#101624]/94 px-3.5 py-1.5 text-xs font-medium text-slate-100 shadow-lg backdrop-blur-md">
-              <span>
-                Tap one of your border hexes to spread Yeast (
-                {CONFIG.yeastSpreadCost} Sugar · {CONFIG.yeastSpreadTurns} turns)
-              </span>
-              <span className="text-slate-500" aria-hidden="true">
-                ·
+            <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-2xl border border-[#f3e2b3]/40 bg-[#101624]/95 px-3 py-1.5 text-xs font-medium text-slate-100 shadow-lg backdrop-blur-md">
+              <div className="flex items-center gap-1 rounded-lg border border-white/10 bg-[#0b101b] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setSelectedYeastStrain('leech')}
+                  className={`rounded-md px-2 py-0.5 text-[11px] font-bold transition-colors ${
+                    activeYeastStrain === 'leech'
+                      ? 'bg-[#f3e2b3] text-[#17120a]'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Leech
+                </button>
+                <button
+                  type="button"
+                  disabled={!playerHasOsmoticYeast}
+                  onClick={() => setSelectedYeastStrain('dry')}
+                  title={
+                    playerHasOsmoticYeast
+                      ? 'Dry yeast: drains 2 Moisture per adjacent enemy hex'
+                      : 'Requires Osmotic Yeast trait (30 Spores)'
+                  }
+                  className={`rounded-md px-2 py-0.5 text-[11px] font-bold transition-colors ${
+                    !playerHasOsmoticYeast
+                      ? 'cursor-not-allowed text-slate-500'
+                      : activeYeastStrain === 'dry'
+                        ? 'bg-sky-300 text-slate-950'
+                        : 'text-sky-200/80 hover:text-white'
+                  }`}
+                >
+                  Dry{!playerHasOsmoticYeast ? ' (locked)' : ''}
+                </button>
+              </div>
+              <span className="text-[11px] text-slate-200">
+                {isTouchDevice ? 'Tap' : 'Click'} border hex ({CONFIG.yeastSpreadCost} Sugar · {CONFIG.yeastUpkeepCost}/turn upkeep)
               </span>
               <button
                 type="button"
@@ -3699,17 +4813,70 @@ export default function App() {
             </div>
           </div>
         )}
+
+        {/* Short happy toast when completing a guided tutorial step */}
+        {guidedToast && !gameState.isGameOver && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="pointer-events-none flex justify-center px-3 pt-2"
+          >
+            <div
+              className="rounded-xl border px-3.5 py-1.5 text-xs font-bold shadow-xl backdrop-blur-md sm:text-[13px]"
+              style={{
+                borderColor: `${playerMoldDef.color}88`,
+                backgroundColor: '#101827f2',
+                color: playerMoldDef.textColor,
+              }}
+            >
+              {guidedToast}
+            </div>
+          </div>
+        )}
       </header>
 
-      {/* Bottom HUD: Selection panel + 1-line event log + YEAST / END TURN / EVOLVE buttons */}
-      {!gameState.isGameOver && (
-        <div
-          ref={bottomHudRef}
-          className="pointer-events-none fixed inset-x-0 bottom-0 z-20 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
-        >
-          <div className="mx-auto flex w-full max-w-md flex-col gap-2">
-            {selectedHex && selectedDef && (
-              <div className="pointer-events-auto flex flex-col gap-2.5 rounded-xl border border-white/14 bg-[#111622]/94 px-3.5 py-3 shadow-2xl backdrop-blur-md">
+      {/* Desktop mouse hover tooltip showing claim cost on claimable hexes */}
+      {!isTouchDevice &&
+        hoveredHexInfo &&
+        !isRivalTurn &&
+        !gameState.isGameOver &&
+        !showEvolve &&
+        !showSaves &&
+        !showEndTurnNudge &&
+        !showWinConditions &&
+        claimableKeys.has(hoveredHexInfo.key) &&
+        (() => {
+          const hoverHex = gameState.hexes.get(hoveredHexInfo.key);
+          if (!hoverHex) return null;
+          const hoverDef = getTerrainDefinition(hoverHex.terrain);
+          const cost = getClaimCostForHex(gameState, 'player', hoverHex.key);
+          if (cost === null) return null;
+          const canAfford = gameState.resources.sugar >= cost;
+          const left =
+            typeof window !== 'undefined'
+              ? Math.max(88, Math.min(window.innerWidth - 88, hoveredHexInfo.screenX))
+              : hoveredHexInfo.screenX;
+          const top = Math.max(96, hoveredHexInfo.screenY - 38);
+          return (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none fixed z-[25] -translate-x-1/2 -translate-y-full rounded-lg border border-white/18 bg-[#0e1422]/96 px-2.5 py-1 text-[11px] font-semibold text-slate-100 shadow-xl backdrop-blur-md whitespace-nowrap"
+              style={{ left: `${Math.round(left)}px`, top: `${Math.round(top)}px` }}
+            >
+              <span>{hoverDef.name}</span>
+              <span className="mx-1.5 text-slate-500">·</span>
+              <span className={canAfford ? 'text-amber-200' : 'text-slate-400'}>
+                Claim {cost} Sugar
+              </span>
+            </div>
+          );
+        })()}
+
+      {/* Bottom HUD + Selection panel (floating next to selected hex on wide screens >= 768px) */}
+      {!gameState.isGameOver && (() => {
+        const selectedHexCard =
+          selectedHex && selectedDef ? (
+            <div className="pointer-events-auto flex flex-col gap-2.5 rounded-xl border border-white/14 bg-[#111622]/95 px-3.5 py-3 shadow-2xl backdrop-blur-md">
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex min-w-0 items-start gap-3">
                     <div
@@ -3775,31 +4942,19 @@ export default function App() {
                           Airborne Conidia · distance 2 (+{CONFIG.airborneExtraSugarCost} Sugar)
                         </p>
                       )}
-                      {selectedIsRivalHex && selectedNeighborCounts && (() => {
-                        const modifiers: string[] = [];
-                        if (selectedHasLeechDiscount) modifiers.push('Leech -2');
-                        if (rivalOverextended) modifiers.push('Overextended -1');
-                        const modSuffix =
-                          modifiers.length > 0 ? ` · ${modifiers.join(', ')}` : '';
-                        return (
-                          <p className="mt-1 text-xs leading-snug text-amber-200/90">
-                            {!selectedHasMoreNeighbors
-                              ? rivalConquestMargin > 1
-                                ? `Need ${rivalConquestMargin} more neighbours (you ${selectedNeighborCounts.player}, them ${selectedNeighborCounts.rival})${modSuffix}`
-                                : rivalConquestMargin === 1
-                                  ? `Need more neighbours (you ${selectedNeighborCounts.player}, them ${selectedNeighborCounts.rival})${modSuffix}`
-                                  : rivalConquestMargin === 0
-                                    ? `Need equal neighbours (you ${selectedNeighborCounts.player}, them ${selectedNeighborCounts.rival})${modSuffix}`
-                                    : `Need at most ${-rivalConquestMargin} fewer neighbours (you ${selectedNeighborCounts.player}, them ${selectedNeighborCounts.rival})${modSuffix}`
-                              : gameState.playerConquestsThisTurn >=
-                                  playerMaxConquests
-                                ? playerMaxConquests > 1
-                                  ? `Already conquered ${playerMaxConquests} hexes this turn`
-                                  : 'Already conquered a hex this turn'
-                                : `Neighbours: you ${selectedNeighborCounts.player}, them ${selectedNeighborCounts.rival}${modSuffix}`}
-                          </p>
-                        );
-                      })()}
+                      {selectedIsRivalHex && selectedConquestBreakdown && (
+                        <p
+                          className={`mt-1 text-xs leading-snug ${
+                            selectedConquestBreakdown.canConquerWithSugar
+                              ? 'text-emerald-300/95'
+                              : 'text-amber-200/95'
+                          }`}
+                        >
+                          {selectedConquestBreakdown.blockedReason
+                            ? selectedConquestBreakdown.blockedReason
+                            : `Support ${selectedConquestBreakdown.support}/${selectedConquestBreakdown.needed} (${selectedConquestBreakdown.attackerNeighbors} neighbours${selectedConquestBreakdown.pressure > 0 ? `, +${selectedConquestBreakdown.pressure} pressure` : ''}${selectedConquestBreakdown.yeastBonus > 0 ? `, +${selectedConquestBreakdown.yeastBonus} yeast` : ''})`}
+                        </p>
+                      )}
                     </div>
                   </div>
 
@@ -3880,7 +5035,7 @@ export default function App() {
                   )}
                 </div>
 
-                {/* Compact 1-row info strip for a Leech Yeast on the selected hex */}
+                {/* Compact info strip for a Yeast cell on the selected hex (+ KILL button for adjacent enemy yeast) */}
                 {selectedYeast && (() => {
                   const yeastOwnerDef =
                     selectedYeast.owner === 'player'
@@ -3890,36 +5045,67 @@ export default function App() {
                     selectedYeast.owner === 'player'
                       ? 'Your Yeast'
                       : `${rivalMoldDef.name} Yeast`;
+                  const isDry = selectedYeast.strain === 'dry';
+                  const touchesPlayer =
+                    selectedYeast.owner === 'rival' &&
+                    isAdjacentToColony(gameState.hexes, selectedYeast, 'player');
                   return (
-                    <div className="flex items-center gap-2 border-t border-white/10 pt-2">
-                      <span
-                        className="relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full font-mono text-[11px] font-extrabold text-[#1b1710]"
-                        style={{
-                          backgroundColor: CONFIG.colors.yeastFill,
-                          boxShadow: `0 0 0 2px ${yeastOwnerDef.color}, 0 0 0 3.5px ${CONFIG.colors.yeastLeechRing}`,
-                        }}
-                        aria-hidden="true"
-                      >
-                        {selectedYeast.turnsLeft}
-                      </span>
-                      <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 text-xs font-semibold text-white">
-                        <span style={{ color: yeastOwnerDef.textColor }}>
-                          {ownerLabel}
+                    <div className="flex items-center justify-between gap-2 border-t border-white/10 pt-2">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span
+                          className="relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full font-mono text-[11px] font-extrabold text-[#101620]"
+                          style={{
+                            backgroundColor: isDry
+                              ? CONFIG.colors.yeastDryFill
+                              : CONFIG.colors.yeastFill,
+                            boxShadow: `0 0 0 2px ${yeastOwnerDef.color}, 0 0 0 3.5px ${
+                              isDry
+                                ? CONFIG.colors.yeastDryRing
+                                : CONFIG.colors.yeastLeechRing
+                            }`,
+                          }}
+                          aria-hidden="true"
+                        >
+                          {isDry ? 'D' : 'L'}
                         </span>
-                        <span className="text-slate-500" aria-hidden="true">
-                          ·
-                        </span>
-                        <span className="text-rose-300">LEECH</span>
-                        <span className="text-slate-500" aria-hidden="true">
-                          ·
-                        </span>
-                        <span className="font-mono text-[11px] font-normal tabular-nums text-slate-300">
-                          {selectedYeast.turnsLeft}{' '}
-                          {selectedYeast.turnsLeft === 1 ? 'turn' : 'turns'}{' '}
-                          left · enemy borders −{CONFIG.yeastLeechDiscount}{' '}
-                          margin
-                        </span>
+                        <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 text-xs font-semibold text-white">
+                          <span style={{ color: yeastOwnerDef.textColor }}>
+                            {ownerLabel}
+                          </span>
+                          <span className="text-slate-500" aria-hidden="true">
+                            ·
+                          </span>
+                          <span className={isDry ? 'text-sky-300' : 'text-rose-300'}>
+                            {isDry ? 'DRY' : 'LEECH'}
+                          </span>
+                          <span className="text-slate-500" aria-hidden="true">
+                            ·
+                          </span>
+                          <span className="font-mono text-[11px] font-normal tabular-nums text-slate-300">
+                            {CONFIG.yeastUpkeepCost} Sugar/turn ·{' '}
+                            {isDry
+                              ? `−${CONFIG.yeastDryDrain} Moisture/enemy hex`
+                              : '½ yield & easier to conquer'}
+                          </span>
+                        </div>
                       </div>
+                      {touchesPlayer && (
+                        <button
+                          type="button"
+                          onClick={handleKillSelectedYeast}
+                          disabled={!selectedCanKillEnemyYeast || isRivalTurn}
+                          className={`flex min-h-[34px] shrink-0 flex-col items-center justify-center rounded-lg px-2.5 py-1 text-[11px] font-bold tracking-wide transition-all active:scale-[0.97] whitespace-nowrap ${
+                            selectedCanKillEnemyYeast && !isRivalTurn
+                              ? 'bg-rose-500 text-white hover:bg-rose-400'
+                              : 'cursor-not-allowed border border-white/12 bg-white/6 text-slate-400'
+                          }`}
+                        >
+                          <span>KILL YEAST</span>
+                          <span className="font-mono text-[10px] font-semibold tabular-nums opacity-95">
+                            {CONFIG.yeastKillCost} Sugar
+                          </span>
+                        </button>
+                      )}
                     </div>
                   );
                 })()}
@@ -4013,7 +5199,28 @@ export default function App() {
                   </div>
                 )}
               </div>
+            ) : null;
+
+        return (
+          <>
+            {isWideScreen && selectedHexCard && floatingCardPos && (
+              <div
+                className="pointer-events-none fixed z-[24] w-[328px]"
+                style={{
+                  left: `${floatingCardPos.left}px`,
+                  top: `${floatingCardPos.top}px`,
+                }}
+              >
+                {selectedHexCard}
+              </div>
             )}
+
+            <div
+              ref={bottomHudRef}
+              className="pointer-events-none fixed inset-x-0 bottom-0 z-20 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+            >
+              <div className="mx-auto flex w-full max-w-md flex-col gap-2">
+                {(!isWideScreen || !floatingCardPos) && selectedHexCard}
 
             {/* Expandable event log history (shows rival alerts with rival-coloured dot) */}
             {showLogHistory && logHistory.length > 0 && (
@@ -4095,6 +5302,10 @@ export default function App() {
                   role="status"
                   aria-live="polite"
                   onClick={() => {
+                    if (isGuidedLocked) {
+                      triggerGuidedWrongTap();
+                      return;
+                    }
                     if (logHistory.length > 0) {
                       setShowLogHistory((v) => !v);
                     }
@@ -4119,18 +5330,21 @@ export default function App() {
                 type="button"
                 onClick={handleToggleSpreadYeast}
                 disabled={
-                  isRivalTurn ||
-                  (!spreadYeastMode && spreadableYeastKeys.size === 0)
+                  !isGuidedLocked &&
+                  (isRivalTurn ||
+                    (!spreadYeastMode && spreadableYeastKeys.size === 0))
                 }
+                aria-disabled={isGuidedLocked || undefined}
                 title={
                   spreadYeastMode
                     ? 'Cancel spreading Yeast'
                     : `Spread Yeast on your border (${CONFIG.yeastSpreadCost} Sugar · ${playerYeastCount}/${CONFIG.yeastMaxAlive} alive)`
                 }
                 className={`flex h-12 shrink-0 flex-col items-center justify-center rounded-xl border px-3 text-xs font-bold tracking-wider transition-all active:scale-[0.98] whitespace-nowrap ${
+                  isGuidedLocked ||
                   isRivalTurn ||
                   (!spreadYeastMode && spreadableYeastKeys.size === 0)
-                    ? 'cursor-not-allowed border-white/10 bg-[#121722]/70 text-slate-500'
+                    ? 'cursor-not-allowed border-white/10 bg-[#121722]/70 text-slate-500 opacity-55'
                     : spreadYeastMode
                       ? 'border-[#f3e2b3] bg-[#f3e2b3]/22 text-[#f3e2b3]'
                       : 'border-[#f3e2b3]/45 bg-[#161a24]/94 text-[#f3e2b3] hover:border-[#f3e2b3]/75 hover:bg-[#1e2330]'
@@ -4148,8 +5362,13 @@ export default function App() {
                 type="button"
                 onClick={handleEndTurn}
                 disabled={isRivalTurn}
+                aria-disabled={!isEndTurnEnabledInTutorial || undefined}
                 className={`flex h-12 flex-1 items-center justify-center rounded-xl text-sm font-bold tracking-wider shadow-lg transition-all active:scale-[0.985] ${
-                  isRivalTurn ? 'cursor-wait border' : 'hover:brightness-110'
+                  isRivalTurn
+                    ? 'cursor-wait border'
+                    : !isEndTurnEnabledInTutorial
+                      ? 'cursor-not-allowed opacity-45'
+                      : 'hover:brightness-110'
                 }`}
                 style={
                   isRivalTurn
@@ -4174,22 +5393,23 @@ export default function App() {
                 ref={evolveBtnRef}
                 type="button"
                 onClick={handleToggleEvolve}
-                disabled={isRivalTurn}
+                disabled={!isGuidedLocked && isRivalTurn}
+                aria-disabled={isGuidedLocked || undefined}
                 className={`relative flex h-12 shrink-0 items-center justify-center rounded-xl border px-3.5 text-xs font-bold tracking-wider transition-all active:scale-[0.98] whitespace-nowrap ${
-                  isRivalTurn
-                    ? 'cursor-not-allowed border-white/10 bg-[#121722]/70 text-slate-500'
+                  isGuidedLocked || isRivalTurn
+                    ? 'cursor-not-allowed border-white/10 bg-[#121722]/70 text-slate-500 opacity-55'
                     : showEvolve || hasAffordableTrait
                       ? 'hover:brightness-115'
                       : 'border-white/16 bg-[#121722]/94 text-slate-200 hover:border-white/30 hover:text-white'
                 }`}
                 style={
-                  !isRivalTurn && showEvolve
+                  !isGuidedLocked && !isRivalTurn && showEvolve
                     ? {
                         borderColor: playerMoldDef.color,
                         backgroundColor: `${playerMoldDef.color}36`,
                         color: playerMoldDef.textColor,
                       }
-                    : !isRivalTurn && hasAffordableTrait
+                    : !isGuidedLocked && !isRivalTurn && hasAffordableTrait
                       ? {
                           borderColor: `${playerMoldDef.color}99`,
                           backgroundColor: '#121a28f2',
@@ -4199,7 +5419,7 @@ export default function App() {
                 }
               >
                 EVOLVE
-                {hasAffordableTrait && !isRivalTurn && (
+                {hasAffordableTrait && !isRivalTurn && !isGuidedLocked && (
                   <span
                     className="absolute right-2 top-2 h-2 w-2 rounded-full"
                     style={{
@@ -4213,9 +5433,55 @@ export default function App() {
             </div>
           </div>
         </div>
+          </>
+        );
+      })()}
+
+      {/* Gated 7-Step Interactive Tutorial Overlay (first game / tutorial on) */}
+      {guidedStepInfo && (
+        <GuidedTutorialOverlay
+          info={guidedStepInfo}
+          moldDef={playerMoldDef}
+          headerRef={headerRef}
+          projectCoordRef={projectCoordRef}
+          onWrongTap={triggerGuidedWrongTap}
+          onContinueStep6={handleContinueStep6}
+          onFinishStep7={handleFinishStep7}
+          onSkipTutorial={handleSkipTutorial}
+        />
       )}
 
-      {/* Interactive Tutorial Tip Card (one at a time, never blocks pan/zoom) */}
+      {/* Flying Sugar income animation after Tutorial Step 3 */}
+      {sugarFlightAmount !== null && (
+        <SugarIncomeFlight amount={sugarFlightAmount} targetRef={sugarRef} />
+      )}
+
+      {/* End Turn Nudge Modal (all games when affordable claims remain) */}
+      <EndTurnNudgeModal
+        open={showEndTurnNudge && !gameState.isGameOver}
+        claimableCount={affordableClaimableKeys.size}
+        accentColor={playerMoldDef.color}
+        accentContrastText={playerMoldDef.contrastText}
+        onKeepPlaying={handleEndTurnNudgeKeepPlaying}
+        onEndTurnAnyway={handleEndTurnNudgeEndAnyway}
+      />
+
+      {/* Win Conditions Modal (opened by tapping the Race Bar) */}
+      <WinConditionsModal
+        open={showWinConditions && !gameState.isGameOver}
+        playerMoldDef={playerMoldDef}
+        rivalMoldDef={rivalMoldDef}
+        playerHexes={habitableControl.playerHabitable}
+        rivalHexes={habitableControl.rivalHabitable}
+        totalHabitable={habitableControl.totalHabitable}
+        dominationFraction={currentMapDominationFraction}
+        playerSpores={gameState.resources.spores}
+        rivalSpores={gameState.rival.resources.spores}
+        turn={gameState.turn}
+        onClose={() => setShowWinConditions(false)}
+      />
+
+      {/* Contextual Tutorial Tip Card (after Step 7, never blocks pan/zoom) */}
       {visibleTutorialTip !== null && tutorialAnchor && (
         <Suspense fallback={null}>
           <LazyTutorialTipCard
@@ -4225,6 +5491,8 @@ export default function App() {
             projectCoordRef={projectCoordRef}
             headerRef={headerRef}
             bottomHudRef={bottomHudRef}
+            isTouchDevice={isTouchDevice}
+            allowSkip={!isFirstGame}
             onGotIt={handleTutorialGotIt}
             onSkipTutorial={handleSkipTutorial}
           />
@@ -4347,7 +5615,7 @@ export default function App() {
                                 : 'text-slate-400'
                             }`}
                           >
-                            Half price: {def.adaptConditionLabel} (
+                            Half price when: {def.adaptConditionLabel} (
                             {status.progress}/{status.target})
                           </p>
                         </div>
@@ -4435,6 +5703,11 @@ export default function App() {
             onReturnToMenu={handleChangeMold}
             onOpenFeedback={() => setShowFeedback(true)}
             onOpenFieldGuide={() => setShowFieldGuide(true)}
+            onOpenHowToPlay={() => {
+              setShowSaves(false);
+              setHowToGuideIsReopen(true);
+              setShowHowToGuide(true);
+            }}
             onOpenGameLog={handleOpenGameLog}
             cloudUser={cloudUser}
             reduceEffects={reduceEffects}
@@ -4480,14 +5753,17 @@ export default function App() {
                   You · {playerMoldDef.name}
                 </div>
                 <div className="mt-2">
-                  <div className="text-[11px] text-slate-400">Spores</div>
+                  <div className="text-[11px] text-slate-400">Score</div>
                   <div className="font-mono text-2xl font-semibold tabular-nums text-white">
-                    {gameState.resources.spores}
+                    {playerScoreBreakdown.total}
+                  </div>
+                  <div className="mt-0.5 font-mono text-[10px] leading-snug tabular-nums text-slate-300">
+                    Spores {playerScoreBreakdown.spores} + Land {playerScoreBreakdown.land} = {playerScoreBreakdown.total}
                   </div>
                 </div>
                 <div className="mt-2.5">
                   <div className="text-[11px] text-slate-400">Hexes</div>
-                  <div className="font-mono text-lg font-semibold tabular-nums text-slate-200">
+                  <div className="font-mono text-base font-semibold tabular-nums text-slate-200">
                     {ownedCount}
                   </div>
                 </div>
@@ -4501,14 +5777,17 @@ export default function App() {
                   {rivalMoldDef.name}
                 </div>
                 <div className="mt-2">
-                  <div className="text-[11px] text-slate-400">Spores</div>
+                  <div className="text-[11px] text-slate-400">Score</div>
                   <div className="font-mono text-2xl font-semibold tabular-nums text-white">
-                    {gameState.rival.resources.spores}
+                    {rivalScoreBreakdown.total}
+                  </div>
+                  <div className="mt-0.5 font-mono text-[10px] leading-snug tabular-nums text-slate-300">
+                    Spores {rivalScoreBreakdown.spores} + Land {rivalScoreBreakdown.land} = {rivalScoreBreakdown.total}
                   </div>
                 </div>
                 <div className="mt-2.5">
                   <div className="text-[11px] text-slate-400">Hexes</div>
-                  <div className="font-mono text-lg font-semibold tabular-nums text-slate-200">
+                  <div className="font-mono text-base font-semibold tabular-nums text-slate-200">
                     {rivalOwnedCount}
                   </div>
                 </div>

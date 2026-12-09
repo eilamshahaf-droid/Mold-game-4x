@@ -17,34 +17,42 @@ import {
   calculateTurnIncomeForColony,
   canAttackHexForColony,
   canBuildDistrictOnHexForColony,
+  canKillEnemyYeastForColony,
   canSpreadYeastForColony,
   claimHexForColony,
   conquerHexForColony,
+  countAdjacentColonyYeastByStrain,
   countColonyAntibioticSourcesInRange,
   countColonyHexes,
   countColonyHexesTouchingTerrain,
   countNeighborOwners,
   finishTurnAfterRival,
+  getAttackerPressure,
   getClaimCostForHex,
   getClaimableHexKeysForColony,
+  getColonyYeastUpkeep,
   getConquerableHexKeysForColony,
+  getConquestBreakdown,
   getConquestCostForColony,
   getDifficultyDefinition,
   getDistrictCost,
   getDistrictYield,
+  getEnemyDryStackCount,
+  getLeechYeastBonus,
   getMaxConquestsPerTurn,
   getNextUpkeep,
   getRequiredConquestMarginForHex,
   getRivalAttacksPerTurn,
   getTerrainYieldForColony,
+  getTotalDryMoistureDrainForColony,
   getTraitCurrentCost,
-  hasAdjacentColonyLeech,
   hasColonyTrait,
   hexDistance,
   hexKey,
   isColonyWithinDistance,
   isHabitableForColony,
   isTier2Unlocked,
+  killEnemyYeastForColony,
   spreadYeastForColony,
 } from './rules';
 
@@ -75,7 +83,8 @@ export type CandidateActionKind =
   | 'build'
   | 'buy_trait'
   | 'attack'
-  | 'raise_yeast';
+  | 'raise_yeast'
+  | 'kill_yeast';
 
 export interface RivalCandidateDecisionSummary {
   kind: CandidateActionKind;
@@ -381,8 +390,14 @@ function evaluatePlayerHexValueForRival(
     getDistrictStrategicBonus(hex.district);
   const gainedTerrain = weightedYield(rivalTerrainYield, weights) * rivalHorizon;
 
-  // Base territory swing value (each conquest is a +1/-1 domination swing)
+  // Base territory swing value (each conquest is a +1/-1 domination swing and +20 end score swing)
   let value = 5.5 + deniedTerrain * 0.65 + deniedDistrict * 0.7 + gainedTerrain * 0.65;
+
+  // Last 15 turns: land counts 10 points per hex in Score (conquest = +20 point swing)
+  if (turnsLeft <= 15) {
+    const urgency = 1 + (15 - turnsLeft) / 15;
+    value += 11.5 * urgency;
+  }
 
   // Splitting player territory in two is a huge tactical win
   const splitSize = computeSplitComponentSize(state.hexes, 'player', hex.key);
@@ -438,6 +453,11 @@ function evaluateRivalHexLossIfConquered(
     loss += 10 + Math.min(10, splitSize * 1.5);
   }
 
+  if (turnsLeft <= 15) {
+    const urgency = 1 + (15 - turnsLeft) / 15;
+    loss += 10.5 * urgency;
+  }
+
   if (hex.isCapital) {
     loss = loss * 3 + 150;
   }
@@ -447,7 +467,7 @@ function evaluateRivalHexLossIfConquered(
 
 /**
  * Finds rival hexes the player could conquer on their next turn (ignoring playerConquestsThisTurn),
- * plus high-value hexes (Capital, Starter, districts) that are 1 neighbor away from being conquerable.
+ * using the shared conquest breakdown (neighbours + pressure + Leech yeast).
  */
 function findThreatenedRivalHexes(
   state: GameState
@@ -456,28 +476,20 @@ function findThreatenedRivalHexes(
 
   for (const hex of state.hexes.values()) {
     if (hex.owner !== 'rival') continue;
-    const counts = countNeighborOwners(state.hexes, hex);
-    if (counts.player === 0) continue;
-
-    const reqMargin = getRequiredConquestMarginForHex(
-      state,
-      'player',
-      'rival',
-      hex
-    );
-    const diff = counts.player - counts.rival;
+    const bd = getConquestBreakdown(state, 'player', hex.key);
+    if (!bd || !bd.touching) continue;
 
     let importance = 6;
     if (hex.isCapital) importance = 48;
     else if (hex.district !== null) importance = 18;
 
-    if (diff >= reqMargin) {
+    if (bd.support >= bd.needed) {
       threatened.set(hex.key, {
         hex,
         importance,
         directlyConquerable: true,
       });
-    } else if (diff === reqMargin - 1 && importance >= 18) {
+    } else if (bd.support === bd.needed - 1 && importance >= 18) {
       threatened.set(hex.key, {
         hex,
         importance: importance * 0.5,
@@ -505,16 +517,8 @@ function computeBestPlayerConquestThreat(
   let bestThreat = 0;
   for (const hex of state.hexes.values()) {
     if (hex.owner !== 'rival') continue;
-    const counts = countNeighborOwners(state.hexes, hex);
-    if (counts.player === 0) continue;
-
-    const reqMargin = getRequiredConquestMarginForHex(
-      state,
-      'player',
-      'rival',
-      hex
-    );
-    if (counts.player - counts.rival < reqMargin) continue;
+    const bd = getConquestBreakdown(state, 'player', hex.key);
+    if (!bd || !bd.touching || bd.support < bd.needed) continue;
 
     const lossValue = evaluateRivalHexLossIfConquered(state, hex, turnsLeft, weights);
     if (lossValue > bestThreat) {
@@ -583,7 +587,9 @@ function buildBoardContext(state: GameState): BoardContext {
     state.rival.mold,
     state.yeastCells
   );
-  const upkeep = getNextUpkeep(ownedCount);
+  const upkeep =
+    getNextUpkeep(ownedCount) +
+    getTotalDryMoistureDrainForColony(state.hexes, state.yeastCells, 'rival');
   const netMoisture = income.moisture - upkeep;
   const sugar = state.rival.resources.sugar;
   const moisture = state.rival.resources.moisture;
@@ -621,9 +627,9 @@ function buildBoardContext(state: GameState): BoardContext {
       }
     }
   }
+  const aliveRivalYeast = state.yeastCells.filter((c) => c.owner === 'rival').length;
   const hasYeastAvailable =
-    state.rival.yeastSpreadThisTurn < 1 ||
-    state.yeastCells.some((c) => c.owner === 'rival');
+    state.rival.yeastSpreadThisTurn < 1 && aliveRivalYeast < CONFIG.yeastMaxAlive;
 
   let nearbyBacteriaCount = 0;
   for (const swarm of state.swarms) {
@@ -650,39 +656,33 @@ function buildBoardContext(state: GameState): BoardContext {
   const plannedConquests: PlannedConquestInfo[] = [];
   for (const hex of state.hexes.values()) {
     if (hex.owner !== 'player') continue;
-    const counts = countNeighborOwners(state.hexes, hex);
-    if (counts.rival === 0) continue;
+    const bd = getConquestBreakdown(state, 'rival', hex.key);
+    if (!bd || !bd.touching) continue;
 
-    const reqMargin = getRequiredConquestMarginForHex(
-      state,
-      'rival',
-      'player',
-      hex
-    );
-    const diff = counts.rival - counts.player;
     const value = evaluatePlayerHexValueForRival(state, hex, turnsLeft, weights);
-    const cost = getConquestCostForColony(
+    const currentLeechStacks = countAdjacentColonyYeastByStrain(
+      state.yeastCells,
       'rival',
-      hex.terrain,
-      ownedCount,
-      state.rival.isDrought,
-      state.rival.traits,
-      state.playerTraits,
-      state.rival.mold
+      hex,
+      'leech'
     );
-
-    const alreadyLeeched = hasAdjacentColonyLeech(state.yeastCells, 'rival', hex);
+    const nextLeechDelta =
+      currentLeechStacks === 0
+        ? CONFIG.yeastLeechDiscount
+        : currentLeechStacks < CONFIG.yeastMaxStack
+          ? CONFIG.yeastLeechExtraDiscount
+          : 0;
     const unlockableByLeech =
-      !alreadyLeeched &&
-      diff < reqMargin &&
-      diff >= reqMargin - CONFIG.yeastLeechDiscount;
+      nextLeechDelta > 0 &&
+      bd.support < bd.needed &&
+      bd.support + nextLeechDelta >= bd.needed;
 
     plannedConquests.push({
       hex,
       value,
-      cost,
-      diff,
-      requiredMargin: reqMargin,
+      cost: bd.cost,
+      diff: bd.support,
+      requiredMargin: bd.needed,
       unlockableByLeech,
     });
   }
@@ -745,63 +745,223 @@ function generateYeastCandidates(
   ctx: BoardContext,
   candidates: CandidateAction[]
 ): void {
-  if (state.rival.conquestsThisTurn >= getMaxConquestsPerTurn(state, 'rival')) {
-    return;
-  }
-
   const costFactor = Math.max(
     0.22,
     Math.min(1.0, 12 / Math.max(8, ctx.income.sugar))
   );
 
+  // 1) KILL ENEMY YEAST: destroy player yeast touching 2 or more rival hexes when affordable
+  if (ctx.sugar >= CONFIG.yeastKillCost) {
+    for (const cell of state.yeastCells) {
+      if (cell.owner !== 'player') continue;
+      if (!canKillEnemyYeastForColony(state, 'rival', cell.key)) continue;
+
+      let touchedRivalHexes = 0;
+      let touchesThreatened = false;
+      for (const dir of HEX_DIRECTIONS) {
+        const nb = state.hexes.get(hexKey(cell.q + dir.q, cell.r + dir.r));
+        if (!nb || nb.owner !== 'rival') continue;
+        touchedRivalHexes++;
+        if (ctx.threatenedRivalHexes.has(nb.key)) {
+          touchesThreatened = true;
+        }
+      }
+
+      if (touchedRivalHexes < 2) continue;
+
+      let value = 20 + touchedRivalHexes * 6;
+      if (cell.strain === 'dry' && (state.rival.isDrought || ctx.moisture <= 12 || ctx.netMoisture <= 1)) {
+        value += 16;
+      }
+      if (cell.strain === 'leech' && touchesThreatened) {
+        value += 12;
+      }
+
+      const score = value - CONFIG.yeastKillCost * costFactor;
+      if (score > 0) {
+        const targetKey = cell.key;
+        candidates.push({
+          kind: 'kill_yeast',
+          score,
+          sugarCost: CONFIG.yeastKillCost,
+          tieKey: `kill_yeast:${targetKey}`,
+          isUrgentDefence: true,
+          apply: (s) => killEnemyYeastForColony(s, 'rival', targetKey),
+        });
+      }
+    }
+  }
+
+  // 2) PLACE YEAST (Leech or Dry), counting ongoing Sugar upkeep as a cost
+  const existingUpkeep = getColonyYeastUpkeep(state.yeastCells, 'rival');
+  const upkeepHorizon = Math.min(5, ctx.turnsLeft);
+  const upkeepCostPenalty =
+    upkeepHorizon * CONFIG.yeastUpkeepCost * costFactor;
+  const totalPlacementCostPenalty =
+    CONFIG.yeastSpreadCost * costFactor + upkeepCostPenalty;
+
+  // Avoid placing yeast if rival can't sustainably afford its Sugar upkeep
+  if (ctx.income.sugar - existingUpkeep - CONFIG.yeastUpkeepCost < 2) {
+    return;
+  }
+
+  const canConquerMoreThisTurn =
+    state.rival.conquestsThisTurn < getMaxConquestsPerTurn(state, 'rival');
+
+  // Precompute player's Moisture trajectory for Dry yeast evaluation
+  const rivalHasOsmotic = hasColonyTrait(state, 'rival', 'osmotic_yeast');
+  let playerBaseNetMoisture = 0;
+  if (rivalHasOsmotic) {
+    const playerIncome = calculateTurnIncomeForColony(
+      state.hexes,
+      'player',
+      state.playerTraits,
+      state.playerMold,
+      state.yeastCells
+    );
+    const playerUpkeep = getNextUpkeep(ctx.playerOwnedCount);
+    const existingDryDrain = getTotalDryMoistureDrainForColony(
+      state.hexes,
+      state.yeastCells,
+      'player'
+    );
+    playerBaseNetMoisture =
+      playerIncome.moisture - playerUpkeep - existingDryDrain;
+  }
+
   for (const hex of state.hexes.values()) {
     if (hex.owner !== 'rival') continue;
-    if (!canSpreadYeastForColony(state, 'rival', hex.key)) continue;
 
-    let best = 0;
-    for (const dir of HEX_DIRECTIONS) {
-      const nb = state.hexes.get(hexKey(hex.q + dir.q, hex.r + dir.r));
-      if (!nb || nb.owner !== 'player') continue;
-      if (hasAdjacentColonyLeech(state.yeastCells, 'rival', nb)) continue;
+    // 2a) LEECH YEAST: place where it makes a conquest possible or sets up stacking, accounting for upkeep
+    if (canSpreadYeastForColony(state, 'rival', hex.key, 'leech')) {
+      let bestConquestGain = 0;
+      let yieldDenialBonus = 0;
 
-      const counts = countNeighborOwners(state.hexes, nb);
-      const reqMargin = getRequiredConquestMarginForHex(
-        state,
-        'rival',
-        'player',
-        nb
-      );
-      const missingNow = Math.max(0, reqMargin - (counts.rival - counts.player));
-      if (missingNow <= 0 || missingNow > CONFIG.yeastLeechDiscount) continue;
+      for (const dir of HEX_DIRECTIONS) {
+        const nb = state.hexes.get(hexKey(hex.q + dir.q, hex.r + dir.r));
+        if (!nb || nb.owner !== 'player') continue;
 
-      const conquestCost = getConquestCostForColony(
-        'rival',
-        nb.terrain,
-        ctx.ownedCount,
-        state.rival.isDrought,
-        state.rival.traits,
-        state.playerTraits,
-        state.rival.mold
-      );
-      const value =
-        evaluatePlayerHexValueForRival(state, nb, ctx.turnsLeft, ctx.weights) *
-        (ctx.sugar - CONFIG.yeastSpreadCost >= conquestCost ? 0.9 : 0.45);
-      if (value > best) {
-        best = value;
+        const currentStacks = countAdjacentColonyYeastByStrain(
+          state.yeastCells,
+          'rival',
+          nb,
+          'leech'
+        );
+        if (currentStacks >= CONFIG.yeastMaxStack) continue;
+
+        const addedBonus =
+          currentStacks === 0
+            ? CONFIG.yeastLeechDiscount
+            : CONFIG.yeastLeechExtraDiscount;
+
+        const bd = getConquestBreakdown(state, 'rival', nb.key);
+        if (!bd) continue;
+
+        const hexVal = evaluatePlayerHexValueForRival(
+          state,
+          nb,
+          ctx.turnsLeft,
+          ctx.weights
+        );
+
+        // First Leech also halves the enemy hex's yield
+        if (currentStacks === 0) {
+          const pYield = getTerrainYieldForColony(
+            'player',
+            nb.terrain,
+            state.playerTraits,
+            state.playerMold
+          );
+          yieldDenialBonus += (pYield.sugar + pYield.moisture + pYield.spores) * 1.1;
+          if (nb.district) yieldDenialBonus += 2.5;
+        }
+
+        if (bd.support < bd.needed) {
+          if (bd.support + addedBonus >= bd.needed) {
+            // Directly unlocks conquest (including via stacking!)
+            const canFollowUpNow =
+              canConquerMoreThisTurn &&
+              ctx.sugar - CONFIG.yeastSpreadCost >= bd.cost;
+            const gain = hexVal * (canFollowUpNow ? 0.92 : 0.52);
+            if (gain > bestConquestGain) {
+              bestConquestGain = gain;
+            }
+          } else if (
+            bd.support + addedBonus === bd.needed - 1 &&
+            (nb.isCapital || nb.district !== null)
+          ) {
+            // Advances a stack toward cracking a Capital or district
+            const setupGain = hexVal * 0.25;
+            if (setupGain > bestConquestGain) {
+              bestConquestGain = setupGain;
+            }
+          }
+        }
+      }
+
+      if (bestConquestGain > 0) {
+        const score =
+          bestConquestGain +
+          Math.min(6, yieldDenialBonus) -
+          totalPlacementCostPenalty;
+        if (score > 0) {
+          const targetKey = hex.key;
+          candidates.push({
+            kind: 'raise_yeast',
+            score,
+            sugarCost: CONFIG.yeastSpreadCost,
+            tieKey: `spread_yeast:leech:${targetKey}`,
+            apply: (s) => spreadYeastForColony(s, 'rival', targetKey, 'leech'),
+          });
+        }
       }
     }
 
-    if (best <= 0) continue;
-    const score = best - CONFIG.yeastSpreadCost * costFactor;
-    if (score > 0) {
-      const targetKey = hex.key;
-      candidates.push({
-        kind: 'raise_yeast',
-        score,
-        sugarCost: CONFIG.yeastSpreadCost,
-        tieKey: `spread_yeast:${targetKey}`,
-        apply: (s) => spreadYeastForColony(s, 'rival', targetKey),
-      });
+    // 2b) DRY YEAST: place when it would push the player's Moisture to 0 within ~4-8 turns (or sooner)
+    if (
+      rivalHasOsmotic &&
+      canSpreadYeastForColony(state, 'rival', hex.key, 'dry')
+    ) {
+      let addedDrain = 0;
+      for (const dir of HEX_DIRECTIONS) {
+        const nb = state.hexes.get(hexKey(hex.q + dir.q, hex.r + dir.r));
+        if (!nb || nb.owner !== 'player') continue;
+        const currentDryStacks = getEnemyDryStackCount(
+          state.yeastCells,
+          'player',
+          nb
+        );
+        if (currentDryStacks < CONFIG.yeastMaxStack) {
+          addedDrain += CONFIG.yeastDryDrain;
+        }
+      }
+
+      if (addedDrain > 0) {
+        const netAfter = playerBaseNetMoisture - addedDrain;
+        if (netAfter < 0) {
+          const turnsToZero =
+            state.resources.moisture <= 0
+              ? 1
+              : Math.ceil(state.resources.moisture / Math.abs(netAfter));
+          if (turnsToZero <= 8) {
+            const dryValue =
+              17 +
+              addedDrain * 2.4 +
+              Math.max(0, 9 - turnsToZero) * 1.6;
+            const score = dryValue - totalPlacementCostPenalty;
+            if (score > 0) {
+              const targetKey = hex.key;
+              candidates.push({
+                kind: 'raise_yeast',
+                score,
+                sugarCost: CONFIG.yeastSpreadCost,
+                tieKey: `spread_yeast:dry:${targetKey}`,
+                apply: (s) => spreadYeastForColony(s, 'rival', targetKey, 'dry'),
+              });
+            }
+          }
+        }
+      }
     }
   }
 }
@@ -934,6 +1094,12 @@ function generateClaimCandidates(
       value = weightedYield(tileYield, ctx.weights) * horizon + 4.8;
     }
 
+    // Last 15 turns: every owned hex adds +10 to final Score
+    if (ctx.turnsLeft <= 15) {
+      const urgency = 1 + (15 - ctx.turnsLeft) / 15;
+      value += 6.5 * urgency;
+    }
+
     // Bonus for blocking player's growth toward good terrain & setting up conquests
     let blockingAndEncircle = 0;
     let touchesRichUnowned = false;
@@ -943,9 +1109,9 @@ function generateClaimCandidates(
 
       if (nb.owner === 'player') {
         // Claiming next to a player hex increases rival neighbor count on that player hex!
-        const pCounts = countNeighborOwners(state.hexes, nb);
-        const pReq = getRequiredConquestMarginForHex(state, 'rival', 'player', nb);
-        const pDiffAfter = pCounts.rival + 1 - pCounts.player;
+        const nbBd = getConquestBreakdown(state, 'rival', nb.key);
+        const pReq = nbBd ? nbBd.needed : getRequiredConquestMarginForHex(state, 'rival', 'player', nb);
+        const pDiffAfter = nbBd ? nbBd.support + 1 : countNeighborOwners(state.hexes, nb).rival + 1 - countNeighborOwners(state.hexes, nb).player;
 
         if (nb.isCapital) {
           blockingAndEncircle += 14;
@@ -1016,21 +1182,26 @@ function generateClaimCandidates(
       }
     }
 
-    // Danger penalty: could the player conquer this hex immediately next turn?
+    // Danger penalty: could the player conquer this hex immediately next turn (including pressure & Leech)?
     const reqPlayerMargin = getRequiredConquestMarginForHex(
       state,
       'player',
       'rival',
       hex
     );
-    const playerMarginAfter = counts.player - counts.rival;
-    if (playerMarginAfter >= reqPlayerMargin) {
+    const playerPressureAfter = getAttackerPressure(state.hexes, 'player', hex).pressure;
+    const playerLeechAfter = getLeechYeastBonus(
+      countAdjacentColonyYeastByStrain(state.yeastCells, 'player', hex, 'leech')
+    );
+    const playerSupportAfter =
+      counts.player - counts.rival + playerPressureAfter + playerLeechAfter;
+    if (counts.player > 0 && playerSupportAfter >= reqPlayerMargin) {
       if (!isUrgentDefence) {
         value -= 28;
       } else {
         value -= 6;
       }
-    } else if (playerMarginAfter === reqPlayerMargin - 1) {
+    } else if (counts.player > 0 && playerSupportAfter === reqPlayerMargin - 1) {
       value -= 2.2;
     }
 
@@ -1482,6 +1653,13 @@ function generateEvolutionCandidates(
                 ? 8
                 : 5;
         break;
+      case 'osmotic_yeast':
+        rawValue = ctx.isTouchingPlayer
+          ? 14 + (state.resources.moisture <= 18 ? 6 : 0)
+          : ctx.isNearPlayer
+            ? 7
+            : 2;
+        break;
       case 'invasive_hyphae':
         rawValue = ctx.isTouchingPlayer
           ? 24 + Math.min(10, ctx.plannedConquests.length * 2.5)
@@ -1701,7 +1879,8 @@ function generateAttackCandidates(
  */
 export function planRivalTurnActions(
   stateAfterRivalStart: GameState,
-  onDecision?: RivalDecisionCollector
+  onDecision?: RivalDecisionCollector,
+  options?: { forbidConquest?: boolean }
 ): GameState[] {
   const steps: GameState[] = [];
   let current = stateAfterRivalStart;
@@ -1714,7 +1893,9 @@ export function planRivalTurnActions(
     const candidates: CandidateAction[] = [];
     const unaffordable: UnaffordableOpportunity[] = [];
 
-    generateConquestCandidates(current, ctx, candidates, unaffordable);
+    if (!options?.forbidConquest) {
+      generateConquestCandidates(current, ctx, candidates, unaffordable);
+    }
     generateClaimCandidates(current, ctx, candidates);
     generateDistrictCandidates(current, ctx, candidates, unaffordable);
     generateEvolutionCandidates(current, ctx, candidates);

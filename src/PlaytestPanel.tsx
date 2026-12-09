@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   deleteLocalPlaytestData,
   downloadTesterBackupJson,
+  getLastPlaytestSyncError,
   getPlaytestConsent,
   getPlaytestSaveStatus,
   retryPendingPlaytestSaves,
@@ -30,9 +31,13 @@ export const PlaytestPanel: React.FC<PlaytestPanelProps> = ({
   const [copiedCode, setCopiedCode] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [status, setStatus] = useState(() => getPlaytestSaveStatus());
+  const [syncError, setSyncError] = useState<string | null>(() =>
+    getLastPlaytestSyncError()
+  );
 
   useEffect(() => {
     setStatus(getPlaytestSaveStatus());
+    setSyncError(getLastPlaytestSyncError());
   }, [open, statusVersion]);
 
   useEffect(() => {
@@ -65,6 +70,7 @@ export const PlaytestPanel: React.FC<PlaytestPanelProps> = ({
     try {
       await retryPendingPlaytestSaves();
       setStatus(getPlaytestSaveStatus());
+      setSyncError(getLastPlaytestSyncError());
       onSyncComplete?.();
     } finally {
       setSyncing(false);
@@ -144,21 +150,28 @@ export const PlaytestPanel: React.FC<PlaytestPanelProps> = ({
               </div>
 
               {/* Auto-save counter */}
-              <div className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#0d1320] px-3.5 py-2.5">
-                <div className="text-xs font-medium text-emerald-200">
-                  ✓ {status.savedCount} of {status.totalCount}{' '}
-                  {status.totalCount === 1 ? 'game' : 'games'} saved
-                  automatically
+              <div className="flex flex-col gap-1.5 rounded-xl border border-white/10 bg-[#0d1320] px-3.5 py-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-medium text-emerald-200">
+                    ✓ {status.savedCount} of {status.totalCount}{' '}
+                    {status.totalCount === 1 ? 'game' : 'games'} saved
+                    automatically
+                  </div>
+                  {status.pendingCount > 0 && (
+                    <button
+                      type="button"
+                      disabled={syncing}
+                      onClick={() => void handleRetrySync()}
+                      className="shrink-0 rounded-md border border-amber-400/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-200 transition-colors hover:bg-amber-500/25 disabled:opacity-50"
+                    >
+                      {syncing ? 'Syncing…' : 'Retry'}
+                    </button>
+                  )}
                 </div>
-                {status.pendingCount > 0 && (
-                  <button
-                    type="button"
-                    disabled={syncing}
-                    onClick={() => void handleRetrySync()}
-                    className="shrink-0 rounded-md border border-amber-400/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-200 transition-colors hover:bg-amber-500/25 disabled:opacity-50"
-                  >
-                    {syncing ? 'Syncing…' : 'Retry'}
-                  </button>
+                {status.pendingCount > 0 && syncError && (
+                  <div className="break-words text-[11px] leading-snug text-amber-300/90">
+                    Sync note: {syncError}
+                  </div>
                 )}
               </div>
 

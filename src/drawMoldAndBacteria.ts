@@ -4038,9 +4038,9 @@ export function drawDistrictStructure(
 }
 
 /**
- * Draws a Leech Yeast cell as a soft 3D cream blob with an attached daughter bud,
- * grounded bottom-right shadow, subtle owner-colour collar, pulsing red leech ring,
- * and a small crisp tag ABOVE showing turns left.
+ * Draws a Yeast cell (Leech or Dry strain) as a soft 3D blob with an attached daughter bud,
+ * grounded bottom-right shadow, subtle owner-colour collar, pulsing strain ring,
+ * and a small crisp strain tag ABOVE ('L' for Leech, 'D' for Dry).
  */
 export function drawYeastCell(
   ctx: CanvasRenderingContext2D,
@@ -4053,7 +4053,7 @@ export function drawYeastCell(
   prefersReducedMotion: boolean
 ): void {
   const ownerColor = CONFIG.molds[ownerMold].color;
-  const turnsLeft = Math.max(1, cell.turnsLeft);
+  const isDry = cell.strain === 'dry';
 
   const bob = prefersReducedMotion
     ? 0
@@ -4079,9 +4079,9 @@ export function drawYeastCell(
   ctx.ellipse(budX + size * 0.08, budY + budR * 0.95, budR * 0.96, budR * 0.6, 0.1, 0, Math.PI * 2);
   ctx.fill();
 
-  // Leech thin red pulsing ring
+  // Strain pulsing ring (red for Leech, icy sky-blue for Dry)
   const ringPulse = prefersReducedMotion ? 1 : 0.94 + 0.06 * Math.sin(now * 0.006);
-  ctx.strokeStyle = CONFIG.colors.yeastLeechRing;
+  ctx.strokeStyle = isDry ? CONFIG.colors.yeastDryRing : CONFIG.colors.yeastLeechRing;
   ctx.lineWidth = Math.max(1.8, size * 0.056);
   ctx.beginPath();
   ctx.ellipse(
@@ -4114,7 +4114,7 @@ export function drawYeastCell(
   ctx.arc(budX, budY, budR, 0, Math.PI * 2);
   ctx.stroke();
 
-  // Soft 3D cream main blob (lit top-left, warm shaded bottom-right)
+  // Soft 3D main blob (warm cream for Leech, frost-blue for Dry)
   const mainGrad = ctx.createRadialGradient(
     mainX - rx * 0.34,
     mainY - ry * 0.36,
@@ -4123,10 +4123,17 @@ export function drawYeastCell(
     mainY + ry * 0.24,
     rx * 1.18
   );
-  mainGrad.addColorStop(0, '#fffdf2');
-  mainGrad.addColorStop(0.45, CONFIG.colors.yeastFill);
-  mainGrad.addColorStop(0.84, '#d3bc84');
-  mainGrad.addColorStop(1, '#a9915c');
+  if (isDry) {
+    mainGrad.addColorStop(0, '#f0f9ff');
+    mainGrad.addColorStop(0.45, CONFIG.colors.yeastDryFill);
+    mainGrad.addColorStop(0.84, '#7dd3fc');
+    mainGrad.addColorStop(1, '#0284c7');
+  } else {
+    mainGrad.addColorStop(0, '#fffdf2');
+    mainGrad.addColorStop(0.45, CONFIG.colors.yeastFill);
+    mainGrad.addColorStop(0.84, '#d3bc84');
+    mainGrad.addColorStop(1, '#a9915c');
+  }
   ctx.fillStyle = mainGrad;
   ctx.beginPath();
   ctx.ellipse(mainX, mainY, rx, ry, -0.15, 0, Math.PI * 2);
@@ -4138,7 +4145,7 @@ export function drawYeastCell(
   ctx.ellipse(mainX - rx * 0.32, mainY - ry * 0.28, rx * 0.3, ry * 0.16, -0.45, 0, Math.PI * 2);
   ctx.fill();
 
-  // Soft 3D attached cream daughter bud
+  // Soft 3D attached daughter bud
   const budGrad = ctx.createRadialGradient(
     budX - budR * 0.34,
     budY - budR * 0.34,
@@ -4147,9 +4154,15 @@ export function drawYeastCell(
     budY + budR * 0.2,
     budR * 1.08
   );
-  budGrad.addColorStop(0, '#fffdf2');
-  budGrad.addColorStop(0.55, CONFIG.colors.yeastFill);
-  budGrad.addColorStop(1, '#b59d68');
+  if (isDry) {
+    budGrad.addColorStop(0, '#f0f9ff');
+    budGrad.addColorStop(0.55, CONFIG.colors.yeastDryFill);
+    budGrad.addColorStop(1, '#38bdf8');
+  } else {
+    budGrad.addColorStop(0, '#fffdf2');
+    budGrad.addColorStop(0.55, CONFIG.colors.yeastFill);
+    budGrad.addColorStop(1, '#b59d68');
+  }
   ctx.fillStyle = budGrad;
   ctx.beginPath();
   ctx.arc(budX, budY, budR, 0, Math.PI * 2);
@@ -4160,17 +4173,17 @@ export function drawYeastCell(
   ctx.arc(budX - budR * 0.3, budY - budR * 0.3, budR * 0.28, 0, Math.PI * 2);
   ctx.fill();
 
-  // Small crisp tag ABOVE the yeast cell showing turns left
-  const tagText = String(turnsLeft);
+  // Small crisp strain tag ABOVE the yeast cell ('L' = Leech, 'D' = Dry)
+  const tagText = isDry ? 'D' : 'L';
   const tagY = mainY - ry - size * 0.18;
   const tagW = size * 0.34;
   const tagH = size * 0.25;
   const tagR = tagH * 0.45;
   const tagX = mainX - tagW * 0.5;
 
-  ctx.fillStyle = 'rgba(12, 13, 18, 0.88)';
-  ctx.strokeStyle = ownerColor;
-  ctx.lineWidth = 1.1;
+  ctx.fillStyle = 'rgba(12, 13, 18, 0.9)';
+  ctx.strokeStyle = isDry ? CONFIG.colors.yeastDryRing : CONFIG.colors.yeastLeechRing;
+  ctx.lineWidth = 1.2;
   ctx.beginPath();
   ctx.moveTo(tagX + tagR, tagY - tagH * 0.5);
   ctx.lineTo(tagX + tagW - tagR, tagY - tagH * 0.5);
@@ -4185,10 +4198,10 @@ export function drawYeastCell(
   ctx.fill();
   ctx.stroke();
 
-  ctx.font = `800 ${Math.round(size * 0.23)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+  ctx.font = `800 ${Math.round(size * 0.22)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillStyle = '#fef6d8';
+  ctx.fillStyle = isDry ? '#bae6fd' : '#fef6d8';
   ctx.fillText(tagText, mainX, tagY + 0.4);
 
   ctx.restore();

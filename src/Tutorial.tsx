@@ -44,7 +44,7 @@ export const TUTORIAL_TIPS: readonly TutorialTipDef[] = [
   {
     id: 2,
     title: 'Resources',
-    text: 'Sugar pays for growing and building. Moisture keeps the colony alive: the bigger you are, the more you drink. Spores buy evolution and are your score.',
+    text: `Sugar pays for growing and building. Moisture keeps the colony alive: the bigger you are, the more you drink. Spores buy evolution and add to your Score (Spores + ${CONFIG.landScorePerHex} × hexes).`,
   },
   {
     id: 3,
@@ -79,17 +79,17 @@ export const TUTORIAL_TIPS: readonly TutorialTipDef[] = [
   {
     id: 9,
     title: 'Conquest',
-    text: 'Front line. You can CONQUER an enemy hex when you own more of its neighbours than they do. They can do the same to you.',
+    text: 'Front line. Each enemy border hex shows your support/needed badge (green when ready). Your neighbours plus hexes 2 steps behind add Attacker Pressure — tap any enemy hex to see why.',
   },
   {
     id: 10,
     title: 'How to Win',
-    text: `Three ways to win: take the rival's Capital, own ${DOMINATION_PERCENT}% of the land, or have more Spores when the turns run out.`,
+    text: `Three ways to win: take the rival's Capital, own ${DOMINATION_PERCENT}% of the land, or have the highest Score (Spores + ${CONFIG.landScorePerHex} × hexes) at turn ${CONFIG.turnLimit}.`,
   },
   {
     id: 11,
     title: 'Spread Yeast',
-    text: 'Spread Yeast on your border: enemy hexes next to it are 2 easier to conquer for 3 turns.',
+    text: `Spread Yeast on your border (${CONFIG.yeastSpreadCost} Sugar, ${CONFIG.yeastUpkeepCost} Sugar/turn upkeep, max ${CONFIG.yeastMaxAlive}). Leech weakens enemy borders (stacks up to 3); Dry drains enemy Moisture.`,
   },
 ];
 
@@ -215,6 +215,8 @@ interface TutorialTipCardProps {
   projectCoordRef: React.MutableRefObject<CoordProjector | null>;
   headerRef: React.RefObject<HTMLElement | null>;
   bottomHudRef: React.RefObject<HTMLDivElement | null>;
+  isTouchDevice?: boolean;
+  allowSkip?: boolean;
   onGotIt: () => void;
   onSkipTutorial: () => void;
 }
@@ -238,10 +240,15 @@ export const TutorialTipCard: React.FC<TutorialTipCardProps> = ({
   projectCoordRef,
   headerRef,
   bottomHudRef,
+  isTouchDevice = true,
+  allowSkip = true,
   onGotIt,
   onSkipTutorial,
 }) => {
   const tip = getTutorialTipDef(tipId);
+  const tipText = isTouchDevice
+    ? tip.text
+    : tip.text.replace(/\bTap\b/g, 'Click').replace(/\btap\b/g, 'click');
   const cardRef = useRef<HTMLDivElement | null>(null);
   const [layout, setLayout] = useState<ComputedLayout | null>(null);
 
@@ -296,79 +303,22 @@ export const TutorialTipCard: React.FC<TutorialTipCardProps> = ({
       hasValidTarget = true;
     }
 
-    if (!hasValidTarget) {
-      const left = clamp((vw - cardW) / 2, margin, vw - cardW - margin);
-      const top = clamp(safeTop + 12, margin, Math.max(margin, safeBottom - cardH));
-      return {
-        left,
-        top,
-        arrowSide: anchor.preferredSide === 'bottom' ? 'top' : 'bottom',
-        arrowLeft: cardW / 2,
-      };
-    }
+    // Always anchor contextual tip cards cleanly at the top right below the HUD & Race Bar
+    // so they never overlap the selected-hex card or bottom action bar.
+    const top = clamp(safeTop, margin, Math.max(margin, safeBottom - cardH));
 
-    const left = clamp(anchorX - cardW / 2, margin, vw - cardW - margin);
-
-    if (anchor.kind === 'dom') {
-      let side = anchor.preferredSide;
-      let top: number;
-
-      if (side === 'bottom') {
-        top = targetBottom + gap;
-        if (top + cardH > vh - margin && targetTop - gap - cardH >= margin) {
-          side = 'top';
-          top = targetTop - gap - cardH;
-        } else {
-          top = clamp(top, margin, vh - cardH - margin);
-        }
-      } else {
-        top = targetTop - gap - cardH;
-        if (top < margin && targetBottom + gap + cardH <= vh - margin) {
-          side = 'bottom';
-          top = targetBottom + gap;
-        } else {
-          top = clamp(top, margin, vh - cardH - margin);
-        }
-      }
-
-      const arrowSide: 'top' | 'bottom' = side === 'bottom' ? 'top' : 'bottom';
+    if (anchor.kind === 'dom' && domEl && hasValidTarget && targetBottom <= safeTop + 24) {
+      // Target is in the top HUD (e.g., Moisture/Spores/Race Bar): align horizontally with an upward pointer
+      const left = clamp(anchorX - cardW / 2, margin, vw - cardW - margin);
       const arrowLeft = clamp(anchorX - left, 18, cardW - 18);
-      return { left, top, arrowSide, arrowLeft };
+      return { left, top, arrowSide: 'top', arrowLeft };
     }
 
-    // Map-anchored card: keep within playable band between top HUD and bottom HUD
-    const bandTop = clamp(safeTop, margin, vh - cardH - margin);
-    const bandBottom = clamp(safeBottom - cardH, bandTop, vh - cardH - margin);
-
-    const aboveTop = targetTop - gap - cardH;
-    const belowTop = targetBottom + gap;
-
-    let side: 'top' | 'bottom' = anchor.preferredSide;
-    if (side === 'top') {
-      if (aboveTop < bandTop && belowTop <= bandBottom) {
-        side = 'bottom';
-      }
-    } else {
-      if (belowTop > bandBottom && aboveTop >= bandTop) {
-        side = 'top';
-      }
-    }
-
-    const rawTop = side === 'top' ? aboveTop : belowTop;
-    const top = clamp(rawTop, bandTop, bandBottom);
-
-    // Arrow points from card toward the hex center
-    const cardMidY = top + cardH / 2;
-    const targetMidY = (targetTop + targetBottom) / 2;
-    const arrowSide: 'top' | 'bottom' = targetMidY < cardMidY ? 'top' : 'bottom';
-    const clampedTargetX = clamp(
-      anchorX,
-      Math.min(targetLeft, targetRight),
-      Math.max(targetLeft, targetRight)
-    );
-    const arrowLeft = clamp(clampedTargetX - left, 18, cardW - 18);
-
-    return { left, top, arrowSide, arrowLeft };
+    const left = clamp((vw - cardW) / 2, margin, vw - cardW - margin);
+    const arrowLeft = hasValidTarget
+      ? clamp(anchorX - left, 18, cardW - 18)
+      : cardW / 2;
+    return { left, top, arrowSide: 'bottom', arrowLeft };
   };
 
   useLayoutEffect(() => {
@@ -444,17 +394,21 @@ export const TutorialTipCard: React.FC<TutorialTipCardProps> = ({
         )}
 
         <p className="text-xs leading-relaxed text-slate-100 sm:text-[13px]">
-          {tip.text}
+          {tipText}
         </p>
 
         <div className="mt-2.5 flex items-center justify-between gap-3">
-          <button
-            type="button"
-            onClick={onSkipTutorial}
-            className="text-[11px] font-medium text-slate-400 underline-offset-2 transition-colors hover:text-slate-200 hover:underline"
-          >
-            Skip tutorial
-          </button>
+          {allowSkip ? (
+            <button
+              type="button"
+              onClick={onSkipTutorial}
+              className="text-[11px] font-medium text-slate-400 underline-offset-2 transition-colors hover:text-slate-200 hover:underline"
+            >
+              Skip tutorial
+            </button>
+          ) : (
+            <span />
+          )}
 
           <button
             type="button"

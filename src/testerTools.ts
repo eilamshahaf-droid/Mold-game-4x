@@ -7,8 +7,8 @@ import {
   getMoldDefinition,
 } from './rules';
 
-export const BUILD_VERSION_LABEL = 'Mold City · test build 0.9';
-export const BUILD_VERSION_SHORT = '0.9';
+export const BUILD_VERSION_LABEL = 'Mold City · test build 0.10';
+export const BUILD_VERSION_SHORT = '0.10';
 
 const DEV_MODE_STORAGE_KEY = 'mold_city_dev_mode_v1';
 const WELCOME_SEEN_STORAGE_KEY = 'mold_city_welcome_seen_v1';
