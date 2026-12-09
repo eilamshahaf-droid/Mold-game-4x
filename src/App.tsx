@@ -174,6 +174,7 @@ import {
   finishTurnAfterRival,
   formatYieldParts,
   getAttackerPressure,
+  getBacteriaAttackCostForColony,
   getClaimCostForHex,
   getClaimableHexKeys,
   getColonyScoreBreakdown,
@@ -186,7 +187,6 @@ import {
   getDistrictDefinition,
   getDistrictYield,
   getHabitableControlSummary,
-  getKillEnemyYeastCost,
   getMapTypeDefinition,
   getMaxConquestsPerTurn,
   getMaxYeastAlive,
@@ -202,6 +202,8 @@ import {
   getTotalDryMoistureDrainForColony,
   getTraitDefinition,
   getYeastAtKey,
+  getYeastAttackCost,
+  getYeastAttackDamage,
   hasAnyAffordableTrait,
   hasColonyTrait,
   hasFireWaker,
@@ -1794,8 +1796,13 @@ export default function App() {
     () => getMaxYeastAlive(gameState.playerTraits),
     [gameState.playerTraits]
   );
-  const playerKillYeastCost = useMemo(
-    () => getKillEnemyYeastCost(gameState.playerTraits),
+  const playerBacteriaAttackCost = useMemo(
+    () => getBacteriaAttackCostForColony(gameState, 'player'),
+    [gameState]
+  );
+  const playerYeastAttackCost = getYeastAttackCost();
+  const playerYeastAttackDamage = useMemo(
+    () => getYeastAttackDamage(gameState.playerTraits),
     [gameState.playerTraits]
   );
   const playerYeastUpkeep = useMemo(
@@ -1999,7 +2006,7 @@ export default function App() {
         } else if (previewTrait === 'osmotic_yeast') {
           summary = `Unlocks Dry Yeast (drains ${CONFIG.yeastDryDrain} Moisture/turn per adjacent enemy hex)`;
         } else {
-          summary = `Yeast stacks up to ${CONFIG.killerYeastMaxStack} (+5 support) and killing enemy Yeast costs ${CONFIG.killerYeastKillCost} Sugar`;
+          summary = `Yeast stacks up to ${CONFIG.killerYeastMaxStack} (+5 support) and your attacks on enemy yeast deal ${CONFIG.killerYeastAttackDamage} damage`;
         }
         break;
       }
@@ -2320,7 +2327,8 @@ export default function App() {
     selectedConquestCost !== null &&
     gameState.resources.sugar >= selectedConquestCost;
 
-  const canAffordAttack = gameState.resources.sugar >= CONFIG.attackCost;
+  const canAffordAttack =
+    gameState.resources.sugar >= playerBacteriaAttackCost;
 
   // Debug "New map" keeps the current match's molds, difficulty and map type
   const handleNewMap = useCallback(() => {
@@ -2711,7 +2719,7 @@ export default function App() {
       type: 'attack_bacteria',
       key: selectedKey,
       detail: hadSwarm ? 'swarm' : 'nest',
-      sugarCost: CONFIG.attackCost,
+      sugarCost: getBacteriaAttackCostForColony(current, 'player'),
       moistureCost: 0,
       sporeCost: 0,
     });
@@ -2756,6 +2764,7 @@ export default function App() {
     const current = gameStateRef.current;
     const next = killEnemyYeast(current, selectedKey);
     if (next === current) return;
+    turnActionsRef.current.attacks += 1;
     const msSinceTurnStart = Math.max(
       0,
       Math.round(Date.now() - turnStartTimeRef.current)
@@ -2772,8 +2781,8 @@ export default function App() {
       turn: current.turn,
       type: 'attack_bacteria',
       key: selectedKey,
-      detail: 'kill_yeast',
-      sugarCost: getKillEnemyYeastCost(current.playerTraits),
+      detail: 'attack_yeast',
+      sugarCost: getYeastAttackCost(),
       moistureCost: 0,
       sporeCost: 0,
     });
@@ -5514,7 +5523,7 @@ export default function App() {
                     >
                       <span>ATTACK</span>
                       <span className="font-mono text-[11px] font-semibold tabular-nums opacity-95">
-                        {CONFIG.attackCost} Sugar · {CONFIG.attackDamage} dmg
+                        {playerBacteriaAttackCost} Sugar · {CONFIG.attackDamage} dmg
                       </span>
                     </button>
                   ) : (
@@ -5575,6 +5584,12 @@ export default function App() {
                           <span className="text-slate-500" aria-hidden="true">
                             ·
                           </span>
+                          <span className="font-mono text-[11px] font-semibold tabular-nums text-amber-200">
+                            {selectedYeast.hp}/{selectedYeast.maxHp} HP
+                          </span>
+                          <span className="text-slate-500" aria-hidden="true">
+                            ·
+                          </span>
                           <span className="font-mono text-[11px] font-normal tabular-nums text-slate-300">
                             {CONFIG.yeastUpkeepCost} Sugar/turn ·{' '}
                             {isDry
@@ -5594,9 +5609,9 @@ export default function App() {
                               : 'cursor-not-allowed border border-white/12 bg-white/6 text-slate-400'
                           }`}
                         >
-                          <span>KILL YEAST</span>
+                          <span>ATTACK YEAST</span>
                           <span className="font-mono text-[10px] font-semibold tabular-nums opacity-95">
-                            {playerKillYeastCost} Sugar
+                            {playerYeastAttackCost} Sugar · {playerYeastAttackDamage} dmg
                           </span>
                         </button>
                       )}

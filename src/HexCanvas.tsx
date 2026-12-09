@@ -23,11 +23,13 @@ import {
 import {
   SQRT3,
   TERRAIN_WORLD_HALF,
+  TerrainTile,
   axialToPixel,
   clearTerrainCanvasCache,
   computeTerrainSignature,
   drawAnimatedTerrainAccents,
   getCachedTerrainCanvas,
+  getCachedTerrainTiles,
   releaseCanvas,
   traceHexPath,
 } from './drawTerrain';
@@ -189,14 +191,116 @@ function computeBaseScale(width: number, height: number): number {
 }
 
 function clampCamera(cam: CameraState): void {
-  const minScale = cam.baseScale * CONFIG.minZoomFactor;
-  const maxScale = cam.baseScale * CONFIG.maxZoomFactor;
+  const safeBase = Number.isFinite(cam.baseScale) && cam.baseScale > 0 ? cam.baseScale : 1;
+  cam.baseScale = safeBase;
+  const minScale = safeBase * CONFIG.minZoomFactor;
+  const maxScale = safeBase * CONFIG.maxZoomFactor;
+  if (!Number.isFinite(cam.scale) || cam.scale <= 0) {
+    cam.scale = safeBase;
+  }
   cam.scale = Math.max(minScale, Math.min(maxScale, cam.scale));
 
   const maxOffset =
     (CONFIG.mapRadius + CONFIG.panPaddingHexes) * SQRT3 * CONFIG.hexSize;
+  if (!Number.isFinite(cam.x)) cam.x = 0;
+  if (!Number.isFinite(cam.y)) cam.y = 0;
   cam.x = Math.max(-maxOffset, Math.min(maxOffset, cam.x));
   cam.y = Math.max(-maxOffset, Math.min(maxOffset, cam.y));
+}
+
+/**
+ * Blits a world-space offscreen canvas (or tile) to the screen by cropping strictly to the
+ * visible viewport in screen space. This guarantees the GPU destination rect NEVER exceeds
+ * the viewport size even at maximum zoom, preventing Chrome/Safari GPU drawImage dropouts.
+ */
+function drawWorldCanvasCropped(
+  ctx: CanvasRenderingContext2D,
+  srcCanvas: HTMLCanvasElement,
+  worldMinX: number,
+  worldMinY: number,
+  worldMaxX: number,
+  worldMaxY: number,
+  padMinX: number,
+  padMinY: number,
+  padMaxX: number,
+  padMaxY: number,
+  cam: CameraState,
+  width: number,
+  height: number,
+  dpr: number
+): void {
+  const srcW = srcCanvas.width;
+  const srcH = srcCanvas.height;
+  if (srcW <= 0 || srcH <= 0 || cam.scale <= 0) return;
+
+  const viewHalfW = width / (2 * cam.scale);
+  const viewHalfH = height / (2 * cam.scale);
+  const viewMinX = cam.x - viewHalfW;
+  const viewMaxX = cam.x + viewHalfW;
+  const viewMinY = cam.y - viewHalfH;
+  const viewMaxY = cam.y + viewHalfH;
+
+  const visMinX = Math.max(worldMinX, viewMinX);
+  const visMaxX = Math.min(worldMaxX, viewMaxX);
+  const visMinY = Math.max(worldMinY, viewMinY);
+  const visMaxY = Math.min(worldMaxY, viewMaxY);
+  if (visMaxX <= visMinX || visMaxY <= visMinY) return;
+
+  // Convert visible logical bounds to CSS screen coords, then snap outward to exact device
+  // pixels using any tile bleed padding so adjacent tiles meet with zero hairline seam.
+  const rawDx0 = width / 2 + (visMinX - cam.x) * cam.scale;
+  const rawDx1 = width / 2 + (visMaxX - cam.x) * cam.scale;
+  const rawDy0 = height / 2 + (visMinY - cam.y) * cam.scale;
+  const rawDy1 = height / 2 + (visMaxY - cam.y) * cam.scale;
+
+  let dx0 = Math.max(0, Math.floor(rawDx0 * dpr) / dpr);
+  let dx1 = Math.min(width, Math.ceil(rawDx1 * dpr) / dpr);
+  let dy0 = Math.max(0, Math.floor(rawDy0 * dpr) / dpr);
+  let dy1 = Math.min(height, Math.ceil(rawDy1 * dpr) / dpr);
+
+  // Map snapped screen bounds back to world coords and clamp to the canvas's padded world rect
+  let wx0 = cam.x + (dx0 - width / 2) / cam.scale;
+  let wx1 = cam.x + (dx1 - width / 2) / cam.scale;
+  let wy0 = cam.y + (dy0 - height / 2) / cam.scale;
+  let wy1 = cam.y + (dy1 - height / 2) / cam.scale;
+
+  if (wx0 < padMinX) {
+    wx0 = padMinX;
+    dx0 = width / 2 + (wx0 - cam.x) * cam.scale;
+  }
+  if (wx1 > padMaxX) {
+    wx1 = padMaxX;
+    dx1 = width / 2 + (wx1 - cam.x) * cam.scale;
+  }
+  if (wy0 < padMinY) {
+    wy0 = padMinY;
+    dy0 = height / 2 + (wy0 - cam.y) * cam.scale;
+  }
+  if (wy1 > padMaxY) {
+    wy1 = padMaxY;
+    dy1 = height / 2 + (wy1 - cam.y) * cam.scale;
+  }
+
+  const dw = dx1 - dx0;
+  const dh = dy1 - dy0;
+  if (dw <= 0.25 || dh <= 0.25) return;
+
+  const padSpanX = padMaxX - padMinX;
+  const padSpanY = padMaxY - padMinY;
+  if (padSpanX <= 0 || padSpanY <= 0) return;
+
+  const sx = Math.max(0, Math.min(srcW, ((wx0 - padMinX) / padSpanX) * srcW));
+  const sy = Math.max(0, Math.min(srcH, ((wy0 - padMinY) / padSpanY) * srcH));
+  const sx1 = Math.max(0, Math.min(srcW, ((wx1 - padMinX) / padSpanX) * srcW));
+  const sy1 = Math.max(0, Math.min(srcH, ((wy1 - padMinY) / padSpanY) * srcH));
+  const sw = sx1 - sx;
+  const sh = sy1 - sy;
+  if (sw < 0.25 || sh < 0.25) return;
+
+  ctx.save();
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.drawImage(srcCanvas, sx, sy, sw, sh, dx0, dy0, dw, dh);
+  ctx.restore();
 }
 
 function findClosestSameOwnerNeighbor(
@@ -328,8 +432,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   const viewportRef = useRef({ width: 0, height: 0, dpr: 1 });
   const hoveredKeyRef = useRef<string | null>(null);
 
-  // Offscreen static terrain caches (full detail shared via LRU; zoomed-out strategic built in idle time)
-  const terrainCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  // Offscreen static terrain caches (2x2 sub-1024px full-detail tiles + zoomed-out strategic canvas)
+  const terrainTilesRef = useRef<TerrainTile[] | null>(null);
   const terrainStrategicCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const terrainSigRef = useRef<string>('');
   const vignetteCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -409,9 +513,9 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     const sig = computeTerrainSignature(hexes);
     let cancelIdleBuild: (() => void) | null = null;
 
-    if (sig !== terrainSigRef.current || !terrainCanvasRef.current) {
+    if (sig !== terrainSigRef.current || !terrainTilesRef.current) {
       terrainSigRef.current = sig;
-      terrainCanvasRef.current = getCachedTerrainCanvas(hexes, { lowDetail: false });
+      terrainTilesRef.current = getCachedTerrainTiles(hexes);
       terrainStrategicCanvasRef.current = null;
 
       // Build zoomed-out strategic terrain canvas in idle time AFTER first frame paints
@@ -742,26 +846,28 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       typeof window !== 'undefined' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-    const buildVignetteCanvas = (width: number, height: number) => {
+    const buildVignetteCanvas = () => {
+      // Compact 256x256 radial gradient saves ~6-8 MB of GPU VRAM vs full-viewport canvas
+      const vigSize = 256;
       const vigCanvas = document.createElement('canvas');
-      vigCanvas.width = width;
-      vigCanvas.height = height;
+      vigCanvas.width = vigSize;
+      vigCanvas.height = vigSize;
       const vCtx = vigCanvas.getContext('2d');
       if (!vCtx) return null;
-      const vigRadius = Math.hypot(width, height) * 0.62;
+      const vigRadius = Math.hypot(vigSize, vigSize) * 0.62;
       const vignette = vCtx.createRadialGradient(
-        width * 0.5,
-        height * 0.5,
+        vigSize * 0.5,
+        vigSize * 0.5,
         vigRadius * 0.42,
-        width * 0.5,
-        height * 0.5,
+        vigSize * 0.5,
+        vigSize * 0.5,
         vigRadius
       );
       vignette.addColorStop(0, 'rgba(6, 8, 12, 0)');
       vignette.addColorStop(0.75, 'rgba(6, 8, 12, 0.22)');
       vignette.addColorStop(1, 'rgba(4, 6, 10, 0.64)');
       vCtx.fillStyle = vignette;
-      vCtx.fillRect(0, 0, width, height);
+      vCtx.fillRect(0, 0, vigSize, vigSize);
       return vigCanvas;
     };
 
@@ -816,8 +922,14 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       viewportRef.current = { width, height, dpr };
       canvas.width = Math.round(width * dpr);
       canvas.height = Math.round(height * dpr);
-      releaseCanvas(vignetteCanvasRef.current);
-      vignetteCanvasRef.current = buildVignetteCanvas(width, height);
+      if (
+        !vignetteCanvasRef.current ||
+        vignetteCanvasRef.current.width <= 0 ||
+        vignetteCanvasRef.current.height <= 0
+      ) {
+        releaseCanvas(vignetteCanvasRef.current);
+        vignetteCanvasRef.current = buildVignetteCanvas();
+      }
 
       const newBaseScale = computeBaseScale(width, height);
       const cam = cameraRef.current;
@@ -856,7 +968,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       const worldXBefore = (sx - width / 2) / cam.scale + cam.x;
       const worldYBefore = (sy - height / 2) / cam.scale + cam.y;
 
-      const zoomFactor = Math.exp(-e.deltaY * CONFIG.wheelZoomSensitivity);
+      const clampedDeltaY = Math.max(-400, Math.min(400, e.deltaY));
+      const zoomFactor = Math.exp(-clampedDeltaY * CONFIG.wheelZoomSensitivity);
       cam.scale *= zoomFactor;
       clampCamera(cam);
 
@@ -873,13 +986,15 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
 
     const handleContextRestored = () => {
       clearTerrainCanvasCache();
-      terrainCanvasRef.current = null;
+      terrainTilesRef.current = null;
       terrainStrategicCanvasRef.current = null;
       terrainSigRef.current = '';
       releaseCanvas(moldCanvasRef.current);
       moldCanvasRef.current = null;
       moldFullRebuildRef.current = true;
       moldDirtyKeysRef.current.clear();
+      releaseCanvas(vignetteCanvasRef.current);
+      vignetteCanvasRef.current = null;
       updateCanvasSize();
       scheduleImmediateFrame();
     };
@@ -891,10 +1006,12 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         lastFrameTime = performance.now();
         // If mobile browser evicted offscreen backing stores while backgrounded, trigger clean rebuild
         if (
-          terrainCanvasRef.current &&
-          (terrainCanvasRef.current.width <= 0 || terrainCanvasRef.current.height <= 0)
+          terrainTilesRef.current &&
+          terrainTilesRef.current.some(
+            (t) => t.canvas.width <= 0 || t.canvas.height <= 0
+          )
         ) {
-          terrainCanvasRef.current = null;
+          terrainTilesRef.current = null;
           terrainStrategicCanvasRef.current = null;
           terrainSigRef.current = '';
         }
@@ -989,16 +1106,16 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         }
       }
 
-      // Ensure static terrain canvas is valid (self-heals if GPU evicted or cleared)
-      if (
-        !terrainCanvasRef.current ||
-        terrainCanvasRef.current.width <= 0 ||
-        terrainCanvasRef.current.height <= 0
-      ) {
+      // Ensure static terrain tiles are valid (self-heals if GPU evicted or cleared)
+      const tilesInvalid =
+        !terrainTilesRef.current ||
+        terrainTilesRef.current.length !== 4 ||
+        terrainTilesRef.current.some(
+          (t) => t.canvas.width <= 0 || t.canvas.height <= 0
+        );
+      if (tilesInvalid) {
         terrainSigRef.current = computeTerrainSignature(currentHexes);
-        terrainCanvasRef.current = getCachedTerrainCanvas(currentHexes, {
-          lowDetail: false,
-        });
+        terrainTilesRef.current = getCachedTerrainTiles(currentHexes);
         terrainStrategicCanvasRef.current = null;
       }
 
@@ -1084,27 +1201,64 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       // Strategic zoomed-out view reduces fine texture detail while preserving colours, territory & silhouettes
       const isStrategicView = cam.scale < cam.baseScale * 0.62;
 
-      // Pass 1: Blit pre-rendered organic static bread landscape (falls back to full detail until idle strategic finishes)
+      // Pass 1: Blit pre-rendered organic static bread landscape cropped strictly to the visible viewport
       const strategicCandidate = terrainStrategicCanvasRef.current;
       const strategicReady =
         strategicCandidate !== null &&
         strategicCandidate.width > 0 &&
         strategicCandidate.height > 0;
-      const activeTerrainCanvas =
-        isStrategicView && strategicReady
-          ? strategicCandidate
-          : terrainCanvasRef.current;
-      if (
-        activeTerrainCanvas &&
-        activeTerrainCanvas.width > 0 &&
-        activeTerrainCanvas.height > 0
-      ) {
-        ctx.drawImage(
-          activeTerrainCanvas,
+      if (isStrategicView && strategicReady) {
+        drawWorldCanvasCropped(
+          ctx,
+          strategicCandidate,
           -TERRAIN_WORLD_HALF,
           -TERRAIN_WORLD_HALF,
-          TERRAIN_WORLD_HALF * 2,
-          TERRAIN_WORLD_HALF * 2
+          TERRAIN_WORLD_HALF,
+          TERRAIN_WORLD_HALF,
+          -TERRAIN_WORLD_HALF,
+          -TERRAIN_WORLD_HALF,
+          TERRAIN_WORLD_HALF,
+          TERRAIN_WORLD_HALF,
+          cam,
+          width,
+          height,
+          dpr
+        );
+      } else if (terrainTilesRef.current) {
+        for (const tile of terrainTilesRef.current) {
+          drawWorldCanvasCropped(
+            ctx,
+            tile.canvas,
+            tile.worldMinX,
+            tile.worldMinY,
+            tile.worldMaxX,
+            tile.worldMaxY,
+            tile.padMinX,
+            tile.padMinY,
+            tile.padMaxX,
+            tile.padMaxY,
+            cam,
+            width,
+            height,
+            dpr
+          );
+        }
+      } else if (strategicReady) {
+        drawWorldCanvasCropped(
+          ctx,
+          strategicCandidate,
+          -TERRAIN_WORLD_HALF,
+          -TERRAIN_WORLD_HALF,
+          TERRAIN_WORLD_HALF,
+          TERRAIN_WORLD_HALF,
+          -TERRAIN_WORLD_HALF,
+          -TERRAIN_WORLD_HALF,
+          TERRAIN_WORLD_HALF,
+          TERRAIN_WORLD_HALF,
+          cam,
+          width,
+          height,
+          dpr
         );
       }
 
@@ -1122,18 +1276,27 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         );
       }
 
-      // Pass 2: Blit cached fuzzy mold carpets + hyphal thread networks directly (no costly full-layer globalAlpha)
+      // Pass 2: Blit cached fuzzy mold carpets + hyphal thread networks cropped strictly to the viewport
       if (
         moldCanvasRef.current &&
         moldCanvasRef.current.width > 0 &&
         moldCanvasRef.current.height > 0
       ) {
-        ctx.drawImage(
+        drawWorldCanvasCropped(
+          ctx,
           moldCanvasRef.current,
           -TERRAIN_WORLD_HALF,
           -TERRAIN_WORLD_HALF,
-          TERRAIN_WORLD_HALF * 2,
-          TERRAIN_WORLD_HALF * 2
+          TERRAIN_WORLD_HALF,
+          TERRAIN_WORLD_HALF,
+          -TERRAIN_WORLD_HALF,
+          -TERRAIN_WORLD_HALF,
+          TERRAIN_WORLD_HALF,
+          TERRAIN_WORLD_HALF,
+          cam,
+          width,
+          height,
+          dpr
         );
       }
 

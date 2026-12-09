@@ -192,6 +192,8 @@ export interface YeastCell {
   q: number;
   r: number;
   key: string;
+  hp: number;
+  maxHp: number;
   /** Legacy turn counter kept as 0 for save compatibility; Yeast 2.0 uses Sugar upkeep. */
   turnsLeft: number;
   createdSeq: number;
@@ -540,7 +542,8 @@ export const CONFIG = {
   },
   melaninConquestMargin: 3,
   baseBrushRange: 1,
-  antibioticHaloRange: 1,
+  antibioticHaloRange: 2,
+  penicillinBacteriaAttackCost: 2,
   airborneClaimRange: 2,
   airborneExtraSugarCost: 2,
   rhizomorphDistrictBonus: 1,
@@ -557,7 +560,8 @@ export const CONFIG = {
   dimorphicMaxYeastBonus: 1,
   dimorphicLeechFirstBonus: 3,
   killerYeastMaxStack: 4,
-  killerYeastKillCost: 3,
+  killerYeastAttackDamage: 2,
+  killerYeastKillCost: 4,
   fermentSugarCost: 20,
   fermentSporeGain: 8,
   evolutionPulseMs: 1000,
@@ -581,13 +585,14 @@ export const CONFIG = {
   aiMaxActionsPerTurn: 60,
 
   // Yeast 2.0 constants
+  yeastMaxHp: 2,
   yeastLeechDiscount: 2,
   yeastLeechExtraDiscount: 1,
   yeastMaxStack: 3,
   yeastDryDrain: 3,
   yeastSpreadCost: 4,
   yeastUpkeepCost: 1,
-  yeastKillCost: 6,
+  yeastKillCost: 4,
   yeastSpreadTurns: 0,
   yeastMaxAlive: 3,
   yeastLeechFactor: 0.5,
@@ -634,7 +639,7 @@ export const CONFIG = {
     easy: {
       id: 'easy',
       label: 'Easy',
-      rivalAttacksPerTurn: 1,
+      rivalAttacksPerTurn: 3,
       aiPickTopN: 3,
       aiUseDefence: false,
       aiUseSaving: false,
@@ -680,8 +685,8 @@ export const CONFIG = {
       color: '#19e3c2',
       textColor: '#7afce8',
       contrastText: '#061714',
-      abilityText: 'Starts with Antibiotic Halo (range-1 Brushes)',
-      startingTrait: 'antibiotic_halo',
+      abilityText: 'Penicillin: attacks on bacteria cost 2 Sugar instead of 4.',
+      startingTrait: null,
       hasFireWaker: false,
     },
     neurospora: {
@@ -974,7 +979,8 @@ export const CONFIG = {
       path: 'chemistry',
       category: 'chemistry',
       name: 'Antibiotic Halo',
-      effectText: 'Your Brushes and Capital hit bacteria 1 hex away.',
+      effectText:
+        'Your Brushes and Capital hit bacteria and enemy yeast up to 2 hexes away.',
       baseCost: 25,
       adaptTarget: 1,
       adaptConditionLabel: 'destroy 1 nest',
@@ -1046,7 +1052,7 @@ export const CONFIG = {
       category: 'fermentation',
       name: 'Killer Yeast',
       effectText:
-        'Up to 4 of your yeasts can stack on one hex, and killing an enemy yeast costs you only 3 Sugar.',
+        'Up to 4 of your yeasts can stack on one hex, and your attacks on enemy yeast deal 2 damage.',
       baseCost: 100,
       adaptTarget: 3,
       adaptConditionLabel: 'have 3 yeast alive',
@@ -2130,12 +2136,43 @@ export function getYeastMaxStack(
     : CONFIG.yeastMaxStack;
 }
 
-export function getKillEnemyYeastCost(
+export function getBacteriaAttackCost(mold: MoldId): number {
+  return mold === 'penicillium'
+    ? CONFIG.penicillinBacteriaAttackCost
+    : CONFIG.attackCost;
+}
+
+export function getBacteriaAttackCostForColony(
+  state: GameState,
+  colony: ColonyId
+): number {
+  const mold = colony === 'player' ? state.playerMold : state.rival.mold;
+  return getBacteriaAttackCost(mold);
+}
+
+export function getYeastAttackCost(): number {
+  return CONFIG.attackCost;
+}
+
+export function getYeastAttackDamage(
   traits: readonly TraitId[] = []
 ): number {
   return traits.includes('killer_yeast')
-    ? CONFIG.killerYeastKillCost
-    : CONFIG.yeastKillCost;
+    ? CONFIG.killerYeastAttackDamage
+    : CONFIG.attackDamage;
+}
+
+export function getYeastAttackDamageForColony(
+  state: GameState,
+  colony: ColonyId
+): number {
+  return getYeastAttackDamage(getColonyTraits(state, colony));
+}
+
+export function getKillEnemyYeastCost(
+  _traits: readonly TraitId[] = []
+): number {
+  return CONFIG.attackCost;
 }
 
 export function getColonyYeastUpkeep(
@@ -2861,7 +2898,7 @@ export function getSpreadableYeastHexKeys(
   return getSpreadableYeastHexKeysForColony(state, 'player', strain);
 }
 
-export function canKillEnemyYeastForColony(
+export function canAttackEnemyYeastForColony(
   state: GameState,
   colony: ColonyId,
   key: string
@@ -2872,12 +2909,23 @@ export function canKillEnemyYeastForColony(
   if (!isAdjacentToColony(state.hexes, cell, colony)) return false;
   const sugar =
     colony === 'player' ? state.resources.sugar : state.rival.resources.sugar;
-  const killCost = getKillEnemyYeastCost(getColonyTraits(state, colony));
-  return sugar >= killCost;
+  return sugar >= CONFIG.attackCost;
+}
+
+export function canAttackEnemyYeast(state: GameState, key: string): boolean {
+  return canAttackEnemyYeastForColony(state, 'player', key);
+}
+
+export function canKillEnemyYeastForColony(
+  state: GameState,
+  colony: ColonyId,
+  key: string
+): boolean {
+  return canAttackEnemyYeastForColony(state, colony, key);
 }
 
 export function canKillEnemyYeast(state: GameState, key: string): boolean {
-  return canKillEnemyYeastForColony(state, 'player', key);
+  return canAttackEnemyYeastForColony(state, 'player', key);
 }
 
 export function canFermentForColony(
@@ -3900,6 +3948,8 @@ export function spreadYeastForColony(
     q: hex.q,
     r: hex.r,
     key: hex.key,
+    hp: CONFIG.yeastMaxHp,
+    maxHp: CONFIG.yeastMaxHp,
     turnsLeft: 0,
     createdSeq: state.nextYeastSeq,
   };
@@ -3945,29 +3995,39 @@ export function spreadYeast(
   return spreadYeastForColony(state, 'player', key, strain);
 }
 
-export function killEnemyYeastForColony(
+export function attackEnemyYeastForColony(
   state: GameState,
   colony: ColonyId,
   key: string
 ): GameState {
-  if (!canKillEnemyYeastForColony(state, colony, key)) return state;
+  if (!canAttackEnemyYeastForColony(state, colony, key)) return state;
   const targetCell = getYeastAtKey(state.yeastCells, key);
   if (!targetCell || targetCell.owner === colony) return state;
 
-  const killCost = getKillEnemyYeastCost(getColonyTraits(state, colony));
-  const nextYeastCells = state.yeastCells
-    .filter((c) => c.id !== targetCell.id)
-    .map((c) => ({ ...c }));
+  const attackCost = getYeastAttackCost();
+  const damage = getYeastAttackDamageForColony(state, colony);
+  const nextHp = targetCell.hp - damage;
+  const killed = nextHp <= 0;
+  const nextYeastCells = killed
+    ? state.yeastCells
+        .filter((c) => c.id !== targetCell.id)
+        .map((c) => ({ ...c }))
+    : state.yeastCells.map((c) =>
+        c.id === targetCell.id ? { ...c, hp: nextHp } : { ...c }
+      );
 
+  const strainLabel = targetCell.strain === 'dry' ? 'Dry' : 'Leech';
   if (colony === 'player') {
     return {
       ...state,
       resources: {
         ...state.resources,
-        sugar: state.resources.sugar - killCost,
+        sugar: state.resources.sugar - attackCost,
       },
       yeastCells: nextYeastCells,
-      lastEvent: `Killed enemy ${targetCell.strain === 'dry' ? 'Dry' : 'Leech'} Yeast`,
+      lastEvent: killed
+        ? `Destroyed enemy ${strainLabel} Yeast`
+        : `Attacked enemy ${strainLabel} Yeast (${nextHp}/${targetCell.maxHp} HP)`,
     };
   }
 
@@ -3978,16 +4038,30 @@ export function killEnemyYeastForColony(
       ...state.rival,
       resources: {
         ...state.rival.resources,
-        sugar: state.rival.resources.sugar - killCost,
+        sugar: state.rival.resources.sugar - attackCost,
       },
     },
     yeastCells: nextYeastCells,
-    lastEvent: `${rivalName} killed your yeast`,
+    lastEvent: killed
+      ? `${rivalName} destroyed your yeast`
+      : `${rivalName} attacked your yeast (${nextHp}/${targetCell.maxHp} HP)`,
   };
 }
 
+export function attackEnemyYeast(state: GameState, key: string): GameState {
+  return attackEnemyYeastForColony(state, 'player', key);
+}
+
+export function killEnemyYeastForColony(
+  state: GameState,
+  colony: ColonyId,
+  key: string
+): GameState {
+  return attackEnemyYeastForColony(state, colony, key);
+}
+
 export function killEnemyYeast(state: GameState, key: string): GameState {
-  return killEnemyYeastForColony(state, 'player', key);
+  return attackEnemyYeastForColony(state, 'player', key);
 }
 
 export function fermentForColony(
@@ -4043,9 +4117,10 @@ export function attackBacteriaForColony(
   key: string
 ): GameState {
   if (!canAttackHexForColony(state, colony, key)) return state;
+  const attackCost = getBacteriaAttackCostForColony(state, colony);
   const currentSugar =
     colony === 'player' ? state.resources.sugar : state.rival.resources.sugar;
-  if (currentSugar < CONFIG.attackCost) return state;
+  if (currentSugar < attackCost) return state;
 
   const nextSwarms = state.swarms.map((s) => ({ ...s }));
   const nextNests = state.nests.map((n) => ({ ...n }));
@@ -4101,7 +4176,7 @@ export function attackBacteriaForColony(
       ...state,
       resources: {
         ...state.resources,
-        sugar: state.resources.sugar - CONFIG.attackCost,
+        sugar: state.resources.sugar - attackCost,
         spores: state.resources.spores + sporesDelta,
       },
       swarms: nextSwarms,
@@ -4117,7 +4192,7 @@ export function attackBacteriaForColony(
       ...state.rival,
       resources: {
         ...state.rival.resources,
-        sugar: state.rival.resources.sugar - CONFIG.attackCost,
+        sugar: state.rival.resources.sugar - attackCost,
         spores: state.rival.resources.spores + sporesDelta,
       },
       nestsDestroyed: state.rival.nestsDestroyed + rivalNestsDelta,
@@ -4210,17 +4285,22 @@ export function runBacteriaPhase(
     for (const cell of nextYeastCells) {
       if (
         cell.owner !== hex.owner &&
-        !brushKilledYeastIds.has(cell.id) &&
+        cell.hp > 0 &&
         hexDistance(hex, cell) <= range
       ) {
-        brushKilledYeastIds.add(cell.id);
-        brushKilledYeast.push({
-          key: cell.key,
-          owner: cell.owner,
-          strain: cell.strain,
-        });
-        if (hex.owner === 'player') {
-          minorEvent = 'Brush cleared enemy yeast';
+        cell.hp -= CONFIG.brushDamage;
+        if (cell.hp <= 0 && !brushKilledYeastIds.has(cell.id)) {
+          brushKilledYeastIds.add(cell.id);
+          brushKilledYeast.push({
+            key: cell.key,
+            owner: cell.owner,
+            strain: cell.strain,
+          });
+          if (hex.owner === 'player') {
+            minorEvent = 'Brush cleared enemy yeast';
+          }
+        } else if (hex.owner === 'player') {
+          minorEvent = 'Brush damaged enemy yeast';
         }
       }
     }

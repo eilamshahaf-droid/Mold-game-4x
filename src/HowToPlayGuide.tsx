@@ -581,11 +581,13 @@ export const HowToPlayGuide: React.FC<HowToPlayGuideProps> = ({
                 adjacent enemy hex each turn (stacks up to 3).
               </li>
               <li>
-                • Destroy an enemy Yeast touching your colony for{' '}
+                • Every Yeast has {CONFIG.yeastMaxHp} HP: attack an enemy Yeast
+                touching your colony for{' '}
                 <strong className="font-mono text-white">
-                  {CONFIG.yeastKillCost} Sugar
-                </strong>
-                , or kill it with a Brush.
+                  {CONFIG.attackCost} Sugar
+                </strong>{' '}
+                (1 damage), or wear it down with a Brush ({CONFIG.brushDamage}{' '}
+                dmg/turn).
               </li>
             </ul>
           </>

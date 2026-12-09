@@ -400,6 +400,14 @@ export function deserializeGameState(raw: unknown): GameState | null {
           q: y.q as number,
           r: y.r as number,
           key: typeof y.key === 'string' ? y.key : hexKey(y.q as number, y.r as number),
+          hp:
+            typeof y.hp === 'number' && Number.isFinite(y.hp)
+              ? Math.max(1, Math.floor(y.hp))
+              : CONFIG.yeastMaxHp,
+          maxHp:
+            typeof y.maxHp === 'number' && Number.isFinite(y.maxHp)
+              ? Math.max(1, Math.floor(y.maxHp))
+              : CONFIG.yeastMaxHp,
           turnsLeft: 0,
           createdSeq:
             typeof y.createdSeq === 'number' && Number.isFinite(y.createdSeq)

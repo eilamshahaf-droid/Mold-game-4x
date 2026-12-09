@@ -79,7 +79,7 @@ const DriftingMapBackdrop: React.FC<{
     let out: HTMLCanvasElement | null = null;
     try {
       const terrainCanvas = getCachedTerrainCanvas(previewMap.hexes, {
-        lowDetail: false,
+        lowDetail: true,
       });
       if (!terrainCanvas || terrainCanvas.width <= 0 || terrainCanvas.height <= 0) {
         return;
@@ -267,8 +267,8 @@ function getMoldGuideEntry(moldId: MoldId): MoldGuideEntry {
     case 'penicillium':
       return {
         summary:
-          'Turquoise velvety tufts beaded with amber droplets. Built to lock down territory and wipe out nearby bacteria.',
-        playstyle: `Capital and Brushes strike swarms up to ${CONFIG.antibioticHaloRange} hex away from turn 1.`,
+          'Turquoise velvety tufts beaded with amber droplets. Makes penicillin to clear nearby bacteria cheaply.',
+        playstyle: `Penicillin: attacks on bacteria cost ${CONFIG.penicillinBacteriaAttackCost} Sugar instead of ${CONFIG.attackCost}.`,
       };
     case 'neurospora':
       return {

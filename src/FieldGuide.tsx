@@ -102,7 +102,7 @@ const DISTRICT_REAL_LIFE: Record<DistrictType, string> = {
 
 const MOLD_BIOLOGY: Record<MoldId, string> = {
   penicillium:
-    'The blue-green mold on old bread and oranges. In 1928 Alexander Fleming noticed that it killed bacteria around it, and discovered penicillin. In the game: its Brushes reach further.',
+    'The blue-green mold on old bread and oranges. In 1928 Alexander Fleming noticed that it killed bacteria around it, and discovered penicillin. In the game: attacks on bacteria cost 2 Sugar instead of 4.',
   neurospora:
     'An orange-pink bread mold that is famous for appearing after fires: heat wakes up its spores, and it is often the first thing to grow on burnt plants. In the game: cheaper claims, and it can live on Burnt Lands.',
   fusarium:
@@ -264,6 +264,8 @@ const UnitArtCanvas: React.FC<{
         q: 0,
         r: 0,
         key: '0,0',
+        hp: CONFIG.yeastMaxHp,
+        maxHp: CONFIG.yeastMaxHp,
         turnsLeft: 0,
         createdSeq: 1,
       };
@@ -818,9 +820,12 @@ export const FieldGuide: React.FC<FieldGuideProps> = ({
                     stacks with Killer Yeast).{' '}
                     <strong className="text-sky-300">Dry</strong> (Osmotic Yeast
                     trait) drains {CONFIG.yeastDryDrain} Moisture per adjacent
-                    enemy hex each turn. Destroy enemy Yeast touching your
-                    colony for {CONFIG.yeastKillCost} Sugar (
-                    {CONFIG.killerYeastKillCost} with Killer Yeast).
+                    enemy hex each turn. Every Yeast has {CONFIG.yeastMaxHp} HP:
+                    attack enemy Yeast touching your colony for{' '}
+                    {CONFIG.attackCost} Sugar (1 damage, or{' '}
+                    {CONFIG.killerYeastAttackDamage} with Killer Yeast), or
+                    damage it with Brushes and Capitals ({CONFIG.brushDamage}{' '}
+                    damage/turn).
                   </p>
                 </div>
               </div>

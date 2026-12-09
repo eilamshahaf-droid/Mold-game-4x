@@ -1622,22 +1622,44 @@ export interface TerrainRenderOptions {
   lowDetail?: boolean;
 }
 
+export interface TerrainTile {
+  canvas: HTMLCanvasElement;
+  /** Logical non-overlapping world bounds this tile owns */
+  worldMinX: number;
+  worldMinY: number;
+  worldMaxX: number;
+  worldMaxY: number;
+  /** Padded world bounds actually baked into canvas [0..width] x [0..height] */
+  padMinX: number;
+  padMinY: number;
+  padMaxX: number;
+  padMaxY: number;
+  pixelScale: number;
+}
+
+const TERRAIN_TILE_PAD_WORLD = 8;
 const MAX_TERRAIN_CACHE_ENTRIES = 2;
 const terrainCanvasCache = new Map<string, HTMLCanvasElement>();
+const terrainTilesCache = new Map<string, TerrainTile[]>();
 
 /**
- * Drops all cached offscreen terrain canvases (used on GPU context loss/restore).
+ * Drops all cached offscreen terrain canvases and tiles (used on GPU context loss/restore).
  */
 export function clearTerrainCanvasCache(): void {
   for (const canvas of terrainCanvasCache.values()) {
     releaseCanvas(canvas);
   }
   terrainCanvasCache.clear();
+  for (const tiles of terrainTilesCache.values()) {
+    for (const tile of tiles) {
+      releaseCanvas(tile.canvas);
+    }
+  }
+  terrainTilesCache.clear();
 }
 
 /**
- * Returns a cached offscreen terrain canvas for this map & detail level,
- * building it once on first request and reusing it across screens (e.g. StartScreen -> Game).
+ * Returns a cached single offscreen terrain canvas (used for zoomed-out strategic view & StartScreen).
  */
 export function getCachedTerrainCanvas(
   hexes: Map<string, HexTile>,
@@ -1668,32 +1690,70 @@ export function getCachedTerrainCanvas(
 }
 
 /**
- * Bakes the entire continuous bread landscape once into an offscreen HTMLCanvasElement.
- * Layer order:
- *   1. Terrain base (unified wobbly silhouettes per terrain, distinct base colours)
- *   2. Terrain blending (6-10px feathered transitions, elevation shadows, dark wet rims)
- *   3. Terrain details (rich multi-layer per-hex textures, skipped in lowDetail strategic view)
- *   4. Faint dark hex grid (1px, 12% opacity, darker than terrain — never white)
+ * Returns a 2x2 grid of sub-1024px full-detail terrain tiles so mobile & desktop GPUs
+ * never exceed texture/clip-mask limits or drop close-up blits when zoomed in.
  */
-export function renderStaticTerrainCanvas(
-  hexes: Map<string, HexTile>,
-  options: TerrainRenderOptions = {}
-): HTMLCanvasElement {
-  const lowDetail = options.lowDetail ?? false;
-  const pixelScale = lowDetail ? STRATEGIC_TERRAIN_PIXEL_SCALE : TERRAIN_PIXEL_SCALE;
-  const canvasSize = lowDetail ? STRATEGIC_TERRAIN_CANVAS_SIZE : TERRAIN_CANVAS_SIZE;
-  const canvas = document.createElement('canvas');
-  canvas.width = canvasSize;
-  canvas.height = canvasSize;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return canvas;
+export function getCachedTerrainTiles(
+  hexes: Map<string, HexTile>
+): TerrainTile[] {
+  const cacheKey = computeTerrainSignature(hexes);
+  const existing = terrainTilesCache.get(cacheKey);
+  if (
+    existing &&
+    existing.length === 4 &&
+    existing.every((t) => t.canvas.width > 0 && t.canvas.height > 0)
+  ) {
+    terrainTilesCache.delete(cacheKey);
+    terrainTilesCache.set(cacheKey, existing);
+    return existing;
+  }
+  if (existing) {
+    for (const t of existing) releaseCanvas(t.canvas);
+    terrainTilesCache.delete(cacheKey);
+  }
 
+  const built = renderStaticTerrainTiles(hexes);
+  terrainTilesCache.set(cacheKey, built);
+  if (terrainTilesCache.size > MAX_TERRAIN_CACHE_ENTRIES) {
+    const oldestKey = terrainTilesCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      terrainTilesCache.delete(oldestKey);
+    }
+  }
+  return built;
+}
+
+function renderTerrainIntoContext(
+  ctx: CanvasRenderingContext2D,
+  hexes: Map<string, HexTile>,
+  lowDetail: boolean,
+  pixelScale: number,
+  padMinX: number,
+  padMinY: number,
+  padMaxX: number,
+  padMaxY: number
+): void {
   const size = CONFIG.hexSize;
-  const allHexes = Array.from(hexes.values());
+  const filterPad = size * 3.0;
+  const cullMinX = padMinX - filterPad;
+  const cullMaxX = padMaxX + filterPad;
+  const cullMinY = padMinY - filterPad;
+  const cullMaxY = padMaxY + filterPad;
+
+  const regionHexes: HexTile[] = [];
+  let hasCounterOnMap = false;
+  for (const hex of hexes.values()) {
+    if (isCounterSurface(hex.terrain)) hasCounterOnMap = true;
+    const { x: cx, y: cy } = axialToPixel(hex.q, hex.r, size);
+    if (cx >= cullMinX && cx <= cullMaxX && cy >= cullMinY && cy <= cullMaxY) {
+      regionHexes.push(hex);
+    }
+  }
+  if (regionHexes.length === 0) return;
 
   ctx.save();
   ctx.scale(pixelScale, pixelScale);
-  ctx.translate(TERRAIN_WORLD_HALF, TERRAIN_WORLD_HALF);
+  ctx.translate(-padMinX, -padMinY);
 
   // Group hexes by terrain in clean painter order (Counter stone lowest -> food -> raised -> Crust)
   const terrainOrder: TerrainType[] = [
@@ -1712,15 +1772,15 @@ export function renderStaticTerrainCanvas(
 
   const groups = new Map<TerrainType, HexTile[]>();
   for (const t of terrainOrder) groups.set(t, []);
-  for (const hex of allHexes) {
+  for (const hex of regionHexes) {
     groups.get(hex.terrain)?.push(hex);
   }
 
   const counterHexes = groups.get('counter')!;
   const morselHexes = groups.get('morsel')!;
-  const hasCounter = counterHexes.length > 0 || morselHexes.length > 0;
+  const hasCounter = hasCounterOnMap;
   const islandHexes = hasCounter
-    ? allHexes.filter((h) => !isCounterSurface(h.terrain))
+    ? regionHexes.filter((h) => !isCounterSurface(h.terrain))
     : [];
 
   // 0. Whole board soft cast shadow onto the dark void (layered fills avoid heavy GPU shadowBlur buffers)
@@ -1734,7 +1794,7 @@ export function renderStaticTerrainCanvas(
     ctx.translate(layer.dx, layer.dy);
     ctx.fillStyle = `rgba(0, 0, 0, ${layer.alpha})`;
     ctx.beginPath();
-    for (const hex of allHexes) {
+    for (const hex of regionHexes) {
       appendWobblyHexSubpath(ctx, hex, hexes, (n) => n !== undefined, size, 4.5, layer.expand, 911);
     }
     ctx.fill();
@@ -1742,10 +1802,10 @@ export function renderStaticTerrainCanvas(
   }
 
   // 1. TERRAIN BASE — continuous unified wobbly shapes with distinct readable base colours
-  // Fill Counter pale stone (on counter maps) or warm Crumb (on Bread Slice) across the board first
+  // Outer board clip is closed right after terrain base & blending so Step 3 never stacks nested giant clips.
   ctx.save();
   ctx.beginPath();
-  for (const hex of allHexes) {
+  for (const hex of regionHexes) {
     appendWobblyHexSubpath(ctx, hex, hexes, (n) => n !== undefined, size, 4.5, 1, 911);
   }
   ctx.clip();
@@ -1762,10 +1822,10 @@ export function renderStaticTerrainCanvas(
   underlayGrad.addColorStop(1, TERRAIN_BASE_GRADIENTS[underlayKey][2]);
   ctx.fillStyle = underlayGrad;
   ctx.fillRect(
-    -TERRAIN_WORLD_HALF,
-    -TERRAIN_WORLD_HALF,
-    TERRAIN_WORLD_HALF * 2,
-    TERRAIN_WORLD_HALF * 2
+    padMinX,
+    padMinY,
+    padMaxX - padMinX,
+    padMaxY - padMinY
   );
 
   // On counter maps, paint faint stone speckles across all Counter & Morsel hexes before islands sit on top
@@ -1889,7 +1949,10 @@ export function renderStaticTerrainCanvas(
   }
 
   // 2. TERRAIN BLENDING — 6-10px feathered edges, elevation drop shadows, dark wet shoreline rims
-  drawTerrainBlendingAndRelief(ctx, allHexes, hexes, size, lowDetail);
+  drawTerrainBlendingAndRelief(ctx, regionHexes, hexes, size, lowDetail);
+
+  // End outer board clip BEFORE per-terrain detail clips so GPU never allocates stacked giant stencil masks
+  ctx.restore();
 
   // 3. TERRAIN DETAILS — rich per-hex multi-layer natural textures (omitted in lowDetail strategic view)
   if (!lowDetail) {
@@ -1908,7 +1971,7 @@ export function renderStaticTerrainCanvas(
           (n) => n !== undefined && n.terrain === terrain,
           size,
           6.2,
-          2.2,
+          0.9,
           911
         );
       }
@@ -1937,7 +2000,7 @@ export function renderStaticTerrainCanvas(
     }
 
     // Citric Etch broken crust shards on etched hexes
-    for (const hex of allHexes) {
+    for (const hex of regionHexes) {
       if (hex.etchedFromCrust && hex.terrain !== 'crust') {
         drawEtchedCrustHex(ctx, hex, size);
       }
@@ -1949,15 +2012,13 @@ export function renderStaticTerrainCanvas(
     drawMorselCrumb(ctx, hex, size, lowDetail);
   }
 
-  ctx.restore(); // end slice clip
-
   // 4. FAINT DARK HEX GRID — 1px, 12% opacity, darker than terrain (never white)
   ctx.save();
   ctx.strokeStyle = 'rgba(18, 12, 8, 0.12)';
   ctx.lineWidth = 1.0 / pixelScale;
   ctx.lineJoin = 'round';
   ctx.beginPath();
-  for (const hex of allHexes) {
+  for (const hex of regionHexes) {
     const { x: cx, y: cy } = axialToPixel(hex.q, hex.r, size);
     // Draw each shared edge cleanly once (edges 0, 1, 2) plus boundary edges (3, 4, 5 if no neighbor)
     for (let i = 0; i < 6; i++) {
@@ -1974,6 +2035,98 @@ export function renderStaticTerrainCanvas(
   ctx.restore();
 
   ctx.restore();
+}
+
+/**
+ * Bakes the full-detail bread landscape into a 2x2 grid of sub-1024px tiles
+ * (each tile ~978x978 px with 8 world-unit bleed padding for seamless zoomed blitting).
+ */
+export function renderStaticTerrainTiles(
+  hexes: Map<string, HexTile>
+): TerrainTile[] {
+  const pixelScale = TERRAIN_PIXEL_SCALE;
+  const pad = TERRAIN_TILE_PAD_WORLD;
+  const quadrants: ReadonlyArray<{
+    worldMinX: number;
+    worldMinY: number;
+    worldMaxX: number;
+    worldMaxY: number;
+  }> = [
+    { worldMinX: -TERRAIN_WORLD_HALF, worldMinY: -TERRAIN_WORLD_HALF, worldMaxX: 0, worldMaxY: 0 },
+    { worldMinX: 0, worldMinY: -TERRAIN_WORLD_HALF, worldMaxX: TERRAIN_WORLD_HALF, worldMaxY: 0 },
+    { worldMinX: -TERRAIN_WORLD_HALF, worldMinY: 0, worldMaxX: 0, worldMaxY: TERRAIN_WORLD_HALF },
+    { worldMinX: 0, worldMinY: 0, worldMaxX: TERRAIN_WORLD_HALF, worldMaxY: TERRAIN_WORLD_HALF },
+  ];
+
+  const tiles: TerrainTile[] = [];
+  for (const q of quadrants) {
+    const padMinX = q.worldMinX - pad;
+    const padMinY = q.worldMinY - pad;
+    const canvasW = Math.ceil((q.worldMaxX - q.worldMinX + pad * 2) * pixelScale);
+    const canvasH = Math.ceil((q.worldMaxY - q.worldMinY + pad * 2) * pixelScale);
+    const padMaxX = padMinX + canvasW / pixelScale;
+    const padMaxY = padMinY + canvasH / pixelScale;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = canvasW;
+    canvas.height = canvasH;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      renderTerrainIntoContext(
+        ctx,
+        hexes,
+        false,
+        pixelScale,
+        padMinX,
+        padMinY,
+        padMaxX,
+        padMaxY
+      );
+    }
+
+    tiles.push({
+      canvas,
+      worldMinX: q.worldMinX,
+      worldMinY: q.worldMinY,
+      worldMaxX: q.worldMaxX,
+      worldMaxY: q.worldMaxY,
+      padMinX,
+      padMinY,
+      padMaxX,
+      padMaxY,
+      pixelScale,
+    });
+  }
+  return tiles;
+}
+
+/**
+ * Bakes the entire continuous bread landscape once into a single offscreen HTMLCanvasElement.
+ * Used for the zoomed-out strategic layer (~952x952) and blurred StartScreen backdrop.
+ */
+export function renderStaticTerrainCanvas(
+  hexes: Map<string, HexTile>,
+  options: TerrainRenderOptions = {}
+): HTMLCanvasElement {
+  const lowDetail = options.lowDetail ?? false;
+  const pixelScale = lowDetail ? STRATEGIC_TERRAIN_PIXEL_SCALE : TERRAIN_PIXEL_SCALE;
+  const canvasSize = lowDetail ? STRATEGIC_TERRAIN_CANVAS_SIZE : TERRAIN_CANVAS_SIZE;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvasSize;
+  canvas.height = canvasSize;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return canvas;
+
+  renderTerrainIntoContext(
+    ctx,
+    hexes,
+    lowDetail,
+    pixelScale,
+    -TERRAIN_WORLD_HALF,
+    -TERRAIN_WORLD_HALF,
+    TERRAIN_WORLD_HALF,
+    TERRAIN_WORLD_HALF
+  );
   return canvas;
 }
 

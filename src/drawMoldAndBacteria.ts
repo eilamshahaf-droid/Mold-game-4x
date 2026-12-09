@@ -2883,9 +2883,6 @@ export function drawAntibioticHalos(
   const playerHasSurge = playerTraits.includes('antibiotic_surge');
   const rivalHasHalo = rivalTraits.includes('antibiotic_halo');
   const rivalHasSurge = rivalTraits.includes('antibiotic_surge');
-  if (!playerHasHalo && !playerHasSurge && !rivalHasHalo && !rivalHasSurge) {
-    return;
-  }
 
   const size = CONFIG.hexSize;
 
@@ -2896,7 +2893,9 @@ export function drawAntibioticHalos(
 
     const hasHalo = hex.owner === 'player' ? playerHasHalo : rivalHasHalo;
     const hasSurge = hex.owner === 'player' ? playerHasSurge : rivalHasSurge;
-    if (!hasHalo && !hasSurge) continue;
+    // Always show the clear ring around Brushes (radius 1 -> radius 2 with Antibiotic Halo);
+    // show Capital ring once Antibiotic Halo or Antibiotic Surge is owned.
+    if (hex.isCapital && !hasHalo && !hasSurge) continue;
 
     const effectiveRange = hasHalo
       ? CONFIG.antibioticHaloRange
@@ -3492,15 +3491,19 @@ export function drawEvolutionPulses(
       ctx.fill();
     }
 
-    // 2. Soft expanding luminous wavefront ring radiating from the Capital
-    ctx.strokeStyle = `rgba(${pal.rimSheenRgb}, ${(fadeOut * 0.72).toFixed(3)})`;
-    ctx.lineWidth = 4.5 * (0.4 + 0.6 * fadeOut);
-    ctx.shadowColor = pal.rimShadowColor;
-    ctx.shadowBlur = 18;
+    // 2. Soft expanding luminous wavefront ring radiating from the Capital (layered strokes avoid GPU shadowBlur buffers)
+    const ringR = Math.max(8, waveRadius);
+    ctx.strokeStyle = `rgba(${pal.rimOuterRgb}, ${(fadeOut * 0.28).toFixed(3)})`;
+    ctx.lineWidth = 13 * (0.4 + 0.6 * fadeOut);
     ctx.beginPath();
-    ctx.arc(capPos.x, capPos.y, Math.max(8, waveRadius), 0, Math.PI * 2);
+    ctx.arc(capPos.x, capPos.y, ringR, 0, Math.PI * 2);
     ctx.stroke();
-    ctx.shadowBlur = 0;
+
+    ctx.strokeStyle = `rgba(${pal.rimSheenRgb}, ${(fadeOut * 0.76).toFixed(3)})`;
+    ctx.lineWidth = 4.2 * (0.4 + 0.6 * fadeOut);
+    ctx.beginPath();
+    ctx.arc(capPos.x, capPos.y, ringR, 0, Math.PI * 2);
+    ctx.stroke();
   }
   ctx.restore();
 }
@@ -4579,6 +4582,20 @@ export function drawYeastCell(
   ctx.textBaseline = 'middle';
   ctx.fillStyle = isDry ? '#bae6fd' : '#fef6d8';
   ctx.fillText(tagText, mainX, tagY + 0.4);
+
+  // Show HP pips underneath the yeast cell (matching swarms)
+  const yeastHp = typeof cell.hp === 'number' ? cell.hp : CONFIG.yeastMaxHp;
+  const yeastMaxHp =
+    typeof cell.maxHp === 'number' ? cell.maxHp : CONFIG.yeastMaxHp;
+  drawHpPips(
+    ctx,
+    mainX,
+    mainY + ry + size * 0.2,
+    yeastHp,
+    yeastMaxHp,
+    isDry ? CONFIG.colors.yeastDryRing : CONFIG.colors.yeastFill,
+    size
+  );
 
   ctx.restore();
 }

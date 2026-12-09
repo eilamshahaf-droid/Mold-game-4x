@@ -150,6 +150,7 @@ export type PlaytestEventType =
   | 'ferment'
   | 'yeast'
   | 'yeast_placed'
+  | 'yeast_attacked'
   | 'yeast_killed'
   | 'yeast_starved'
   | 'conquest_blocked'
@@ -188,6 +189,9 @@ export interface PlaytestEvent {
   sporesGained?: number;
   strain?: YeastStrain;
   by?: 'player' | 'rival' | 'brush' | 'conquest';
+  how?: 'attack' | 'brush' | 'starved' | 'conquest';
+  damage?: number;
+  hpLeft?: number;
   reason?: string;
   support?: number;
   needed?: number;
@@ -1119,6 +1123,36 @@ export function diffGameStatesForEvents(
       ? new Set((after.lastBrushKilledYeast ?? []).map((item) => item.key))
       : new Set<string>();
 
+  // Detect yeast damaged (but surviving) by direct attack or Brush
+  for (const [id, by] of beforeYeastById.entries()) {
+    const ay = afterYeastById.get(id);
+    if (!ay) continue;
+    if (ay.hp < by.hp) {
+      const dmg = by.hp - ay.hp;
+      const tile = after.hexes.get(by.key);
+      if (actorSide === 'player' || actorSide === 'rival') {
+        events.push({
+          turn,
+          side: actorSide,
+          type: 'yeast_attacked',
+          by: actorSide,
+          key: by.key,
+          damage: dmg,
+          hpLeft: ay.hp,
+          strain: by.strain,
+          detail: `${by.strain} (${ay.hp}/${ay.maxHp} HP)`,
+          terrain: tile?.terrain,
+          resourcesSpent: spentFor(actorSide),
+          ...(actorSide === 'player' && msSinceTurnStart !== undefined
+            ? { msSinceTurnStart }
+            : {}),
+          ...(actorSide === 'rival' ? { aiReasoning: attachReasoningOnce() } : {}),
+        });
+        primaryActionEmitted = true;
+      }
+    }
+  }
+
   for (const [id, by] of beforeYeastById.entries()) {
     if (afterYeastById.has(id)) continue;
     const tile = after.hexes.get(by.key);
@@ -1128,6 +1162,18 @@ export function diffGameStatesForEvents(
       (by.owner === 'rival' && rivalStarvedKeys.has(by.key));
 
     if (wasStarved) {
+      events.push({
+        turn,
+        side: by.owner,
+        type: 'yeast_killed',
+        by: by.owner,
+        key: by.key,
+        how: 'starved',
+        strain: by.strain,
+        detail: by.strain,
+        terrain: tile?.terrain,
+        resourcesSpent: zeroSpent,
+      });
       events.push({
         turn,
         side: by.owner,
@@ -1147,8 +1193,9 @@ export function diffGameStatesForEvents(
         turn,
         side: killerSide,
         type: 'yeast_killed',
-        by: 'brush',
+        by: killerSide,
         key: by.key,
+        how: 'brush',
         strain: by.strain,
         detail: by.strain,
         terrain: tile?.terrain,
@@ -1165,6 +1212,7 @@ export function diffGameStatesForEvents(
         type: 'yeast_killed',
         by: 'conquest',
         key: by.key,
+        how: 'conquest',
         strain: by.strain,
         detail: by.strain,
         terrain: tile.terrain,
@@ -1174,20 +1222,36 @@ export function diffGameStatesForEvents(
     }
 
     if (actorSide === 'player' || actorSide === 'rival') {
+      const spent = spentFor(actorSide);
+      const reasoning = actorSide === 'rival' ? attachReasoningOnce() : undefined;
+      events.push({
+        turn,
+        side: actorSide,
+        type: 'yeast_attacked',
+        by: actorSide,
+        key: by.key,
+        damage: by.hp,
+        hpLeft: 0,
+        strain: by.strain,
+        detail: `${by.strain} (0/${by.maxHp} HP)`,
+        terrain: tile?.terrain,
+        resourcesSpent: spent,
+        ...(actorSide === 'player' && msSinceTurnStart !== undefined
+          ? { msSinceTurnStart }
+          : {}),
+        ...(reasoning ? { aiReasoning: reasoning } : {}),
+      });
       events.push({
         turn,
         side: actorSide,
         type: 'yeast_killed',
         by: actorSide,
         key: by.key,
+        how: 'attack',
         strain: by.strain,
         detail: by.strain,
         terrain: tile?.terrain,
-        resourcesSpent: spentFor(actorSide),
-        ...(actorSide === 'player' && msSinceTurnStart !== undefined
-          ? { msSinceTurnStart }
-          : {}),
-        ...(actorSide === 'rival' ? { aiReasoning: attachReasoningOnce() } : {}),
+        resourcesSpent: zeroSpent,
       });
       primaryActionEmitted = true;
     }
