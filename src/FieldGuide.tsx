@@ -10,8 +10,8 @@ import {
   MapTypeId,
   MoldId,
   ResourceYield,
-  TIER1_TRAIT_ORDER,
-  TIER2_TRAIT_ORDER,
+  TRAIT_PATHS,
+  TRAIT_PATH_ORDER,
   TerrainType,
   YeastCell,
   getMapTypeDefinition,
@@ -397,13 +397,13 @@ export const FieldGuide: React.FC<FieldGuideProps> = ({
     if (terrain === 'jam_sea') {
       return {
         gives: `${formatYieldList(CONFIG.glycerolJamSeaYield)} (with trait)`,
-        requirement: `Needs ${CONFIG.traits.glycerol_core.name} trait`,
+        requirement: `Needs ${CONFIG.traits.osmotolerance.name} trait`,
       };
     }
     if (terrain === 'salt_field') {
       return {
         gives: `${formatYieldList(CONFIG.saltPumpSaltFieldYield)} (with trait)`,
-        requirement: `Needs ${CONFIG.traits.salt_pump.name} trait`,
+        requirement: `Needs ${CONFIG.traits.osmotolerance.name} trait`,
       };
     }
     if (terrain === 'burnt_lands') {
@@ -737,57 +737,68 @@ export const FieldGuide: React.FC<FieldGuideProps> = ({
           {activeTab === 'evolution' && (
             <div className="flex flex-col gap-4">
               <div className="rounded-xl border border-white/10 bg-[#111622] p-4 text-sm leading-relaxed text-slate-300">
-                Spend Spores on traits. Each trait has a price, and becomes half price
-                when you meet its condition (shown on the card). Tier 2 opens after you
-                own{' '}
+                Spend Spores along four biological paths. Every trait becomes
+                half price when you meet its condition. Tier 2 in a path opens
+                once you own{' '}
                 <span className="font-mono font-semibold text-white">
-                  {CONFIG.tier2UnlockCount}
+                  {CONFIG.tier2UnlockPerPath}
                 </span>{' '}
-                traits.
+                Tier 1 traits from that path, and you can choose only{' '}
+                <strong className="text-white">one</strong> Tier 2 trait per
+                path.
               </div>
 
-              {[
-                { label: 'Tier 1 Traits', ids: TIER1_TRAIT_ORDER },
-                {
-                  label: `Tier 2 Traits (unlocks at ${CONFIG.tier2UnlockCount} traits)`,
-                  ids: TIER2_TRAIT_ORDER,
-                },
-              ].map((group) => (
-                <div key={group.label} className="flex flex-col gap-2">
-                  <h3 className="px-0.5 text-xs font-bold uppercase tracking-wider text-slate-400">
-                    {group.label}
-                  </h3>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    {group.ids.map((traitId) => {
-                      const def = CONFIG.traits[traitId];
-                      const halfPrice = Math.floor(
-                        def.baseCost / CONFIG.traitHalfPriceDivisor
-                      );
-                      return (
-                        <div
-                          key={traitId}
-                          className="flex flex-col gap-1 rounded-xl border border-white/10 bg-[#111622] p-3"
-                        >
-                          <div className="flex items-baseline justify-between gap-2">
-                            <span className="text-sm font-bold text-white">
-                              {def.name}
-                            </span>
-                            <span className="font-mono text-[11px] font-semibold text-teal-300">
-                              {def.baseCost} ({halfPrice} half)
-                            </span>
+              {TRAIT_PATH_ORDER.map((pathId) => {
+                const pathDef = TRAIT_PATHS[pathId];
+                const ids = [...pathDef.tier1, ...pathDef.tier2];
+                return (
+                  <div key={pathId} className="flex flex-col gap-2">
+                    <div className="flex items-baseline justify-between px-0.5">
+                      <h3
+                        className="text-xs font-bold uppercase tracking-wider"
+                        style={{ color: pathDef.color }}
+                      >
+                        {pathDef.name}
+                      </h3>
+                      <span className="text-[11px] text-slate-400">
+                        {pathDef.subtitle}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {ids.map((traitId) => {
+                        const def = CONFIG.traits[traitId];
+                        const halfPrice = Math.floor(
+                          def.baseCost / CONFIG.traitHalfPriceDivisor
+                        );
+                        return (
+                          <div
+                            key={traitId}
+                            className="flex flex-col gap-1 rounded-xl border border-white/10 bg-[#111622] p-3"
+                          >
+                            <div className="flex items-baseline justify-between gap-2">
+                              <span className="text-sm font-bold text-white">
+                                {def.name}{' '}
+                                <span className="font-mono text-[10px] font-medium text-slate-400">
+                                  T{def.tier}
+                                </span>
+                              </span>
+                              <span className="font-mono text-[11px] font-semibold text-teal-300">
+                                {def.baseCost} ({halfPrice} half)
+                              </span>
+                            </div>
+                            <p className="text-xs leading-snug text-slate-200">
+                              {def.effectText}
+                            </p>
+                            <p className="mt-0.5 text-[11px] text-slate-400">
+                              Half price when: {def.adaptConditionLabel}
+                            </p>
                           </div>
-                          <p className="text-xs leading-snug text-slate-200">
-                            {def.effectText}
-                          </p>
-                          <p className="mt-0.5 text-[11px] text-slate-400">
-                            Half price when: {def.adaptConditionLabel}
-                          </p>
-                        </div>
-                      );
-                    })}
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
 
@@ -801,11 +812,15 @@ export const FieldGuide: React.FC<FieldGuideProps> = ({
                   <p className="mt-1.5 text-sm leading-relaxed text-slate-300">
                     Place Yeast on your border ({CONFIG.yeastSpreadCost} Sugar,{' '}
                     {CONFIG.yeastUpkeepCost} Sugar/turn upkeep, max{' '}
-                    {CONFIG.yeastMaxAlive} alive). <strong className="text-rose-300">Leech</strong>{' '}
-                    halves enemy yields and reduces conquest margin by 2/3/4 (stacks up to 3).{' '}
-                    <strong className="text-sky-300">Dry</strong> (Osmotic Yeast trait) drains{' '}
-                    {CONFIG.yeastDryDrain} Moisture per adjacent enemy hex each turn. Destroy
-                    enemy Yeast touching your colony for {CONFIG.yeastKillCost} Sugar.
+                    {CONFIG.yeastMaxAlive} alive, or 4 with Dimorphic Switch).{' '}
+                    <strong className="text-rose-300">Leech</strong> halves
+                    enemy yields and reduces conquest margin by 2/3/4 (up to 4
+                    stacks with Killer Yeast).{' '}
+                    <strong className="text-sky-300">Dry</strong> (Osmotic Yeast
+                    trait) drains {CONFIG.yeastDryDrain} Moisture per adjacent
+                    enemy hex each turn. Destroy enemy Yeast touching your
+                    colony for {CONFIG.yeastKillCost} Sugar (
+                    {CONFIG.killerYeastKillCost} with Killer Yeast).
                   </p>
                 </div>
               </div>

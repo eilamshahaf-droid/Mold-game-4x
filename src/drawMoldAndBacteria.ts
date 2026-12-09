@@ -1724,10 +1724,59 @@ export function drawFuzzyMoldHex(
   // 7. Terrain-specific & border evolved trait visuals
   if (hex.terrain === 'crumb' && traits.includes('amylase_burst')) {
     drawAmylaseGoldVeins(ctx, hex, size, radiusScale, growth);
-  } else if (hex.terrain === 'jam_sea' && traits.includes('glycerol_core')) {
+  } else if (hex.terrain === 'jam_sea' && traits.includes('osmotolerance')) {
     drawGlycerolJellyDroplets(ctx, hex, size, radiusScale, growth);
-  } else if (hex.terrain === 'salt_field' && traits.includes('salt_pump')) {
+    // Glossy specular glaze over Jam Sea
+    ctx.save();
+    ctx.fillStyle = 'rgba(255, 240, 248, 0.14)';
+    ctx.beginPath();
+    ctx.ellipse(
+      cx - size * 0.16,
+      cy - size * 0.18,
+      size * 0.36 * growth,
+      size * 0.18 * growth,
+      -0.45,
+      0,
+      Math.PI * 2
+    );
+    ctx.fill();
+    ctx.restore();
+  } else if (hex.terrain === 'salt_field' && traits.includes('osmotolerance')) {
     drawSaltCrystalTips(ctx, hex, size, radiusScale, growth);
+    // Glossy crystalline sheen over Salt Field
+    ctx.save();
+    ctx.fillStyle = 'rgba(224, 248, 255, 0.16)';
+    ctx.beginPath();
+    ctx.ellipse(
+      cx - size * 0.14,
+      cy - size * 0.16,
+      size * 0.34 * growth,
+      size * 0.16 * growth,
+      -0.4,
+      0,
+      Math.PI * 2
+    );
+    ctx.fill();
+    ctx.restore();
+  }
+
+  if (hex.etchedFromCrust && traits.includes('citric_etch')) {
+    // Etched acid pits along formerly Crust hex
+    ctx.save();
+    const etchRng = createFeatureRng(hashHexSeed(hex, 8821));
+    ctx.strokeStyle = 'rgba(253, 224, 71, 0.45)';
+    ctx.fillStyle = 'rgba(254, 249, 195, 0.25)';
+    ctx.lineWidth = 1.0;
+    for (let b = 0; b < 5; b++) {
+      const ang = etchRng() * Math.PI * 2;
+      const dist = size * (0.28 + etchRng() * 0.34) * growth;
+      const br = size * (0.045 + etchRng() * 0.04);
+      ctx.beginPath();
+      ctx.arc(cx + Math.cos(ang) * dist, cy + Math.sin(ang) * dist, br, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   if (isFrontier && traits.includes('mycotoxin')) {
@@ -2899,16 +2948,22 @@ export function drawAntibioticHalos(
     ctx.arc(pos.x, pos.y, r, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Antibiotic Surge: subtle inner range ring
+    // Antibiotic Surge: brighter pulsing clear rings
     if (hasSurge) {
       const surgeWave = reducedMotion
-        ? 0.5
-        : 0.5 + 0.5 * Math.sin(now * 0.0036 + phase + 0.8);
-      const innerR = r * 0.78;
-      ctx.strokeStyle = `rgba(${pal.rimSheenRgb}, ${(0.16 + surgeWave * 0.12).toFixed(3)})`;
-      ctx.lineWidth = Math.max(1.1, 1.5 / camScale);
+        ? 0.6
+        : 0.5 + 0.5 * Math.sin(now * 0.0044 + phase + 0.8);
+      const innerR = r * 0.8;
+      ctx.strokeStyle = `rgba(${pal.rimSheenRgb}, ${(0.28 + surgeWave * 0.22).toFixed(3)})`;
+      ctx.lineWidth = Math.max(1.4, 2.0 / camScale);
       ctx.beginPath();
       ctx.arc(pos.x, pos.y, innerR, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = `rgba(255, 255, 255, ${(0.18 + surgeWave * 0.22).toFixed(3)})`;
+      ctx.lineWidth = Math.max(1.1, 1.5 / camScale);
+      ctx.beginPath();
+      ctx.arc(pos.x, pos.y, r * (0.94 + surgeWave * 0.04), 0, Math.PI * 2);
       ctx.stroke();
     }
   }
@@ -3064,37 +3119,304 @@ export function drawInvasiveHyphaeThreads(
         const ctrlX = bx + dirX * reach * 0.52 + perpX * bend * 0.35;
         const ctrlY = by + dirY * reach * 0.52 + perpY * bend * 0.35;
 
-        // Sharp dark contrast outline so invasive fingers read clearly over enemy territory
-        ctx.strokeStyle = 'rgba(6, 8, 12, 0.72)';
-        ctx.lineWidth = 3.8;
+        // Dark vein pushing across into enemy hexes
+        ctx.strokeStyle = 'rgba(6, 7, 11, 0.86)';
+        ctx.lineWidth = 4.2;
         ctx.beginPath();
         ctx.moveTo(bx, by);
         ctx.quadraticCurveTo(ctrlX, ctrlY, tipX, tipY);
         ctx.stroke();
 
-        // Colony-coloured invasive stalk
-        ctx.strokeStyle = `rgba(${pal.rimOuterRgb}, 0.95)`;
-        ctx.lineWidth = 2.1;
+        // Deep dark-tinted colony vein core
+        ctx.strokeStyle = `rgba(${pal.rimOuterRgb}, 0.88)`;
+        ctx.lineWidth = 1.9;
+        ctx.stroke();
+
+        ctx.strokeStyle = 'rgba(12, 10, 18, 0.65)';
+        ctx.lineWidth = 1.0;
         ctx.stroke();
 
         // Sharp pale-bright spear tip
-        const spearStartX = bx + dirX * reach * 0.55 + perpX * bend * 0.5;
-        const spearStartY = by + dirY * reach * 0.55 + perpY * bend * 0.5;
-        ctx.strokeStyle = `rgba(${pal.rimSheenRgb}, 0.96)`;
-        ctx.lineWidth = 1.1;
+        const spearStartX = bx + dirX * reach * 0.6 + perpX * bend * 0.5;
+        const spearStartY = by + dirY * reach * 0.6 + perpY * bend * 0.5;
+        ctx.strokeStyle = `rgba(${pal.rimSheenRgb}, 0.94)`;
+        ctx.lineWidth = 1.05;
         ctx.beginPath();
         ctx.moveTo(spearStartX, spearStartY);
         ctx.lineTo(tipX, tipY);
         ctx.stroke();
 
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
         ctx.beginPath();
-        ctx.arc(tipX, tipY, 1.25, 0, Math.PI * 2);
+        ctx.arc(tipX, tipY, 1.2, 0, Math.PI * 2);
         ctx.fill();
       }
     }
   }
 
+  ctx.restore();
+}
+
+/**
+ * Draws biological map effects for Apical Growth (glowing thread tips pointing toward enemy),
+ * Fairy Ring (soft ring of tiny fruiting mushrooms around the outer border), and
+ * Citric Etch (bubbling etched crust edges adjacent to the colony).
+ */
+export function drawTraitMapEffects(
+  ctx: CanvasRenderingContext2D,
+  hexes: Map<string, HexTile>,
+  playerTraits: readonly TraitId[],
+  rivalTraits: readonly TraitId[],
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+  now: number,
+  reducedMotion: boolean,
+  playerMold: MoldId = 'penicillium',
+  rivalMold: MoldId = 'neurospora'
+): void {
+  const playerHasApical = playerTraits.includes('apical_growth');
+  const rivalHasApical = rivalTraits.includes('apical_growth');
+  const playerHasFairy = playerTraits.includes('fairy_ring');
+  const rivalHasFairy = rivalTraits.includes('fairy_ring');
+  const playerHasCitric = playerTraits.includes('citric_etch');
+  const rivalHasCitric = rivalTraits.includes('citric_etch');
+
+  if (
+    !playerHasApical &&
+    !rivalHasApical &&
+    !playerHasFairy &&
+    !rivalHasFairy &&
+    !playerHasCitric &&
+    !rivalHasCitric
+  ) {
+    return;
+  }
+
+  const size = CONFIG.hexSize;
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  for (const hex of hexes.values()) {
+    if (hex.owner === null) continue;
+    const isPlayer = hex.owner === 'player';
+    const hasApical = isPlayer ? playerHasApical : rivalHasApical;
+    const hasFairy = isPlayer ? playerHasFairy : rivalHasFairy;
+    const hasCitric = isPlayer ? playerHasCitric : rivalHasCitric;
+    if (!hasApical && !hasFairy && !hasCitric) continue;
+
+    const { x: hx, y: hy } = axialToPixel(hex.q, hex.r, size);
+    if (hx < minX || hx > maxX || hy < minY || hy > maxY) continue;
+
+    const enemy: ColonyId = isPlayer ? 'rival' : 'player';
+    const mold = isPlayer ? playerMold : rivalMold;
+    const pal = MOLD_PALETTES[mold];
+
+    for (let i = 0; i < 6; i++) {
+      const dir = HEX_DIRECTIONS[i];
+      const nb = hexes.get(hexKey(hex.q + dir.q, hex.r + dir.r));
+      const c1 = UNIT_CORNERS[i];
+      const c2 = UNIT_CORNERS[(i + 1) % 6];
+      const p1x = hx + c1.x * size;
+      const p1y = hy + c1.y * size;
+      const p2x = hx + c2.x * size;
+      const p2y = hy + c2.y * size;
+      const midX = (p1x + p2x) * 0.5;
+      const midY = (p1y + p2y) * 0.5;
+      const outDx = midX - hx;
+      const outDy = midY - hy;
+      const outLen = Math.hypot(outDx, outDy) || 1;
+      const dirX = outDx / outLen;
+      const dirY = outDy / outLen;
+
+      // 1) Apical Growth: thin glowing thread tips pointing from border toward enemy
+      if (hasApical && nb && nb.owner === enemy) {
+        const pulse = reducedMotion
+          ? 0.75
+          : 0.55 + 0.45 * Math.sin(now * 0.0052 + hex.q * 1.1 + hex.r * 1.7 + i);
+        for (let k = 0; k < 3; k++) {
+          const t = 0.24 + k * 0.26;
+          const bx = p1x + (p2x - p1x) * t - dirX * 2.5;
+          const by = p1y + (p2y - p1y) * t - dirY * 2.5;
+          const len = size * (0.22 + 0.08 * pulse);
+          const tx = bx + dirX * len;
+          const ty = by + dirY * len;
+
+          ctx.strokeStyle = `rgba(${pal.rimSheenRgb}, ${(0.45 + 0.4 * pulse).toFixed(3)})`;
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.moveTo(bx, by);
+          ctx.lineTo(tx, ty);
+          ctx.stroke();
+
+          // Luminous apical tip bead
+          ctx.fillStyle = `rgba(255, 255, 240, ${(0.72 + 0.28 * pulse).toFixed(3)})`;
+          ctx.beginPath();
+          ctx.arc(tx, ty, 1.9, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      // 2) Fairy Ring: soft ring of small mushroom fruiting bodies along outer border
+      if (hasFairy && (!nb || nb.owner !== hex.owner)) {
+        const rng = createFeatureRng(hashHexSeed(hex, 4711 + i * 31));
+        const mushCount = 2;
+        for (let m = 0; m < mushCount; m++) {
+          const t = 0.28 + m * 0.44 + (rng() - 0.5) * 0.1;
+          const mx = p1x + (p2x - p1x) * t - dirX * (size * 0.06);
+          const my = p1y + (p2y - p1y) * t - dirY * (size * 0.06);
+          const capR = size * (0.075 + rng() * 0.025);
+          const stemH = capR * 1.25;
+
+          // Tiny pale stem
+          ctx.strokeStyle = 'rgba(241, 245, 249, 0.82)';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(mx, my + stemH * 0.45);
+          ctx.lineTo(mx, my - stemH * 0.35);
+          ctx.stroke();
+
+          // Soft mushroom cap
+          ctx.fillStyle = `rgba(${pal.rimSheenRgb}, 0.9)`;
+          ctx.strokeStyle = 'rgba(11, 13, 18, 0.72)';
+          ctx.lineWidth = 1.0;
+          ctx.beginPath();
+          ctx.arc(mx, my - stemH * 0.35, capR, Math.PI, 0);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
+
+      // 3) Citric Etch: bubbling acidic fizz along adjacent Crust edges
+      if (hasCitric && nb && nb.terrain === 'crust') {
+        const fizzPhase = reducedMotion
+          ? 0.5
+          : ((now * 0.0022 + hex.q * 0.7 + hex.r * 1.3 + i * 0.4) % 1);
+        for (let b = 0; b < 3; b++) {
+          const t = 0.2 + b * 0.3;
+          const localPhase = (fizzPhase + b * 0.33) % 1;
+          const bx = p1x + (p2x - p1x) * t + dirX * (size * 0.06 * localPhase);
+          const by = p1y + (p2y - p1y) * t + dirY * (size * 0.06 * localPhase);
+          const br = size * (0.045 + 0.03 * Math.sin(localPhase * Math.PI));
+          ctx.fillStyle = `rgba(253, 224, 71, ${(0.35 + 0.45 * (1 - localPhase)).toFixed(3)})`;
+          ctx.strokeStyle = 'rgba(254, 249, 195, 0.8)';
+          ctx.lineWidth = 0.8;
+          ctx.beginPath();
+          ctx.arc(bx, by, br, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
+    }
+  }
+
+  ctx.restore();
+}
+
+export interface FermentBubbleBurst {
+  colony: ColonyId;
+  startTime: number;
+}
+
+/**
+ * Ferment trait visual: gentle simmer bubbles on the Capital while owned,
+ * and a vivid rising burst of golden-rose effervescent bubbles whenever Ferment is activated.
+ */
+export function drawFermentBubbles(
+  ctx: CanvasRenderingContext2D,
+  hexes: Map<string, HexTile>,
+  playerTraits: readonly TraitId[],
+  rivalTraits: readonly TraitId[],
+  playerCapitalCoord: AxialCoord,
+  rivalCapitalCoord: AxialCoord,
+  bursts: FermentBubbleBurst[],
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+  now: number,
+  reducedMotion: boolean
+): void {
+  const size = CONFIG.hexSize;
+  const BURST_MS = 1400;
+
+  ctx.save();
+  // Ambient soft bubbles on Capital when Ferment is owned
+  const colonies: Array<{ colony: ColonyId; coord: AxialCoord; has: boolean }> = [
+    {
+      colony: 'player',
+      coord: playerCapitalCoord,
+      has: playerTraits.includes('ferment'),
+    },
+    {
+      colony: 'rival',
+      coord: rivalCapitalCoord,
+      has: rivalTraits.includes('ferment'),
+    },
+  ];
+  for (const item of colonies) {
+    if (!item.has) continue;
+    const capHex = hexes.get(hexKey(item.coord.q, item.coord.r));
+    if (!capHex || capHex.owner !== item.colony) continue;
+    const pos = axialToPixel(item.coord.q, item.coord.r, size);
+    if (pos.x < minX || pos.x > maxX || pos.y < minY || pos.y > maxY) continue;
+
+    for (let b = 0; b < 4; b++) {
+      const cycle = reducedMotion ? 0.45 : ((now * 0.00055 + b * 0.25) % 1);
+      const bx =
+        pos.x +
+        Math.sin(b * 2.1 + cycle * 4.5) * size * 0.22 +
+        (b - 1.5) * size * 0.09;
+      const by = pos.y - size * 0.1 - cycle * size * 0.72;
+      const br = size * (0.055 + (1 - cycle) * 0.04);
+      const alpha = Math.sin(cycle * Math.PI) * 0.65;
+
+      ctx.fillStyle = `rgba(251, 191, 36, ${(alpha * 0.35).toFixed(3)})`;
+      ctx.strokeStyle = `rgba(254, 240, 138, ${alpha.toFixed(3)})`;
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.arc(bx, by, br, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+
+  // Active burst bubbles when Ferment is triggered
+  for (let i = bursts.length - 1; i >= 0; i--) {
+    const burst = bursts[i];
+    const elapsed = now - burst.startTime;
+    if (reducedMotion || elapsed >= BURST_MS) {
+      bursts.splice(i, 1);
+      continue;
+    }
+    const t = Math.max(0, elapsed / BURST_MS);
+    const coord =
+      burst.colony === 'player' ? playerCapitalCoord : rivalCapitalCoord;
+    const pos = axialToPixel(coord.q, coord.r, size);
+    if (pos.x < minX || pos.x > maxX || pos.y < minY || pos.y > maxY) continue;
+
+    for (let b = 0; b < 10; b++) {
+      const localT = Math.max(0, Math.min(1, t * 1.25 - (b % 4) * 0.08));
+      if (localT <= 0) continue;
+      const spread = ((b % 5) - 2) * size * 0.16;
+      const wobble = Math.sin(localT * 6 + b * 1.4) * size * 0.08;
+      const bx = pos.x + spread + wobble;
+      const by = pos.y - size * 0.08 - localT * size * 1.35;
+      const br = size * (0.07 + (1 - localT) * 0.07);
+      const alpha = Math.sin(localT * Math.PI) * 0.92;
+
+      ctx.fillStyle = `rgba(253, 224, 71, ${(alpha * 0.42).toFixed(3)})`;
+      ctx.strokeStyle = `rgba(255, 251, 235, ${alpha.toFixed(3)})`;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(bx, by, br, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
   ctx.restore();
 }
 
@@ -4051,10 +4373,13 @@ export function drawYeastCell(
   size: number,
   ownerMold: MoldId,
   now: number,
-  prefersReducedMotion: boolean
+  prefersReducedMotion: boolean,
+  ownerTraits: readonly TraitId[] = []
 ): void {
   const ownerColor = CONFIG.molds[ownerMold].color;
   const isDry = cell.strain === 'dry';
+  const hasDimorphic = ownerTraits.includes('dimorphic_switch');
+  const hasKiller = ownerTraits.includes('killer_yeast');
 
   const bob = prefersReducedMotion
     ? 0
@@ -4079,6 +4404,32 @@ export function drawYeastCell(
   ctx.beginPath();
   ctx.ellipse(budX + size * 0.08, budY + budR * 0.95, budR * 0.96, budR * 0.6, 0.1, 0, Math.PI * 2);
   ctx.fill();
+
+  // Dimorphic Switch visual: yeast cells occasionally stretch into a short filamentous hyphal thread
+  if (hasDimorphic) {
+    const phase = cell.q * 1.3 + cell.r * 2.1;
+    const stretch = prefersReducedMotion
+      ? 0.75
+      : Math.max(0.25, 0.5 + 0.5 * Math.sin(now * 0.0028 + phase));
+    const tailAngle = -0.35 + ((cell.q + cell.r) % 3) * 0.45;
+    const tailLen = size * (0.28 + 0.22 * stretch);
+    const tx = mainX + Math.cos(tailAngle) * tailLen;
+    const ty = mainY + Math.sin(tailAngle) * tailLen;
+    const ctrlX = mainX + Math.cos(tailAngle + 0.22) * (tailLen * 0.55);
+    const ctrlY = mainY + Math.sin(tailAngle + 0.22) * (tailLen * 0.55);
+
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = 'rgba(11, 13, 18, 0.78)';
+    ctx.lineWidth = Math.max(3.6, size * 0.11);
+    ctx.beginPath();
+    ctx.moveTo(mainX, mainY);
+    ctx.quadraticCurveTo(ctrlX, ctrlY, tx, ty);
+    ctx.stroke();
+
+    ctx.strokeStyle = isDry ? '#e0f2fe' : '#fef3c7';
+    ctx.lineWidth = Math.max(2.0, size * 0.062);
+    ctx.stroke();
+  }
 
   // Strain pulsing ring (red for Leech, icy sky-blue for Dry)
   const ringPulse = prefersReducedMotion ? 1 : 0.94 + 0.06 * Math.sin(now * 0.006);
@@ -4115,7 +4466,7 @@ export function drawYeastCell(
   ctx.arc(budX, budY, budR, 0, Math.PI * 2);
   ctx.stroke();
 
-  // Soft 3D main blob (warm cream for Leech, frost-blue for Dry)
+  // Soft 3D main blob (warm cream for Leech, pale crystalline frost for Dry)
   const mainGrad = ctx.createRadialGradient(
     mainX - rx * 0.34,
     mainY - ry * 0.36,
@@ -4125,10 +4476,10 @@ export function drawYeastCell(
     rx * 1.18
   );
   if (isDry) {
-    mainGrad.addColorStop(0, '#f0f9ff');
-    mainGrad.addColorStop(0.45, CONFIG.colors.yeastDryFill);
-    mainGrad.addColorStop(0.84, '#7dd3fc');
-    mainGrad.addColorStop(1, '#0284c7');
+    mainGrad.addColorStop(0, '#ffffff');
+    mainGrad.addColorStop(0.45, '#e0f2fe');
+    mainGrad.addColorStop(0.84, '#bae6fd');
+    mainGrad.addColorStop(1, '#38bdf8');
   } else {
     mainGrad.addColorStop(0, '#fffdf2');
     mainGrad.addColorStop(0.45, CONFIG.colors.yeastFill);
@@ -4140,11 +4491,35 @@ export function drawYeastCell(
   ctx.ellipse(mainX, mainY, rx, ry, -0.15, 0, Math.PI * 2);
   ctx.fill();
 
+  // Dry crystalline diamond facets
+  if (isDry) {
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+    ctx.lineWidth = 1.0;
+    ctx.beginPath();
+    ctx.moveTo(mainX, mainY - ry * 0.65);
+    ctx.lineTo(mainX + rx * 0.48, mainY);
+    ctx.lineTo(mainX, mainY + ry * 0.65);
+    ctx.lineTo(mainX - rx * 0.48, mainY);
+    ctx.closePath();
+    ctx.stroke();
+  }
+
   // Soft glossy highlight on main blob
   ctx.fillStyle = 'rgba(255, 255, 255, 0.68)';
   ctx.beginPath();
   ctx.ellipse(mainX - rx * 0.32, mainY - ry * 0.28, rx * 0.3, ry * 0.16, -0.45, 0, Math.PI * 2);
   ctx.fill();
+
+  // Killer Yeast visual: distinct glowing crimson-red core inside the yeast cell
+  if (hasKiller) {
+    ctx.fillStyle = '#dc2626';
+    ctx.strokeStyle = 'rgba(254, 202, 202, 0.9)';
+    ctx.lineWidth = 1.0;
+    ctx.beginPath();
+    ctx.arc(mainX + rx * 0.04, mainY + ry * 0.04, rx * 0.3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
 
   // Soft 3D attached daughter bud
   const budGrad = ctx.createRadialGradient(
@@ -4156,9 +4531,9 @@ export function drawYeastCell(
     budR * 1.08
   );
   if (isDry) {
-    budGrad.addColorStop(0, '#f0f9ff');
-    budGrad.addColorStop(0.55, CONFIG.colors.yeastDryFill);
-    budGrad.addColorStop(1, '#38bdf8');
+    budGrad.addColorStop(0, '#ffffff');
+    budGrad.addColorStop(0.55, '#e0f2fe');
+    budGrad.addColorStop(1, '#7dd3fc');
   } else {
     budGrad.addColorStop(0, '#fffdf2');
     budGrad.addColorStop(0.55, CONFIG.colors.yeastFill);

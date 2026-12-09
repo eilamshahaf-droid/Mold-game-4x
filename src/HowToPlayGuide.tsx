@@ -488,7 +488,9 @@ export const HowToPlayGuide: React.FC<HowToPlayGuideProps> = ({
               </p>
               <p>
                 <strong className="text-emerald-300">Tier 2 traits:</strong>{' '}
-                unlock after you own {CONFIG.tier2UnlockCount} Tier 1 traits.
+                unlock inside each path after you own{' '}
+                {CONFIG.tier2UnlockPerPath} Tier 1 traits from that path. You
+                can choose only one Tier 2 trait per path.
               </p>
               <p>
                 <strong className="text-amber-200">Watch your score:</strong>{' '}

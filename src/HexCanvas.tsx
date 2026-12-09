@@ -6,9 +6,11 @@ import {
   CONFIG,
   ColonyId,
   EvolutionPulseEvent,
+  FermentEvent,
   HEX_DIRECTIONS,
   HexTile,
   MoldId,
+  TRAIT_PATHS,
   TraitId,
   TurnVisualEffects,
   YeastCell,
@@ -32,6 +34,7 @@ import {
 import {
   ConidiaCloud,
   EvolutionPulseAnim,
+  FermentBubbleBurst,
   MOLD_GROW_MS,
   MOLD_SHRIVEL_MS,
   MoldTransition,
@@ -44,11 +47,13 @@ import {
   drawCrawlingSwarm,
   drawDistrictStructure,
   drawEvolutionPulses,
+  drawFermentBubbles,
   drawFuzzyMoldHex,
   drawGlowingTerritoryRim,
   drawHyphalThreadLink,
   drawInvasiveHyphaeThreads,
   drawSlimeNest,
+  drawTraitMapEffects,
   drawYeastCell,
   renderStaticMoldCanvas,
   updateAndDrawConidiaClouds,
@@ -95,6 +100,10 @@ interface HexCanvasProps {
   selectedKey: string | null;
   turnEffects: TurnVisualEffects;
   lastEvolutionEvent: EvolutionPulseEvent | null;
+  lastFermentEvent?: FermentEvent | null;
+  previewTrait?: TraitId | null;
+  previewHighlightKeys?: Set<string>;
+  previewSupportDeltas?: Map<string, number>;
   resetViewToken: number;
   focusTarget: CameraFocusTarget | null;
   alertPulse?: AlertPulseTarget | null;
@@ -230,6 +239,10 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   selectedKey,
   turnEffects,
   lastEvolutionEvent,
+  lastFermentEvent = null,
+  previewTrait = null,
+  previewHighlightKeys,
+  previewSupportDeltas,
   resetViewToken,
   focusTarget,
   alertPulse = null,
@@ -263,6 +276,9 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     pressureHighlightKeys,
     spreadYeastKeys,
     spreadYeastStrain,
+    previewTrait,
+    previewHighlightKeys,
+    previewSupportDeltas,
     tutorialHighlightKeys,
     selectedKey,
     brighterClaimablePulse,
@@ -288,6 +304,9 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     pressureHighlightKeys,
     spreadYeastKeys,
     spreadYeastStrain,
+    previewTrait,
+    previewHighlightKeys,
+    previewSupportDeltas,
     tutorialHighlightKeys,
     selectedKey,
     brighterClaimablePulse,
@@ -358,6 +377,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   const moveAnimsRef = useRef<Map<string, ActiveMoveAnim>>(new Map());
   const flashAnimsRef = useRef<ActiveFlashAnim[]>([]);
   const evolutionPulsesRef = useRef<EvolutionPulseAnim[]>([]);
+  const fermentBurstsRef = useRef<FermentBubbleBurst[]>([]);
   const alertPulseAnimRef = useRef<{
     key: string;
     color: string;
@@ -372,6 +392,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   const lastHappyBurstTokenRef = useRef<number>(0);
   const lastEffectIdRef = useRef<number>(0);
   const lastEvolutionIdRef = useRef<number>(0);
+  const lastFermentIdRef = useRef<number>(0);
 
   // Pointer gesture tracking (supports mouse drag, touch pan, and 2-finger pinch zoom)
   const pointersRef = useRef<Map<number, PointerPoint>>(new Map());
@@ -552,6 +573,22 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     });
   }, [lastEvolutionEvent]);
 
+  // Trigger rising bubbles from Capital whenever either mold uses Ferment
+  useEffect(() => {
+    if (
+      !lastFermentEvent ||
+      lastFermentEvent.id === lastFermentIdRef.current
+    ) {
+      return;
+    }
+    lastFermentIdRef.current = lastFermentEvent.id;
+    fermentBurstsRef.current.push({
+      colony: lastFermentEvent.colony,
+      startTime: performance.now(),
+    });
+    requestRenderRef.current?.();
+  }, [lastFermentEvent]);
+
   // Trigger swarm move (~300ms) and eaten-hex red flash animations on new turn effects
   useEffect(() => {
     if (turnEffects.id === lastEffectIdRef.current) return;
@@ -678,6 +715,10 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     pressureHighlightKeys,
     spreadYeastKeys,
     spreadYeastStrain,
+    previewTrait,
+    previewHighlightKeys,
+    previewSupportDeltas,
+    lastFermentEvent,
     selectedKey,
     turnEffects,
     lastEvolutionEvent,
@@ -1214,11 +1255,17 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         maxY
       );
 
-      // Pass 3b2: Invasive Hyphae sharp finger-like threads reaching into enemy hexes
+      const currentPreviewTrait = propsRef.current.previewTrait;
+      const effectivePlayerTraits: readonly TraitId[] =
+        currentPreviewTrait && !currentPlayerTraits.includes(currentPreviewTrait)
+          ? [...currentPlayerTraits, currentPreviewTrait]
+          : currentPlayerTraits;
+
+      // Pass 3b2: Invasive Hyphae dark veins reaching into enemy hexes
       drawInvasiveHyphaeThreads(
         ctx,
         currentHexes,
-        currentPlayerTraits,
+        effectivePlayerTraits,
         currentRivalTraits,
         minX,
         maxX,
@@ -1230,11 +1277,27 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         currentRivalMold
       );
 
-      // Pass 3c: Faint pulsing radius-2 Antibiotic Halo rings around Brushes and Capitals
+      // Pass 3b3: Apical Growth tips, Fairy Ring mushrooms, Citric Etch crust bubbles
+      drawTraitMapEffects(
+        ctx,
+        currentHexes,
+        effectivePlayerTraits,
+        currentRivalTraits,
+        minX,
+        maxX,
+        minY,
+        maxY,
+        now,
+        disableAmbient,
+        currentPlayerMold,
+        currentRivalMold
+      );
+
+      // Pass 3c: Faint pulsing radius-1 Antibiotic Halo & brighter Antibiotic Surge rings
       drawAntibioticHalos(
         ctx,
         currentHexes,
-        currentPlayerTraits,
+        effectivePlayerTraits,
         currentRivalTraits,
         cam.scale,
         minX,
@@ -1359,6 +1422,23 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         currentRivalMold
       );
 
+      // Pass 4d: Ferment bubbles rising from Capitals
+      drawFermentBubbles(
+        ctx,
+        currentHexes,
+        effectivePlayerTraits,
+        currentRivalTraits,
+        currentPlayerCap,
+        currentRivalCap,
+        fermentBurstsRef.current,
+        minX,
+        maxX,
+        minY,
+        maxY,
+        now,
+        disableAmbient
+      );
+
       // Pass 5: Wet glossy dark-green slime Nests
       const nestKeySet = new Set<string>();
       for (const nest of currentNests) {
@@ -1407,12 +1487,14 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         );
       }
 
-      // Pass 5c: Leech Yeast cells drawn on top of their hexes
+      // Pass 5c: Yeast cells drawn on top of their hexes (with Dimorphic & Killer visuals)
       for (const cell of currentYeastCells) {
         const pos = axialToPixel(cell.q, cell.r, size);
         if (pos.x < minX || pos.x > maxX || pos.y < minY || pos.y > maxY) continue;
         const ownerMold =
           cell.owner === 'player' ? currentPlayerMold : currentRivalMold;
+        const ownerTraits =
+          cell.owner === 'player' ? effectivePlayerTraits : currentRivalTraits;
         drawYeastCell(
           ctx,
           cell,
@@ -1421,7 +1503,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           size,
           ownerMold,
           now,
-          disableAmbient
+          disableAmbient,
+          ownerTraits
         );
       }
 
@@ -1625,8 +1708,20 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
 
         for (const hex of colonyHexList) {
           if (hex.owner === null) continue;
-          const leechStacks = getEnemyLeechStackCount(currentYeastCells, hex.owner, hex);
-          const dryStacks = getEnemyDryStackCount(currentYeastCells, hex.owner, hex);
+          const enemyTraits =
+            hex.owner === 'player' ? currentRivalTraits : effectivePlayerTraits;
+          const leechStacks = getEnemyLeechStackCount(
+            currentYeastCells,
+            hex.owner,
+            hex,
+            enemyTraits
+          );
+          const dryStacks = getEnemyDryStackCount(
+            currentYeastCells,
+            hex.owner,
+            hex,
+            enemyTraits
+          );
           if (leechStacks === 0 && dryStacks === 0) continue;
 
           const pos = axialToPixel(hex.q, hex.r, size);
@@ -1669,22 +1764,39 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           }
 
           if (dryStacks > 0) {
-            // Subtle frost rim indicating Moisture drain
+            // Cracked dry fissures + frost rim indicating Moisture drain
             ctx.save();
             traceHexPath(ctx, pos.x, pos.y, size * 0.92);
-            ctx.fillStyle = 'rgba(56, 189, 248, 0.08)';
+            ctx.fillStyle = 'rgba(224, 242, 254, 0.1)';
             ctx.fill();
-            ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
+            ctx.strokeStyle = 'rgba(125, 211, 252, 0.62)';
             ctx.lineWidth = Math.max(1.1, 1.4 / cam.scale);
+            ctx.stroke();
+
+            // Desiccated crack network inside the drained hex
+            ctx.strokeStyle = 'rgba(15, 23, 42, 0.58)';
+            ctx.lineWidth = Math.max(1.0, 1.35 / cam.scale);
+            ctx.beginPath();
+            ctx.moveTo(pos.x - size * 0.42, pos.y - size * 0.14);
+            ctx.lineTo(pos.x - size * 0.08, pos.y + size * 0.02);
+            ctx.lineTo(pos.x + size * 0.26, pos.y - size * 0.22);
+            ctx.moveTo(pos.x - size * 0.08, pos.y + size * 0.02);
+            ctx.lineTo(pos.x + size * 0.18, pos.y + size * 0.36);
+            ctx.moveTo(pos.x + size * 0.05, pos.y - size * 0.08);
+            ctx.lineTo(pos.x + size * 0.42, pos.y + size * 0.1);
+            ctx.stroke();
+
+            ctx.strokeStyle = 'rgba(224, 242, 254, 0.42)';
+            ctx.lineWidth = Math.max(0.65, 0.85 / cam.scale);
             ctx.stroke();
             ctx.restore();
           }
 
-          // 1-3 small stacking dots on the affected hex (red = Leech, sky-blue = Dry)
-          const dotR = Math.max(2.6, size * 0.078);
-          const dotStep = dotR * 2.45;
+          // 1-4 small stacking dots on the affected hex (red = Leech, sky-blue = Dry)
+          const dotR = Math.max(2.6, size * 0.074);
+          const dotStep = dotR * 2.35;
           if (leechStacks > 0) {
-            const startX = pos.x - size * 0.44;
+            const startX = pos.x - size * 0.46;
             const dotY = pos.y - size * 0.44;
             for (let i = 0; i < leechStacks; i++) {
               const dx = startX + i * dotStep;
@@ -1699,7 +1811,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
             }
           }
           if (dryStacks > 0) {
-            const startX = pos.x - size * 0.44;
+            const startX = pos.x - size * 0.46;
             const dotY = leechStacks > 0 ? pos.y - size * 0.24 : pos.y - size * 0.44;
             for (let i = 0; i < dryStacks; i++) {
               const dx = startX + i * dotStep;
@@ -1712,6 +1824,70 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
               ctx.arc(dx, dotY, dotR, 0, Math.PI * 2);
               ctx.fill();
             }
+          }
+        }
+        ctx.restore();
+      }
+
+      // Pass 7d2: Live Evolution Trait Map Preview overlay
+      const currentPreviewHighlights = propsRef.current.previewHighlightKeys;
+      const currentPreviewDeltas = propsRef.current.previewSupportDeltas;
+      if (
+        currentPreviewTrait &&
+        ((currentPreviewHighlights && currentPreviewHighlights.size > 0) ||
+          (currentPreviewDeltas && currentPreviewDeltas.size > 0))
+      ) {
+        const pathColor = TRAIT_PATHS[CONFIG.traits[currentPreviewTrait].path].color;
+        const pulse = disableAmbient
+          ? 0.8
+          : 0.58 + 0.42 * Math.sin(now * 0.0055);
+        ctx.save();
+        ctx.lineJoin = 'round';
+        if (currentPreviewHighlights) {
+          for (const key of currentPreviewHighlights) {
+            const hex = currentHexes.get(key);
+            if (!hex) continue;
+            const pos = axialToPixel(hex.q, hex.r, size);
+            if (pos.x < minX || pos.x > maxX || pos.y < minY || pos.y > maxY) {
+              continue;
+            }
+            traceHexPath(ctx, pos.x, pos.y, size * 0.9);
+            ctx.fillStyle = pathColor;
+            ctx.globalAlpha = 0.14 + 0.12 * pulse;
+            ctx.fill();
+            ctx.globalAlpha = 0.72 + 0.24 * pulse;
+            ctx.strokeStyle = pathColor;
+            ctx.lineWidth = Math.max(1.8, 2.5 / cam.scale);
+            ctx.stroke();
+          }
+        }
+        ctx.globalAlpha = 1;
+        if (currentPreviewDeltas && currentPreviewDeltas.size > 0) {
+          const fontSize = Math.max(10, Math.round(size * 0.25));
+          ctx.font = `800 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          for (const [key, delta] of currentPreviewDeltas.entries()) {
+            const hex = currentHexes.get(key);
+            if (!hex || delta <= 0) continue;
+            const pos = axialToPixel(hex.q, hex.r, size);
+            if (pos.x < minX || pos.x > maxX || pos.y < minY || pos.y > maxY) {
+              continue;
+            }
+            const label = `+${delta} sup`;
+            const w = ctx.measureText(label).width + 10;
+            const h = Math.max(15, size * 0.34);
+            const cx = pos.x;
+            const cy = pos.y - size * 0.35;
+            ctx.fillStyle = 'rgba(6, 78, 59, 0.96)';
+            ctx.strokeStyle = pathColor;
+            ctx.lineWidth = Math.max(1.2, 1.6 / cam.scale);
+            ctx.beginPath();
+            ctx.roundRect(cx - w / 2, cy - h / 2, w, h, h * 0.4);
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = '#ecfdf5';
+            ctx.fillText(label, cx, cy + 0.5);
           }
         }
         ctx.restore();

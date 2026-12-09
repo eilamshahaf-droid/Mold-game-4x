@@ -74,6 +74,7 @@ export interface SerializedGameState {
   lastDroughtLostKey: string | null;
   playerConquestsThisTurn: number;
   playerYeastSpreadThisTurn?: number;
+  playerFermentedThisTurn?: boolean;
   playerCapitalCoord: AxialCoord;
   playerCapitalKey: string;
   playerTraits: TraitId[];
@@ -133,6 +134,23 @@ function isValidTraitId(v: unknown): v is TraitId {
   return (
     typeof v === 'string' && (TRAIT_ORDER as readonly string[]).includes(v)
   );
+}
+
+function migrateTraitList(raw: unknown): TraitId[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<TraitId>();
+  const result: TraitId[] = [];
+  for (const item of raw) {
+    const mapped =
+      item === 'salt_pump' || item === 'glycerol_core'
+        ? 'osmotolerance'
+        : item;
+    if (isValidTraitId(mapped) && !seen.has(mapped)) {
+      seen.add(mapped);
+      result.push(mapped);
+    }
+  }
+  return result;
 }
 
 function isValidCoord(v: unknown): v is AxialCoord {
@@ -203,6 +221,7 @@ export function serializeGameState(state: GameState): SerializedGameState {
     lastDroughtLostKey: state.lastDroughtLostKey,
     playerConquestsThisTurn: state.playerConquestsThisTurn,
     playerYeastSpreadThisTurn: state.playerYeastSpreadThisTurn,
+    playerFermentedThisTurn: state.playerFermentedThisTurn,
     playerCapitalCoord: { ...state.playerCapitalCoord },
     playerCapitalKey: state.playerCapitalKey,
     playerTraits: [...state.playerTraits],
@@ -312,12 +331,8 @@ export function deserializeGameState(raw: unknown): GameState | null {
     return null;
   }
 
-  const playerTraits: TraitId[] = Array.isArray(s.playerTraits)
-    ? s.playerTraits.filter(isValidTraitId)
-    : [];
-  const rivalTraits: TraitId[] = Array.isArray(r.traits)
-    ? r.traits.filter(isValidTraitId)
-    : [];
+  const playerTraits: TraitId[] = migrateTraitList(s.playerTraits);
+  const rivalTraits: TraitId[] = migrateTraitList(r.traits);
 
   const nests: BacteriaNest[] = Array.isArray(s.nests)
     ? s.nests
@@ -428,6 +443,7 @@ export function deserializeGameState(raw: unknown): GameState | null {
       typeof s.playerYeastSpreadThisTurn === 'number'
         ? s.playerYeastSpreadThisTurn
         : 0,
+    playerFermentedThisTurn: Boolean(s.playerFermentedThisTurn),
     playerCapitalCoord: {
       q: s.playerCapitalCoord.q,
       r: s.playerCapitalCoord.r,
@@ -458,6 +474,7 @@ export function deserializeGameState(raw: unknown): GameState | null {
         typeof r.conquestsThisTurn === 'number' ? r.conquestsThisTurn : 0,
       yeastSpreadThisTurn:
         typeof r.yeastSpreadThisTurn === 'number' ? r.yeastSpreadThisTurn : 0,
+      fermentedThisTurn: Boolean(r.fermentedThisTurn),
       capitalCoord: { q: r.capitalCoord.q, r: r.capitalCoord.r },
       capitalKey: rivalCapitalKey,
       traits: rivalTraits,
@@ -486,6 +503,7 @@ export function deserializeGameState(raw: unknown): GameState | null {
     lastEvent: typeof s.lastEvent === 'string' ? s.lastEvent : null,
     lastTurnEffects: { id: 0, swarmMoves: [], eatenHexKeys: [] },
     lastEvolutionEvent: null,
+    lastFermentEvent: null,
   };
 }
 

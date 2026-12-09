@@ -13,6 +13,7 @@ import {
   HexCanvas,
 } from './HexCanvas';
 import type { GuideTabId } from './FieldGuide';
+import { EvolutionModal } from './EvolutionModal';
 import { RivalChoice, StartScreen } from './StartScreen';
 import type {
   CoordProjector,
@@ -146,10 +147,6 @@ import {
   MOLD_ORDER,
   MapTypeId,
   MoldId,
-  TIER1_TRAIT_ORDER,
-  TIER2_TRAIT_ORDER,
-  TRAIT_CATEGORY_ORDER,
-  TraitCategory,
   TraitId,
   YeastStrain,
   addDebugSugar,
@@ -163,9 +160,11 @@ import {
   canBuildSpecificDistrictForColony,
   canClaimHex,
   canConquerHexForColony,
+  canFerment,
   canKillEnemyYeast,
   claimHex,
   conquerHex,
+  ferment,
   countColonyHexes,
   countColonyYeastCells,
   countNeighborOwners,
@@ -187,8 +186,10 @@ import {
   getDistrictDefinition,
   getDistrictYield,
   getHabitableControlSummary,
+  getKillEnemyYeastCost,
   getMapTypeDefinition,
   getMaxConquestsPerTurn,
+  getMaxYeastAlive,
   getMoldDefinition,
   getNestAtKey,
   getNextUpkeep,
@@ -200,7 +201,6 @@ import {
   getTerrainDefinition,
   getTotalDryMoistureDrainForColony,
   getTraitDefinition,
-  getTraitStatusInfo,
   getYeastAtKey,
   hasAnyAffordableTrait,
   hasColonyTrait,
@@ -216,12 +216,6 @@ import {
   resolveRivalMold,
   spreadYeast,
 } from './rules';
-
-const TRAIT_CATEGORY_LABELS: Record<TraitCategory, string> = {
-  digest: 'Digest',
-  defend: 'Defend',
-  disperse: 'Disperse',
-};
 
 interface SavedStartChoices {
   playerMold: MoldId;
@@ -798,6 +792,7 @@ export default function App() {
   const [logHistory, setLogHistory] = useState<EventLogEntry[]>([]);
   const [showLogHistory, setShowLogHistory] = useState<boolean>(false);
   const [showEvolve, setShowEvolve] = useState<boolean>(false);
+  const [previewTrait, setPreviewTrait] = useState<TraitId | null>(null);
   const [showSaves, setShowSaves] = useState<boolean>(false);
   const [savesVersion, setSavesVersion] = useState<number>(0);
   const [isRivalTurn, setIsRivalTurn] = useState<boolean>(false);
@@ -1348,9 +1343,19 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!showEvolve) {
+      setPreviewTrait(null);
+    }
+  }, [showEvolve]);
+
+  useEffect(() => {
     if (!showEvolve && !showGameLog && !spreadYeastMode) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (showEvolve && previewTrait) {
+          setPreviewTrait(null);
+          return;
+        }
         setShowEvolve(false);
         setShowGameLog(false);
         setSpreadYeastMode(false);
@@ -1358,7 +1363,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showEvolve, showGameLog, spreadYeastMode]);
+  }, [showEvolve, previewTrait, showGameLog, spreadYeastMode]);
 
   useEffect(() => {
     if (gameState.isGameOver) {
@@ -1785,9 +1790,22 @@ export default function App() {
     () => countColonyYeastCells(gameState.yeastCells, 'player'),
     [gameState.yeastCells]
   );
+  const playerMaxYeastAlive = useMemo(
+    () => getMaxYeastAlive(gameState.playerTraits),
+    [gameState.playerTraits]
+  );
+  const playerKillYeastCost = useMemo(
+    () => getKillEnemyYeastCost(gameState.playerTraits),
+    [gameState.playerTraits]
+  );
   const playerYeastUpkeep = useMemo(
-    () => getColonyYeastUpkeep(gameState.yeastCells, 'player'),
-    [gameState.yeastCells]
+    () =>
+      getColonyYeastUpkeep(
+        gameState.yeastCells,
+        'player',
+        gameState.playerTraits
+      ),
+    [gameState.yeastCells, gameState.playerTraits]
   );
   const playerDryDrain = useMemo(
     () =>
@@ -1810,6 +1828,14 @@ export default function App() {
     () => hasColonyTrait(gameState, 'player', 'osmotic_yeast'),
     [gameState]
   );
+  const playerHasFerment = useMemo(
+    () => hasColonyTrait(gameState, 'player', 'ferment'),
+    [gameState]
+  );
+  const playerCanFerment = useMemo(
+    () => canFerment(gameState),
+    [gameState]
+  );
   const activeYeastStrain: YeastStrain =
     selectedYeastStrain === 'dry' && playerHasOsmoticYeast ? 'dry' : 'leech';
   const playerOverextended = useMemo(
@@ -1828,6 +1854,263 @@ export default function App() {
     () => getClaimableHexKeys(gameState),
     [gameState]
   );
+
+  const traitPreviewData = useMemo(() => {
+    if (!showEvolve || !previewTrait) {
+      return {
+        highlightKeys: EMPTY_KEY_SET,
+        supportDeltas: new Map<string, number>(),
+        summary: null as string | null,
+      };
+    }
+
+    const highlightKeys = new Set<string>();
+    const supportDeltas = new Map<string, number>();
+    let summary: string | null = null;
+    const hexes = gameState.hexes;
+    const baseTraits = gameState.playerTraits;
+    const withTrait: TraitId[] = baseTraits.includes(previewTrait)
+      ? [...baseTraits]
+      : [...baseTraits, previewTrait];
+
+    switch (previewTrait) {
+      case 'apical_growth':
+      case 'fairy_ring': {
+        let boostedTargets = 0;
+        for (const h of hexes.values()) {
+          if (h.owner !== 'rival') continue;
+          if (!isAdjacentToColony(hexes, h, 'player')) continue;
+          const before = getAttackerPressure(
+            hexes,
+            'player',
+            h,
+            gameState.difficulty,
+            baseTraits,
+            gameState.rival.traits
+          ).pressure;
+          const after = getAttackerPressure(
+            hexes,
+            'player',
+            h,
+            gameState.difficulty,
+            withTrait,
+            gameState.rival.traits
+          ).pressure;
+          const delta = after - before;
+          if (delta > 0) {
+            boostedTargets += 1;
+            highlightKeys.add(h.key);
+            supportDeltas.set(h.key, delta);
+          }
+        }
+        if (boostedTargets > 0) {
+          summary = `Adds pressure on ${boostedTargets} enemy border ${boostedTargets === 1 ? 'hex' : 'hexes'} right now`;
+        } else if (previewTrait === 'apical_growth') {
+          for (const h of hexes.values()) {
+            if (h.owner === 'player' && isAdjacentToColony(hexes, h, 'rival')) {
+              highlightKeys.add(h.key);
+            }
+          }
+          summary = 'Boosts pressure from your hexes 2 steps behind the border';
+        } else {
+          for (const h of hexes.values()) {
+            if (h.owner !== 'player') continue;
+            let touchesOutside = false;
+            for (const d of HEX_DIRECTIONS) {
+              const nb = hexes.get(hexKey(h.q + d.q, h.r + d.r));
+              if (!nb || nb.owner !== 'player') {
+                touchesOutside = true;
+                break;
+              }
+            }
+            if (touchesOutside) highlightKeys.add(h.key);
+          }
+          summary = 'Hexes 3 steps behind your border add +1 pressure per 4 hexes';
+        }
+        break;
+      }
+
+      case 'hyphal_fusion': {
+        for (const k of claimableKeys) highlightKeys.add(k);
+        summary = 'Joins your network cleanly; claim costs rise every 3 hexes instead of 2';
+        break;
+      }
+
+      case 'invasive_hyphae': {
+        let rivalBorder = 0;
+        for (const h of hexes.values()) {
+          if (h.owner === 'rival' && isAdjacentToColony(hexes, h, 'player')) {
+            highlightKeys.add(h.key);
+            rivalBorder += 1;
+          }
+        }
+        summary =
+          rivalBorder > 0
+            ? `2 conquests per turn at 25% lower Sugar cost (${rivalBorder} enemy border hexes)`
+            : '2 conquests per turn and 25% cheaper conquests';
+        break;
+      }
+
+      case 'antibiotic_halo':
+      case 'antibiotic_surge': {
+        let anchors = 0;
+        for (const h of hexes.values()) {
+          if (h.owner === 'player' && (h.isCapital || h.district === 'brush')) {
+            highlightKeys.add(h.key);
+            anchors += 1;
+          }
+        }
+        summary =
+          previewTrait === 'antibiotic_halo'
+            ? `Halos expand to range 2 around ${anchors} ${anchors === 1 ? 'Brush/Capital' : 'Brushes & Capital'}`
+            : `All ${anchors} halos deal 2 damage per turn and slow enemy swarms`;
+        break;
+      }
+
+      case 'melanin_wall':
+      case 'mycotoxin': {
+        let frontHexes = 0;
+        for (const h of hexes.values()) {
+          if (h.owner === 'player' && isAdjacentToColony(hexes, h, 'rival')) {
+            highlightKeys.add(h.key);
+            frontHexes += 1;
+          }
+        }
+        summary =
+          previewTrait === 'melanin_wall'
+            ? `Reinforces ${frontHexes} frontline ${frontHexes === 1 ? 'hex' : 'hexes'} (+1 conquest margin needed)`
+            : `Poisons ${frontHexes} border ${frontHexes === 1 ? 'hex' : 'hexes'} (rival pays +50% Sugar & half pressure)`;
+        break;
+      }
+
+      case 'dimorphic_switch':
+      case 'osmotic_yeast':
+      case 'killer_yeast': {
+        for (const y of gameState.yeastCells) {
+          if (y.owner === 'player') highlightKeys.add(y.key);
+        }
+        for (const h of hexes.values()) {
+          if (h.owner === 'rival' && isAdjacentToColony(hexes, h, 'player')) {
+            highlightKeys.add(h.key);
+          }
+        }
+        if (previewTrait === 'dimorphic_switch') {
+          summary = 'Max 4 Yeast alive, 1st Yeast costs 0 upkeep, 1st Leech gives +3 support';
+        } else if (previewTrait === 'osmotic_yeast') {
+          summary = `Unlocks Dry Yeast (drains ${CONFIG.yeastDryDrain} Moisture/turn per adjacent enemy hex)`;
+        } else {
+          summary = `Yeast stacks up to ${CONFIG.killerYeastMaxStack} (+5 support) and killing enemy Yeast costs ${CONFIG.killerYeastKillCost} Sugar`;
+        }
+        break;
+      }
+
+      case 'ferment': {
+        const capKey = hexKey(
+          gameState.playerCapitalCoord.q,
+          gameState.playerCapitalCoord.r
+        );
+        highlightKeys.add(capKey);
+        summary = `Once per turn: spend ${CONFIG.fermentSugarCost} Sugar at your Capital for +${CONFIG.fermentSporeGain} Spores`;
+        break;
+      }
+
+      case 'amylase_burst': {
+        let crumbCount = 0;
+        for (const h of hexes.values()) {
+          if (h.owner === 'player' && h.terrain === 'crumb') {
+            highlightKeys.add(h.key);
+            crumbCount += 1;
+          }
+        }
+        summary = `+${crumbCount} Sugar/turn from ${crumbCount} owned Crumb ${crumbCount === 1 ? 'hex' : 'hexes'}`;
+        break;
+      }
+
+      case 'osmotolerance': {
+        let unlockable = 0;
+        for (const h of hexes.values()) {
+          if (
+            (h.terrain === 'jam_sea' || h.terrain === 'salt_field') &&
+            h.owner !== 'player'
+          ) {
+            highlightKeys.add(h.key);
+            unlockable += 1;
+          }
+        }
+        summary = `Opens ${unlockable} Jam Sea & Salt Field ${unlockable === 1 ? 'hex' : 'hexes'} for your colony`;
+        break;
+      }
+
+      case 'airborne_conidia': {
+        let jumpTargets = 0;
+        for (const h of hexes.values()) {
+          if (h.owner !== null) continue;
+          if (
+            !isHabitableForColony(
+              'player',
+              h.terrain,
+              withTrait,
+              gameState.playerMold
+            )
+          ) {
+            continue;
+          }
+          if (isAdjacentToColony(hexes, h, 'player')) continue;
+          if (isColonyWithinDistance(hexes, h, 'player', 2)) {
+            highlightKeys.add(h.key);
+            jumpTargets += 1;
+          }
+        }
+        summary = `${jumpTargets} leap ${jumpTargets === 1 ? 'target' : 'targets'} reachable 2 hexes away`;
+        break;
+      }
+
+      case 'citric_etch': {
+        let adjacentCrust = 0;
+        for (const h of hexes.values()) {
+          if (h.terrain !== 'crust' || h.owner !== null) continue;
+          if (isAdjacentToColony(hexes, h, 'player')) {
+            highlightKeys.add(h.key);
+            adjacentCrust += 1;
+          }
+        }
+        if (adjacentCrust === 0) {
+          for (const h of hexes.values()) {
+            if (h.terrain === 'crust' && h.owner === null) {
+              highlightKeys.add(h.key);
+            }
+          }
+        }
+        summary =
+          adjacentCrust > 0
+            ? `Dissolve ${adjacentCrust} adjacent Crust ${adjacentCrust === 1 ? 'hex' : 'hexes'} into Crumb`
+            : 'Dissolve Crust barriers into claimable Crumb';
+        break;
+      }
+
+      case 'rhizomorph_cords': {
+        let boostedDistricts = 0;
+        for (const h of hexes.values()) {
+          if (
+            h.owner === 'player' &&
+            (h.district === 'pin_forest' ||
+              h.district === 'dew_tap' ||
+              h.district === 'spore_head')
+          ) {
+            highlightKeys.add(h.key);
+            boostedDistricts += 1;
+          }
+        }
+        summary =
+          boostedDistricts > 0
+            ? `Boosts ${boostedDistricts} resource ${boostedDistricts === 1 ? 'district' : 'districts'} (+1 yield each) & links colony`
+            : 'Boosts every Pin Forest, Dew Tap & Spore Head by +1 yield';
+        break;
+      }
+    }
+
+    return { highlightKeys, supportDeltas, summary };
+  }, [showEvolve, previewTrait, gameState, claimableKeys]);
   const affordableClaimableKeys = useMemo(
     () => getAffordableClaimableKeys(gameState, claimableKeys),
     [gameState, claimableKeys]
@@ -1970,7 +2253,8 @@ export default function App() {
       const targets = getPressureTargetKeysFromHex(
         gameState.hexes,
         'player',
-        selectedHex
+        selectedHex,
+        gameState.playerTraits
       );
       return targets.length > 0 ? new Set(targets) : EMPTY_KEY_SET;
     }
@@ -1979,14 +2263,23 @@ export default function App() {
         gameState.hexes,
         'player',
         selectedHex,
-        gameState.difficulty
+        gameState.difficulty,
+        gameState.playerTraits,
+        gameState.rival.traits
       );
       return info.sourceKeys.length > 0
         ? new Set(info.sourceKeys)
         : EMPTY_KEY_SET;
     }
     return EMPTY_KEY_SET;
-  }, [gameState.hexes, gameState.difficulty, gameState.isGameOver, selectedHex]);
+  }, [
+    gameState.hexes,
+    gameState.difficulty,
+    gameState.playerTraits,
+    gameState.rival.traits,
+    gameState.isGameOver,
+    selectedHex,
+  ]);
 
   const selectedCanKillEnemyYeast =
     selectedHex !== null &&
@@ -2480,7 +2773,7 @@ export default function App() {
       type: 'attack_bacteria',
       key: selectedKey,
       detail: 'kill_yeast',
-      sugarCost: CONFIG.yeastKillCost,
+      sugarCost: getKillEnemyYeastCost(current.playerTraits),
       moistureCost: 0,
       sporeCost: 0,
     });
@@ -2666,6 +2959,39 @@ export default function App() {
     },
     [isRivalTurn, recordPlayerAction, notePlayerActivity, triggerGuidedWrongTap]
   );
+
+  const handleFerment = useCallback(() => {
+    if (isRivalTurn) return;
+    if (guidedStepRef.current !== null) {
+      triggerGuidedWrongTap();
+      return;
+    }
+    notePlayerActivity();
+    const current = gameStateRef.current;
+    const next = ferment(current);
+    if (next === current) return;
+    const msSinceTurnStart = Math.max(
+      0,
+      Math.round(Date.now() - turnStartTimeRef.current)
+    );
+    appendPlaytestEvents(
+      activePlaytestGameIdRef.current,
+      diffGameStatesForEvents(current, next, {
+        turn: current.turn,
+        actorSide: 'player',
+        msSinceTurnStart,
+      })
+    );
+    recordPlayerAction({
+      turn: current.turn,
+      type: 'ferment',
+      detail: `+${CONFIG.fermentSporeGain} Spores`,
+      sugarCost: CONFIG.fermentSugarCost,
+      moistureCost: 0,
+      sporeCost: 0,
+    });
+    setGameState(next);
+  }, [isRivalTurn, recordPlayerAction, notePlayerActivity, triggerGuidedWrongTap]);
 
   const executeEndTurn = useCallback(() => {
     const current = gameStateRef.current;
@@ -4469,6 +4795,18 @@ export default function App() {
         selectedKey={selectedKey}
         turnEffects={gameState.lastTurnEffects}
         lastEvolutionEvent={gameState.lastEvolutionEvent}
+        lastFermentEvent={gameState.lastFermentEvent}
+        previewTrait={showEvolve ? previewTrait : null}
+        previewHighlightKeys={
+          showEvolve && previewTrait
+            ? traitPreviewData.highlightKeys
+            : undefined
+        }
+        previewSupportDeltas={
+          showEvolve && previewTrait
+            ? traitPreviewData.supportDeltas
+            : undefined
+        }
         resetViewToken={resetViewToken}
         focusTarget={focusTarget}
         alertPulse={alertPulse}
@@ -5258,7 +5596,7 @@ export default function App() {
                         >
                           <span>KILL YEAST</span>
                           <span className="font-mono text-[10px] font-semibold tabular-nums opacity-95">
-                            {CONFIG.yeastKillCost} Sugar
+                            {playerKillYeastCost} Sugar
                           </span>
                         </button>
                       )}
@@ -5494,7 +5832,7 @@ export default function App() {
                 title={
                   spreadYeastMode
                     ? 'Cancel spreading Yeast'
-                    : `Spread Yeast on your border (${CONFIG.yeastSpreadCost} Sugar · ${playerYeastCount}/${CONFIG.yeastMaxAlive} alive)`
+                    : `Spread Yeast on your border (${CONFIG.yeastSpreadCost} Sugar · ${playerYeastCount}/${playerMaxYeastAlive} alive)`
                 }
                 className={`flex h-12 shrink-0 flex-col items-center justify-center rounded-xl border px-3 text-xs font-bold tracking-wider transition-all active:scale-[0.98] whitespace-nowrap ${
                   isGuidedLocked ||
@@ -5509,9 +5847,35 @@ export default function App() {
                 <span>{spreadYeastMode ? 'CANCEL' : 'YEAST'}</span>
                 <span className="font-mono text-[10px] font-semibold tabular-nums opacity-85">
                   {CONFIG.yeastSpreadCost}S · {playerYeastCount}/
-                  {CONFIG.yeastMaxAlive}
+                  {playerMaxYeastAlive}
                 </span>
               </button>
+
+              {playerHasFerment && (
+                <button
+                  type="button"
+                  onClick={handleFerment}
+                  disabled={!isGuidedLocked && (isRivalTurn || !playerCanFerment)}
+                  aria-disabled={isGuidedLocked || undefined}
+                  title={
+                    gameState.playerFermentedThisTurn
+                      ? 'Already fermented this turn'
+                      : `Turn ${CONFIG.fermentSugarCost} Sugar into +${CONFIG.fermentSporeGain} Spores (once per turn)`
+                  }
+                  className={`flex h-12 shrink-0 flex-col items-center justify-center rounded-xl border px-2.5 text-xs font-bold tracking-wider transition-all active:scale-[0.98] whitespace-nowrap ${
+                    isGuidedLocked || isRivalTurn || !playerCanFerment
+                      ? 'cursor-not-allowed border-white/10 bg-[#121722]/70 text-slate-500 opacity-55'
+                      : 'border-amber-400/55 bg-[#1b1812]/94 text-amber-300 hover:border-amber-300/85 hover:bg-[#262016]'
+                  }`}
+                >
+                  <span>FERMENT</span>
+                  <span className="font-mono text-[10px] font-semibold tabular-nums opacity-85">
+                    {gameState.playerFermentedThisTurn
+                      ? 'Done'
+                      : `${CONFIG.fermentSugarCost}S→+${CONFIG.fermentSporeGain}Sp`}
+                  </span>
+                </button>
+              )}
 
               <button
                 ref={endTurnBtnRef}
@@ -5657,193 +6021,20 @@ export default function App() {
         </Suspense>
       )}
 
-      {/* Evolution Traits Modal (3 columns: Digest, Defend, Disperse) */}
+      {/* Evolution Tree v2 Modal (4 biological paths + live map preview) */}
       {showEvolve && !gameState.isGameOver && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="evolution-title"
-          onClick={() => setShowEvolve(false)}
-          className="fixed inset-0 z-30 flex items-center justify-center bg-[#0b0d12]/80 p-2 sm:p-4 backdrop-blur-sm"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="flex max-h-[88dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-white/14 bg-[#121722] shadow-2xl"
-          >
-            <div className="flex items-center justify-between gap-3 border-b border-white/10 px-4 py-3">
-              <div className="flex items-baseline gap-3">
-                <h2
-                  id="evolution-title"
-                  className="text-base font-bold tracking-tight text-white sm:text-lg"
-                >
-                  Evolution
-                </h2>
-                <span
-                  className="font-mono text-xs font-semibold tabular-nums sm:text-sm"
-                  style={{ color: playerMoldDef.textColor }}
-                >
-                  {gameState.resources.spores} Spores
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowEvolve(false)}
-                aria-label="Close evolution panel"
-                className="flex h-9 w-9 items-center justify-center rounded-lg text-sm text-slate-400 transition-colors hover:bg-white/10 hover:text-white"
-              >
-                ✕
-              </button>
-            </div>
-
-            <div className="overflow-y-auto p-2.5 sm:p-4">
-              <div className="grid grid-cols-3 gap-2 sm:gap-3">
-                {TRAIT_CATEGORY_ORDER.map((category) => {
-                  const tier1Traits = TIER1_TRAIT_ORDER.filter(
-                    (id) => getTraitDefinition(id).category === category
-                  );
-                  const tier2Traits = TIER2_TRAIT_ORDER.filter(
-                    (id) => getTraitDefinition(id).category === category
-                  );
-
-                  const renderTraitCard = (traitId: TraitId) => {
-                    const def = getTraitDefinition(traitId);
-                    const status = getTraitStatusInfo(
-                      gameState,
-                      'player',
-                      traitId
-                    );
-                    return (
-                      <div
-                        key={traitId}
-                        className={`flex flex-col justify-between gap-2 rounded-xl border p-2 sm:p-3 ${
-                          status.owned
-                            ? ''
-                            : status.locked
-                              ? 'border-white/8 bg-[#121722] opacity-55'
-                              : status.affordable
-                                ? 'border-white/18 bg-[#171f2e]'
-                                : 'border-white/10 bg-[#141a26]'
-                        }`}
-                        style={
-                          status.owned
-                            ? {
-                                borderColor: `${playerMoldDef.color}73`,
-                                backgroundColor: `${playerMoldDef.color}1a`,
-                              }
-                            : undefined
-                        }
-                      >
-                        <div className="flex flex-col gap-1">
-                          <div className="text-xs font-bold leading-snug text-white sm:text-sm">
-                            {def.name}
-                          </div>
-                          <p className="text-[11px] leading-snug text-slate-300 sm:text-xs">
-                            {def.effectText}
-                          </p>
-
-                          <div className="mt-1 flex flex-wrap items-baseline gap-x-1.5 font-mono text-[11px] tabular-nums sm:text-xs">
-                            {status.isHalfPrice && !status.owned && (
-                              <span className="text-slate-500 line-through">
-                                {status.baseCost}
-                              </span>
-                            )}
-                            <span
-                              className={`font-semibold ${
-                                !status.owned && status.isHalfPrice
-                                  ? 'text-emerald-300'
-                                  : ''
-                              }`}
-                              style={
-                                status.owned || !status.isHalfPrice
-                                  ? {
-                                      color: playerMoldDef.textColor,
-                                      opacity: status.owned ? 0.8 : 1,
-                                    }
-                                  : undefined
-                              }
-                            >
-                              {status.currentCost} Spores
-                            </span>
-                          </div>
-
-                          <p
-                            className={`text-[10px] leading-snug sm:text-[11px] ${
-                              status.isHalfPrice
-                                ? 'text-emerald-300/90'
-                                : 'text-slate-400'
-                            }`}
-                          >
-                            Half price when: {def.adaptConditionLabel} (
-                            {status.progress}/{status.target})
-                          </p>
-                        </div>
-
-                        <div className="pt-1">
-                          {status.owned ? (
-                            <div
-                              className="flex min-h-[34px] w-full items-center justify-center rounded-lg border px-2 py-1 text-[11px] font-bold tracking-wide sm:text-xs"
-                              style={{
-                                borderColor: `${playerMoldDef.color}59`,
-                                backgroundColor: `${playerMoldDef.color}26`,
-                                color: playerMoldDef.textColor,
-                              }}
-                            >
-                              Owned
-                            </div>
-                          ) : status.locked ? (
-                            <div className="flex min-h-[34px] w-full items-center justify-center rounded-lg border border-white/10 bg-white/4 px-1.5 py-1 text-center text-[10px] font-medium leading-tight text-slate-400 sm:text-[11px]">
-                              Own {status.unlockTarget} traits to unlock (
-                              {status.tier1OwnedCount}/{status.unlockTarget})
-                            </div>
-                          ) : status.affordable && !isRivalTurn ? (
-                            <button
-                              type="button"
-                              onClick={() => handleBuyTrait(traitId)}
-                              className="flex min-h-[34px] w-full items-center justify-center rounded-lg px-2 py-1 text-[11px] font-bold tracking-wide transition-all hover:brightness-110 active:scale-[0.98] sm:text-xs"
-                              style={{
-                                backgroundColor: playerMoldDef.color,
-                                color: playerMoldDef.contrastText,
-                              }}
-                            >
-                              BUY
-                            </button>
-                          ) : (
-                            <div className="flex min-h-[34px] w-full items-center justify-center rounded-lg border border-white/10 bg-white/4 px-1.5 py-1 text-center text-[10px] font-medium leading-tight text-slate-400 sm:text-[11px]">
-                              Not enough Spores
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  };
-
-                  return (
-                    <div
-                      key={category}
-                      className="flex min-w-0 flex-col gap-2 sm:gap-2.5"
-                    >
-                      <h3 className="border-b border-white/10 pb-1 text-center text-[11px] font-bold uppercase tracking-wider text-slate-300 sm:text-xs">
-                        {TRAIT_CATEGORY_LABELS[category]}
-                      </h3>
-
-                      {tier1Traits.map(renderTraitCard)}
-
-                      <div className="my-0.5 flex items-center gap-1.5 py-0.5">
-                        <div className="h-px flex-1 bg-white/12" />
-                        <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
-                          TIER 2
-                        </span>
-                        <div className="h-px flex-1 bg-white/12" />
-                      </div>
-
-                      {tier2Traits.map(renderTraitCard)}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-        </div>
+        <EvolutionModal
+          gameState={gameState}
+          isRivalThinking={isRivalTurn}
+          previewTrait={previewTrait}
+          previewSummary={traitPreviewData.summary}
+          onSelectPreviewTrait={setPreviewTrait}
+          onBuyTrait={handleBuyTrait}
+          onClose={() => {
+            setPreviewTrait(null);
+            setShowEvolve(false);
+          }}
+        />
       )}
 
       {/* Game Menu & Save / Load Modal */}

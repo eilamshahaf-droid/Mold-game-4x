@@ -9,16 +9,22 @@ import {
   MoldId,
   TerrainType,
   TraitId,
+  TraitPath,
+  TraitTier,
   YeastStrain,
   calculateTurnIncomeForColony,
   countColonyHexes,
   countColonyYeastCells,
   countColonyYeastCellsByStrain,
   getAttackerPressure,
+  getColonyPathsOwned,
   getColonyScoreBreakdown,
+  getOppositeTier2Trait,
+  getTraitCurrentCost,
   hexDistance,
   isColonyOverextended,
   isHexLeechedByEnemy,
+  isTraitHalfPrice,
 } from './rules';
 import type {
   RivalActionDecisionRecord,
@@ -139,6 +145,9 @@ export type PlaytestEventType =
   | 'conquer'
   | 'district'
   | 'trait'
+  | 'trait_bought'
+  | 'trait_locked'
+  | 'ferment'
   | 'yeast'
   | 'yeast_placed'
   | 'yeast_killed'
@@ -169,6 +178,14 @@ export interface PlaytestEvent {
   key?: string;
   terrain?: TerrainType;
   detail?: string;
+  trait?: TraitId;
+  path?: TraitPath;
+  tier?: TraitTier;
+  costPaid?: number;
+  halfPrice?: boolean;
+  because?: TraitId;
+  sugarSpent?: number;
+  sporesGained?: number;
   strain?: YeastStrain;
   by?: 'player' | 'rival' | 'brush' | 'conquest';
   reason?: string;
@@ -269,6 +286,10 @@ export interface PlaytestGameRecord {
   scoreBreakdown?: {
     player: { spores: number; land: number; total: number };
     rival: { spores: number; land: number; total: number };
+  };
+  pathsOwned?: {
+    player: Record<TraitPath, TraitId[]>;
+    rival: Record<TraitPath, TraitId[]>;
   };
   totalMinutes?: number;
   survey?: PlaytestSurveyResponse;
@@ -856,11 +877,17 @@ export function diffGameStatesForEvents(
           before.hexes,
           defender
         );
+        const attackerTraits =
+          attacker === 'player' ? before.playerTraits : before.rival.traits;
+        const defenderTraits =
+          defender === 'player' ? before.playerTraits : before.rival.traits;
         const pressureValue = getAttackerPressure(
           before.hexes,
           attacker,
           beforeHex,
-          before.difficulty
+          before.difficulty,
+          attackerTraits,
+          defenderTraits
         ).pressure;
         events.push({
           turn,
@@ -936,34 +963,122 @@ export function diffGameStatesForEvents(
     }
   }
 
-  // 2. Traits bought
+  // 2. Traits bought (plus tier-2 mutual-exclusion lock events)
   const beforePlayerTraits = new Set(before.playerTraits);
   for (const t of after.playerTraits) {
     if (!beforePlayerTraits.has(t)) {
+      const def = CONFIG.traits[t];
+      const halfPrice = isTraitHalfPrice(before, 'player', t);
+      const spent = spentFor('player');
+      const costPaid =
+        spent.spores > 0 ? spent.spores : getTraitCurrentCost(before, 'player', t);
       events.push({
         turn,
         side: 'player',
-        type: 'trait',
+        type: 'trait_bought',
+        trait: t,
+        path: def.path,
+        tier: def.tier,
+        costPaid,
+        halfPrice,
         detail: t,
-        resourcesSpent: spentFor('player'),
+        resourcesSpent: spent,
         ...(msSinceTurnStart !== undefined ? { msSinceTurnStart } : {}),
       });
+      if (def.tier === 2) {
+        const lockedTrait = getOppositeTier2Trait(t);
+        if (lockedTrait) {
+          events.push({
+            turn,
+            side: 'player',
+            type: 'trait_locked',
+            trait: lockedTrait,
+            because: t,
+            path: def.path,
+            tier: 2,
+            detail: `${lockedTrait} locked by ${t}`,
+            resourcesSpent: zeroSpent,
+          });
+        }
+      }
       primaryActionEmitted = true;
     }
   }
   const beforeRivalTraits = new Set(before.rival.traits);
   for (const t of after.rival.traits) {
     if (!beforeRivalTraits.has(t)) {
+      const def = CONFIG.traits[t];
+      const halfPrice = isTraitHalfPrice(before, 'rival', t);
+      const spent = spentFor('rival');
+      const costPaid =
+        spent.spores > 0 ? spent.spores : getTraitCurrentCost(before, 'rival', t);
       events.push({
         turn,
         side: 'rival',
-        type: 'trait',
+        type: 'trait_bought',
+        trait: t,
+        path: def.path,
+        tier: def.tier,
+        costPaid,
+        halfPrice,
         detail: t,
-        resourcesSpent: spentFor('rival'),
+        resourcesSpent: spent,
         aiReasoning: attachReasoningOnce(),
       });
+      if (def.tier === 2) {
+        const lockedTrait = getOppositeTier2Trait(t);
+        if (lockedTrait) {
+          events.push({
+            turn,
+            side: 'rival',
+            type: 'trait_locked',
+            trait: lockedTrait,
+            because: t,
+            path: def.path,
+            tier: 2,
+            detail: `${lockedTrait} locked by ${t}`,
+            resourcesSpent: zeroSpent,
+          });
+        }
+      }
       primaryActionEmitted = true;
     }
+  }
+
+  // 2b. Ferment action
+  if (!before.playerFermentedThisTurn && after.playerFermentedThisTurn) {
+    events.push({
+      turn,
+      side: 'player',
+      type: 'ferment',
+      sugarSpent: CONFIG.fermentSugarCost,
+      sporesGained: CONFIG.fermentSporeGain,
+      detail: `${CONFIG.fermentSugarCost}S->${CONFIG.fermentSporeGain}Sp`,
+      resourcesSpent: {
+        sugar: CONFIG.fermentSugarCost,
+        moisture: 0,
+        spores: 0,
+      },
+      ...(msSinceTurnStart !== undefined ? { msSinceTurnStart } : {}),
+    });
+    primaryActionEmitted = true;
+  }
+  if (!before.rival.fermentedThisTurn && after.rival.fermentedThisTurn) {
+    events.push({
+      turn,
+      side: 'rival',
+      type: 'ferment',
+      sugarSpent: CONFIG.fermentSugarCost,
+      sporesGained: CONFIG.fermentSporeGain,
+      detail: `${CONFIG.fermentSugarCost}S->${CONFIG.fermentSporeGain}Sp`,
+      resourcesSpent: {
+        sugar: CONFIG.fermentSugarCost,
+        moisture: 0,
+        spores: 0,
+      },
+      aiReasoning: attachReasoningOnce(),
+    });
+    primaryActionEmitted = true;
   }
 
   // 3. Yeast placed, killed, or starved
@@ -1740,6 +1855,10 @@ export function finalizePlaytestGame(
         total: rivalScore.total,
       },
     };
+    rec.pathsOwned = {
+      player: getColonyPathsOwned(state.playerTraits),
+      rival: getColonyPathsOwned(state.rival.traits),
+    };
     rec.totalMinutes = computeTotalMinutes(rec.startedAt, endedAt);
   });
   return wrapper !== null;
@@ -1780,6 +1899,10 @@ export function abandonPlaytestGame(
         land: rivalScore.land,
         total: rivalScore.total,
       },
+    };
+    rec.pathsOwned = {
+      player: getColonyPathsOwned(state.playerTraits),
+      rival: getColonyPathsOwned(state.rival.traits),
     };
     rec.totalMinutes = computeTotalMinutes(rec.startedAt, endedAt);
   });

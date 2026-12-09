@@ -101,6 +101,7 @@ export type GameLogActionType =
   | 'trait'
   | 'attack_bacteria'
   | 'yeast'
+  | 'ferment'
   | 'end_turn';
 
 export interface GameLogAction {
@@ -623,6 +624,10 @@ export function buildRivalActionLogEntries(
         key = tieKey.startsWith('spread_yeast:')
           ? tieKey.slice('spread_yeast:'.length)
           : undefined;
+        break;
+      case 'ferment':
+        type = 'ferment';
+        detail = `+${CONFIG.fermentSporeGain} Spores`;
         break;
     }
 

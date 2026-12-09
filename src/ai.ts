@@ -8,8 +8,10 @@ import {
   GameState,
   HEX_DIRECTIONS,
   HexTile,
+  MoldId,
   TRAIT_ORDER,
   TraitId,
+  TraitPath,
   applyRivalStartOfTurn,
   attackBacteriaForColony,
   buildDistrictForColony,
@@ -17,6 +19,7 @@ import {
   calculateTurnIncomeForColony,
   canAttackHexForColony,
   canBuildDistrictOnHexForColony,
+  canFermentForColony,
   canKillEnemyYeastForColony,
   canSpreadYeastForColony,
   claimHexForColony,
@@ -26,6 +29,7 @@ import {
   countColonyHexes,
   countColonyHexesTouchingTerrain,
   countNeighborOwners,
+  fermentForColony,
   finishTurnAfterRival,
   getAttackerPressure,
   getClaimCostForHex,
@@ -38,23 +42,34 @@ import {
   getDistrictCost,
   getDistrictYield,
   getEnemyDryStackCount,
+  getKillEnemyYeastCost,
   getLeechYeastBonus,
   getMaxConquestsPerTurn,
+  getMaxYeastAlive,
   getNextUpkeep,
   getRequiredConquestMarginForHex,
   getRivalAttacksPerTurn,
   getTerrainYieldForColony,
   getTotalDryMoistureDrainForColony,
-  getTraitCurrentCost,
+  getTraitStatusInfo,
+  getYeastMaxStack,
   hasColonyTrait,
   hexDistance,
   hexKey,
   isColonyWithinDistance,
   isHabitableForColony,
-  isTier2Unlocked,
   killEnemyYeastForColony,
   spreadYeastForColony,
 } from './rules';
+
+const MOLD_DEFAULT_PATH: Record<MoldId, TraitPath> = {
+  penicillium: 'chemistry',
+  neurospora: 'mycelium',
+  fusarium: 'mycelium',
+  aspergillus: 'digestion',
+  rhizopus: 'digestion',
+  cladosporium: 'chemistry',
+};
 
 interface ResourceWeights {
   sugar: number;
@@ -84,7 +99,8 @@ export type CandidateActionKind =
   | 'buy_trait'
   | 'attack'
   | 'raise_yeast'
-  | 'kill_yeast';
+  | 'kill_yeast'
+  | 'ferment';
 
 export interface RivalCandidateDecisionSummary {
   kind: CandidateActionKind;
@@ -628,8 +644,13 @@ function buildBoardContext(state: GameState): BoardContext {
     }
   }
   const aliveRivalYeast = state.yeastCells.filter((c) => c.owner === 'rival').length;
+  const maxRivalYeast = getMaxYeastAlive(state.rival.traits);
+  const maxRivalStack = getYeastMaxStack(state.rival.traits);
+  const firstRivalLeechBonus = state.rival.traits.includes('dimorphic_switch')
+    ? CONFIG.dimorphicLeechFirstBonus
+    : CONFIG.yeastLeechDiscount;
   const hasYeastAvailable =
-    state.rival.yeastSpreadThisTurn < 1 && aliveRivalYeast < CONFIG.yeastMaxAlive;
+    state.rival.yeastSpreadThisTurn < 1 && aliveRivalYeast < maxRivalYeast;
 
   let nearbyBacteriaCount = 0;
   for (const swarm of state.swarms) {
@@ -668,8 +689,8 @@ function buildBoardContext(state: GameState): BoardContext {
     );
     const nextLeechDelta =
       currentLeechStacks === 0
-        ? CONFIG.yeastLeechDiscount
-        : currentLeechStacks < CONFIG.yeastMaxStack
+        ? firstRivalLeechBonus
+        : currentLeechStacks < maxRivalStack
           ? CONFIG.yeastLeechExtraDiscount
           : 0;
     const unlockableByLeech =
@@ -750,8 +771,14 @@ function generateYeastCandidates(
     Math.min(1.0, 12 / Math.max(8, ctx.income.sugar))
   );
 
+  const rivalKillYeastCost = getKillEnemyYeastCost(state.rival.traits);
+  const rivalMaxStack = getYeastMaxStack(state.rival.traits);
+  const rivalFirstLeechBonus = state.rival.traits.includes('dimorphic_switch')
+    ? CONFIG.dimorphicLeechFirstBonus
+    : CONFIG.yeastLeechDiscount;
+
   // 1) KILL ENEMY YEAST: destroy player yeast touching 2 or more rival hexes when affordable
-  if (ctx.sugar >= CONFIG.yeastKillCost) {
+  if (ctx.sugar >= rivalKillYeastCost) {
     for (const cell of state.yeastCells) {
       if (cell.owner !== 'player') continue;
       if (!canKillEnemyYeastForColony(state, 'rival', cell.key)) continue;
@@ -777,13 +804,13 @@ function generateYeastCandidates(
         value += 12;
       }
 
-      const score = value - CONFIG.yeastKillCost * costFactor;
+      const score = value - rivalKillYeastCost * costFactor;
       if (score > 0) {
         const targetKey = cell.key;
         candidates.push({
           kind: 'kill_yeast',
           score,
-          sugarCost: CONFIG.yeastKillCost,
+          sugarCost: rivalKillYeastCost,
           tieKey: `kill_yeast:${targetKey}`,
           isUrgentDefence: true,
           apply: (s) => killEnemyYeastForColony(s, 'rival', targetKey),
@@ -793,15 +820,23 @@ function generateYeastCandidates(
   }
 
   // 2) PLACE YEAST (Leech or Dry), counting ongoing Sugar upkeep as a cost
-  const existingUpkeep = getColonyYeastUpkeep(state.yeastCells, 'rival');
+  const existingUpkeep = getColonyYeastUpkeep(
+    state.yeastCells,
+    'rival',
+    state.rival.traits
+  );
+  const aliveRivalCount = state.yeastCells.filter((c) => c.owner === 'rival').length;
+  const nextYeastIsFree =
+    aliveRivalCount === 0 && state.rival.traits.includes('dimorphic_switch');
+  const nextUpkeepStep = nextYeastIsFree ? 0 : CONFIG.yeastUpkeepCost;
   const upkeepHorizon = Math.min(5, ctx.turnsLeft);
   const upkeepCostPenalty =
-    upkeepHorizon * CONFIG.yeastUpkeepCost * costFactor;
+    upkeepHorizon * nextUpkeepStep * costFactor;
   const totalPlacementCostPenalty =
     CONFIG.yeastSpreadCost * costFactor + upkeepCostPenalty;
 
   // Avoid placing yeast if rival can't sustainably afford its Sugar upkeep
-  if (ctx.income.sugar - existingUpkeep - CONFIG.yeastUpkeepCost < 2) {
+  if (ctx.income.sugar - existingUpkeep - nextUpkeepStep < 2) {
     return;
   }
 
@@ -823,7 +858,8 @@ function generateYeastCandidates(
     const existingDryDrain = getTotalDryMoistureDrainForColony(
       state.hexes,
       state.yeastCells,
-      'player'
+      'player',
+      state.rival.traits
     );
     playerBaseNetMoisture =
       playerIncome.moisture - playerUpkeep - existingDryDrain;
@@ -847,11 +883,11 @@ function generateYeastCandidates(
           nb,
           'leech'
         );
-        if (currentStacks >= CONFIG.yeastMaxStack) continue;
+        if (currentStacks >= rivalMaxStack) continue;
 
         const addedBonus =
           currentStacks === 0
-            ? CONFIG.yeastLeechDiscount
+            ? rivalFirstLeechBonus
             : CONFIG.yeastLeechExtraDiscount;
 
         const bd = getConquestBreakdown(state, 'rival', nb.key);
@@ -929,9 +965,10 @@ function generateYeastCandidates(
         const currentDryStacks = getEnemyDryStackCount(
           state.yeastCells,
           'player',
-          nb
+          nb,
+          state.rival.traits
         );
-        if (currentDryStacks < CONFIG.yeastMaxStack) {
+        if (currentDryStacks < rivalMaxStack) {
           addedDrain += CONFIG.yeastDryDrain;
         }
       }
@@ -1193,10 +1230,13 @@ function generateClaimCandidates(
       state.hexes,
       'player',
       hex,
-      state.difficulty
+      state.difficulty,
+      state.playerTraits,
+      state.rival.traits
     ).pressure;
     const playerLeechAfter = getLeechYeastBonus(
-      countAdjacentColonyYeastByStrain(state.yeastCells, 'player', hex, 'leech')
+      countAdjacentColonyYeastByStrain(state.yeastCells, 'player', hex, 'leech'),
+      state.playerTraits
     );
     const playerSupportAfter =
       counts.player - counts.rival + playerPressureAfter + playerLeechAfter;
@@ -1581,11 +1621,12 @@ function generateEvolutionCandidates(
   ctx: BoardContext,
   candidates: CandidateAction[]
 ): void {
-  const tier2Unlocked = isTier2Unlocked(state, 'rival');
+  const preferredPath = MOLD_DEFAULT_PATH[state.rival.mold];
 
   // Precompute board stats relevant to situational traits
   let ownedCrumb = 0;
   let ownedResourceDistricts = 0;
+  let playerPressureOnRivalBorder = 0;
   for (const h of state.hexes.values()) {
     if (h.owner !== 'rival') continue;
     if (h.terrain === 'crumb') ownedCrumb++;
@@ -1596,11 +1637,27 @@ function generateEvolutionCandidates(
     ) {
       ownedResourceDistricts++;
     }
+    const nbCounts = countNeighborOwners(state.hexes, h);
+    if (nbCounts.player > 0 && !h.isCapital) {
+      const pInfo = getAttackerPressure(
+        state.hexes,
+        'player',
+        h,
+        state.difficulty,
+        state.playerTraits,
+        state.rival.traits
+      );
+      if (pInfo.pressure > playerPressureOnRivalBorder) {
+        playerPressureOnRivalBorder = pInfo.pressure;
+      }
+    }
   }
 
   const touchingJam = countColonyHexesTouchingTerrain(state.hexes, 'rival', 'jam_sea');
   const touchingSalt = countColonyHexesTouchingTerrain(state.hexes, 'rival', 'salt_field');
   const touchingCrust = countColonyHexesTouchingTerrain(state.hexes, 'rival', 'crust');
+  const rivalYeastAlive = state.yeastCells.filter((c) => c.owner === 'rival').length;
+  const playerYeastAlive = state.yeastCells.filter((c) => c.owner === 'player').length;
 
   let threatenedImportantCount = 0;
   for (const info of ctx.threatenedRivalHexes.values()) {
@@ -1610,99 +1667,157 @@ function generateEvolutionCandidates(
   const claimableCount = getClaimableHexKeysForColony(state, 'rival').size;
 
   for (const trait of TRAIT_ORDER) {
-    if (hasColonyTrait(state, 'rival', trait)) continue;
-    if (CONFIG.traits[trait].tier === 2 && !tier2Unlocked) continue;
+    const status = getTraitStatusInfo(state, 'rival', trait);
+    if (status.owned || status.locked || !status.affordable) continue;
 
-    const price = getTraitCurrentCost(state, 'rival', trait);
-    if (ctx.spores < price) continue;
+    const def = CONFIG.traits[trait];
+    const price = status.currentCost;
 
-    // Late game: protect Spores score unless the trait gives an immediate combat/defense win
+    // Late game: protect Spores score unless the trait gives an immediate combat/defense/spore boost
     if (
       state.turn > CONFIG.aiEvolutionMaxTurn &&
       trait !== 'invasive_hyphae' &&
-      trait !== 'melanin_wall'
+      trait !== 'melanin_wall' &&
+      trait !== 'mycotoxin' &&
+      trait !== 'ferment'
     ) {
       continue;
     }
 
     let rawValue = 0;
     switch (trait) {
-      case 'glycerol_core':
-        if (touchingJam === 0) continue;
-        rawValue = touchingJam * 5.0 + 4.5;
-        break;
-      case 'salt_pump':
-        if (touchingSalt === 0) continue;
-        rawValue = touchingSalt * 4.5 + 3.5;
-        break;
-      case 'citric_etch':
-        if (touchingCrust === 0) continue;
-        rawValue = touchingCrust * 2.5 + (claimableCount <= 3 ? 8 : 1.5);
-        break;
-      case 'amylase_burst':
-        rawValue = ownedCrumb * 1.15 * Math.min(12, ctx.turnsLeft) / 6;
+      case 'apical_growth':
+        rawValue =
+          state.difficulty === 'hard'
+            ? ctx.isTouchingPlayer
+              ? 18 + Math.min(8, ctx.plannedConquests.length * 2)
+              : ctx.isNearPlayer
+                ? 11
+                : 5
+            : ctx.isTouchingPlayer
+              ? 8
+              : 4;
         break;
       case 'hyphal_fusion':
-        rawValue = ctx.turnsLeft >= 14 ? 14 + Math.min(8, ctx.ownedCount * 0.4) : 4;
-        break;
-      case 'rhizomorph_cords':
-        rawValue = ownedResourceDistricts * 4.2 + (ctx.turnsLeft >= 15 ? 4 : 0);
-        break;
-      case 'airborne_conidia':
         rawValue =
-          state.mapType !== 'bread_slice'
-            ? 14
-            : claimableCount <= 3
-              ? 13
-              : ctx.isNearPlayer
-                ? 8
-                : 5;
-        break;
-      case 'osmotic_yeast':
-        rawValue = ctx.isTouchingPlayer
-          ? 14 + (state.resources.moisture <= 18 ? 6 : 0)
-          : ctx.isNearPlayer
-            ? 7
-            : 2;
+          ctx.turnsLeft >= 14
+            ? 15 + Math.min(9, ctx.ownedCount * 0.35)
+            : 5;
         break;
       case 'invasive_hyphae':
         rawValue = ctx.isTouchingPlayer
-          ? 24 + Math.min(10, ctx.plannedConquests.length * 2.5)
+          ? 26 + Math.min(10, ctx.plannedConquests.length * 2.5)
           : ctx.isNearPlayer
-            ? 14
+            ? 15
+            : 5;
+        break;
+      case 'fairy_ring':
+        rawValue =
+          state.difficulty === 'hard'
+            ? ctx.isTouchingPlayer
+              ? 22 + Math.min(10, ctx.ownedCount * 0.3)
+              : ctx.isNearPlayer
+                ? 13
+                : 4
             : 4;
-        break;
-      case 'mycotoxin':
-        rawValue =
-          (ctx.isTouchingPlayer ? 13 : ctx.isNearPlayer ? 7 : 2) +
-          threatenedImportantCount * 5 +
-          Math.min(8, ctx.nearbyBacteriaCount * 2.5);
-        break;
-      case 'melanin_wall':
-        rawValue =
-          (ctx.useDefence ? threatenedImportantCount * 15 : 0) +
-          (ctx.isTouchingPlayer ? 12 : ctx.isNearPlayer ? 6 : 1);
         break;
       case 'antibiotic_halo':
         rawValue =
           ctx.nearbyBacteriaCount * 4.5 +
-          ctx.existingRivalBrushes.length * 4.0;
+          ctx.existingRivalBrushes.length * 4.0 +
+          2;
+        break;
+      case 'melanin_wall':
+        rawValue =
+          (ctx.useDefence ? threatenedImportantCount * 15 : 0) +
+          (ctx.isTouchingPlayer ? 13 : ctx.isNearPlayer ? 7 : 2);
+        break;
+      case 'mycotoxin':
+        rawValue =
+          (ctx.isTouchingPlayer ? 15 : ctx.isNearPlayer ? 8 : 2) +
+          playerPressureOnRivalBorder * 6 +
+          threatenedImportantCount * 5 +
+          Math.min(8, ctx.nearbyBacteriaCount * 2.5);
         break;
       case 'antibiotic_surge':
         rawValue =
           ctx.existingRivalBrushes.length > 0
-            ? ctx.nearbyBacteriaCount * 5.0
+            ? ctx.nearbyBacteriaCount * 5.5 + 4
             : 0;
+        break;
+      case 'dimorphic_switch':
+        rawValue =
+          (ctx.isTouchingPlayer && ctx.income.sugar >= 14 ? 17 : ctx.isNearPlayer ? 9 : 3) +
+          rivalYeastAlive * 3;
+        break;
+      case 'osmotic_yeast':
+        rawValue = ctx.isTouchingPlayer
+          ? 16 +
+            (ctx.income.sugar >= 14 ? 4 : 0) +
+            (state.resources.moisture <= 18 ? 6 : 0)
+          : ctx.isNearPlayer
+            ? 8
+            : 2;
+        break;
+      case 'killer_yeast':
+        rawValue =
+          (ctx.isTouchingPlayer ? 16 : 5) +
+          rivalYeastAlive * 4 +
+          playerYeastAlive * 5;
+        break;
+      case 'ferment':
+        rawValue =
+          ctx.income.sugar >= 25
+            ? 24 + Math.min(12, ctx.turnsLeft * 0.5)
+            : ctx.income.sugar >= 18 && ctx.sugar >= 20
+              ? 14
+              : 4;
+        break;
+      case 'amylase_burst':
+        rawValue =
+          (ownedCrumb * 1.15 * Math.min(12, ctx.turnsLeft)) / 6 + 2;
+        break;
+      case 'osmotolerance':
+        if (touchingJam === 0 && touchingSalt === 0) continue;
+        rawValue = touchingJam * 5.2 + touchingSalt * 4.8 + 5;
+        break;
+      case 'airborne_conidia':
+        rawValue =
+          state.mapType !== 'bread_slice'
+            ? 15
+            : claimableCount <= 3
+              ? 14
+              : ctx.isNearPlayer
+                ? 9
+                : 6;
+        break;
+      case 'citric_etch':
+        if (touchingCrust === 0) continue;
+        rawValue = touchingCrust * 2.8 + (claimableCount <= 3 ? 10 : 3);
+        break;
+      case 'rhizomorph_cords':
+        rawValue =
+          ownedResourceDistricts * 4.4 + (ctx.turnsLeft >= 15 ? 5 : 0);
         break;
     }
 
+    // Default mold path lean bonus (still allows situational tier-1 picks from any path)
+    if (def.path === preferredPath) {
+      rawValue += def.tier === 2 ? 6 : 4;
+    }
+
+    // Small stepping-stone bonus when buying the 2nd tier-1 trait unlocks that path's tier-2
+    if (def.tier === 1 && status.tier1OwnedCount === CONFIG.tier2UnlockPerPath - 1) {
+      rawValue += def.path === preferredPath ? 4 : 2;
+    }
+
     // Penalize spending Spores based on price (stricter later in match)
-    const sporeCostFactor = ctx.turnsLeft <= 15 ? 1.1 : 0.65;
+    const sporeCostFactor = ctx.turnsLeft <= 15 ? 0.95 : 0.55;
     const score = rawValue - price * sporeCostFactor;
 
     // Avoid blowing almost all Spores on a mediocre trait
     if (score <= 1.5) continue;
-    if (price > ctx.spores * 0.7 && score < 8) continue;
+    if (price > ctx.spores * 0.75 && score < 7) continue;
 
     candidates.push({
       kind: 'buy_trait',
@@ -1710,7 +1825,9 @@ function generateEvolutionCandidates(
       sugarCost: 0,
       tieKey: `trait:${trait}`,
       isUrgentDefence:
-        trait === 'melanin_wall' && ctx.useDefence && threatenedImportantCount > 0,
+        (trait === 'melanin_wall' || trait === 'mycotoxin') &&
+        ctx.useDefence &&
+        threatenedImportantCount > 0,
       apply: (s) => buyTraitForColony(s, 'rival', trait),
     });
   }
@@ -2038,6 +2155,35 @@ export function planRivalTurnActions(
     current = next;
     steps.push(current);
     guard++;
+  }
+
+  // After conquests, claims, and other actions, convert spare Sugar via Ferment if owned
+  if (!current.isGameOver && canFermentForColony(current, 'rival')) {
+    const afterFerment = fermentForColony(current, 'rival');
+    if (afterFerment !== current) {
+      if (onDecision) {
+        onDecision({
+          stepIndex: steps.length,
+          chosen: {
+            kind: 'ferment',
+            tieKey: 'ferment',
+            score: 10,
+            sugarCost: CONFIG.fermentSugarCost,
+          },
+          considered: [
+            {
+              kind: 'ferment',
+              tieKey: 'ferment',
+              score: 10,
+              sugarCost: CONFIG.fermentSugarCost,
+              chosen: true,
+            },
+          ],
+        });
+      }
+      current = afterFerment;
+      steps.push(current);
+    }
   }
 
   return steps;
