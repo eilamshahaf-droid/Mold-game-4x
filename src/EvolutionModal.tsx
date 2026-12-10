@@ -1,12 +1,28 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
+  Cable,
   Check,
   ChevronLeft,
-  ChevronRight,
+  ChevronsRight,
+  CircleDot,
+  CupSoda,
+  Droplet,
+  DropletOff,
+  Egg,
   Eye,
+  Grid2x2,
   Lock,
-  Sparkles,
+  MoveUpRight,
+  Network,
+  Pickaxe,
+  Plus,
+  Radar,
+  Repeat,
+  Shield,
+  Wind,
   X,
+  Zap,
+  type LucideIcon,
 } from 'lucide-react';
 import {
   CONFIG,
@@ -18,6 +34,7 @@ import {
   countPathTier1TraitsOwned,
   getTraitStatusInfo,
 } from './rules';
+import { TraitDiagram } from './TraitDiagram';
 
 interface EvolutionModalProps {
   gameState: GameState;
@@ -29,6 +46,129 @@ interface EvolutionModalProps {
   onClose: () => void;
 }
 
+const TRAIT_ICONS: Record<string, LucideIcon> = {
+  MoveUpRight,
+  Network,
+  ChevronsRight,
+  CircleDot,
+  Radar,
+  Shield,
+  Droplet,
+  Zap,
+  Egg,
+  DropletOff,
+  Grid2x2,
+  Repeat,
+  Plus,
+  CupSoda,
+  Wind,
+  Pickaxe,
+  Cable,
+};
+
+const HEX_CLIP =
+  'polygon(25% 0%, 75% 0%, 100% 50%, 75% 100%, 25% 100%, 0% 50%)';
+
+function findDefaultSelectedTrait(gameState: GameState): TraitId {
+  for (const pathId of TRAIT_PATH_ORDER) {
+    const pathDef = TRAIT_PATHS[pathId];
+    for (const traitId of [...pathDef.tier1, ...pathDef.tier2]) {
+      const status = getTraitStatusInfo(gameState, 'player', traitId);
+      if (status.affordable) return traitId;
+    }
+  }
+  return TRAIT_PATHS[TRAIT_PATH_ORDER[0]].tier1[0];
+}
+
+interface HexBadgeProps {
+  iconName: string;
+  color: string;
+  state: 'owned' | 'can_buy' | 'unaffordable' | 'locked';
+  selected?: boolean;
+  size: 'sm' | 'md' | 'lg';
+}
+
+const HexBadge: React.FC<HexBadgeProps> = ({
+  iconName,
+  color,
+  state,
+  selected = false,
+  size,
+}) => {
+  const Icon = TRAIT_ICONS[iconName] ?? Zap;
+
+  const dims =
+    size === 'lg'
+      ? { w: 56, h: 48, icon: 22 }
+      : size === 'md'
+        ? { w: 46, h: 40, icon: 18 }
+        : { w: 40, h: 34, icon: 15 };
+
+  const isOwned = state === 'owned';
+  const isLocked = state === 'locked';
+  const outlineColor = isLocked ? '#475569' : color;
+  const innerBg = isOwned ? color : isLocked ? '#141b29' : '#0d1320';
+  const iconColor = isOwned ? '#0b0f17' : isLocked ? '#64748b' : color;
+  const opacityClass =
+    state === 'locked'
+      ? 'opacity-40'
+      : state === 'unaffordable'
+        ? 'opacity-70'
+        : 'opacity-100';
+
+  return (
+    <span
+      className="relative inline-flex shrink-0 items-center justify-center"
+      style={{ width: dims.w + 8, height: dims.h + 8 }}
+    >
+      {/* Crisp outer selection ring (kept full opacity so selected locked hexes still read clearly) */}
+      {selected && (
+        <svg
+          width={dims.w + 8}
+          height={dims.h + 8}
+          viewBox="0 0 108 94"
+          className="pointer-events-none absolute inset-0"
+          aria-hidden="true"
+        >
+          <polygon
+            points="28,3 80,3 105,47 80,91 28,91 3,47"
+            fill="none"
+            stroke={isLocked ? '#cbd5e1' : color}
+            strokeWidth="3.5"
+            strokeLinejoin="round"
+          />
+        </svg>
+      )}
+
+      {/* Hexagon fill + uniform-width CSS clip-path outline */}
+      <span
+        className={`relative inline-flex items-center justify-center transition-opacity ${opacityClass}`}
+        style={{
+          width: dims.w,
+          height: dims.h,
+          clipPath: HEX_CLIP,
+          backgroundColor: outlineColor,
+        }}
+      >
+        <span
+          className="flex items-center justify-center"
+          style={{
+            width: dims.w - 4,
+            height: dims.h - 4,
+            clipPath: HEX_CLIP,
+            backgroundColor: innerBg,
+          }}
+        >
+          <Icon
+            style={{ width: dims.icon, height: dims.icon, color: iconColor }}
+            strokeWidth={2.2}
+          />
+        </span>
+      </span>
+    </span>
+  );
+};
+
 export const EvolutionModal: React.FC<EvolutionModalProps> = ({
   gameState,
   isRivalThinking,
@@ -38,33 +178,14 @@ export const EvolutionModal: React.FC<EvolutionModalProps> = ({
   onBuyTrait,
   onClose,
 }) => {
-  const [activePathIdx, setActivePathIdx] = useState<number>(0);
-  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const [selectedTrait, setSelectedTrait] = useState<TraitId | null>(null);
 
-  const handleTouchStart = (e: React.TouchEvent) => {
-    const t = e.touches[0];
-    if (!t) return;
-    touchStartRef.current = { x: t.clientX, y: t.clientY };
-  };
+  const activeTrait: TraitId = useMemo(
+    () => selectedTrait ?? findDefaultSelectedTrait(gameState),
+    [selectedTrait, gameState]
+  );
 
-  const handleTouchEnd = (e: React.TouchEvent) => {
-    const start = touchStartRef.current;
-    touchStartRef.current = null;
-    const t = e.changedTouches[0];
-    if (!start || !t) return;
-    const dx = t.clientX - start.x;
-    const dy = t.clientY - start.y;
-    if (Math.abs(dx) < 44 || Math.abs(dx) < Math.abs(dy) * 1.2) return;
-    if (dx < 0) {
-      setActivePathIdx((idx) => (idx + 1) % TRAIT_PATH_ORDER.length);
-    } else {
-      setActivePathIdx(
-        (idx) => (idx - 1 + TRAIT_PATH_ORDER.length) % TRAIT_PATH_ORDER.length
-      );
-    }
-  };
-
-  // Compact live map preview bar when a trait card is tapped
+  // Existing compact live map preview bar when "Show on map" is tapped
   if (previewTrait) {
     const def = CONFIG.traits[previewTrait];
     const pathDef = TRAIT_PATHS[def.path];
@@ -144,7 +265,7 @@ export const EvolutionModal: React.FC<EvolutionModalProps> = ({
               ) : status.lockedReason === 'need_tier1' ? (
                 <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400">
                   <Lock className="h-3.5 w-3.5" />
-                  Own 2 Tier 1 in {pathDef.name} ({status.tier1OwnedCount}/2)
+                  Need 2 Tier 1 in {pathDef.name}
                 </span>
               ) : (
                 <button
@@ -156,12 +277,13 @@ export const EvolutionModal: React.FC<EvolutionModalProps> = ({
                   }}
                   className={`whitespace-nowrap rounded-lg px-3.5 py-1.5 text-xs font-bold transition ${
                     canBuy
-                      ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                      ? 'text-slate-950 hover:brightness-110'
                       : 'cursor-not-allowed border border-slate-700 bg-slate-900 text-slate-500'
                   }`}
+                  style={canBuy ? { backgroundColor: pathDef.color } : undefined}
                 >
                   {canBuy
-                    ? `Buy · ${status.currentCost} Spores`
+                    ? `Evolve · ${status.currentCost} Spores`
                     : `Need ${status.currentCost} Spores`}
                 </button>
               )}
@@ -172,139 +294,69 @@ export const EvolutionModal: React.FC<EvolutionModalProps> = ({
     );
   }
 
-  const renderTraitCard = (traitId: TraitId, pathColor: string) => {
-    const def = CONFIG.traits[traitId];
+  const getVisualState = (
+    traitId: TraitId
+  ): 'owned' | 'can_buy' | 'unaffordable' | 'locked' => {
     const status = getTraitStatusInfo(gameState, 'player', traitId);
-    const canBuy = status.affordable && !isRivalThinking;
-    const isChoseOtherLocked =
-      status.lockedReason === 'chose_other' && status.lockedByTrait !== null;
-    const isNeedTier1Locked = status.lockedReason === 'need_tier1';
+    if (status.owned) return 'owned';
+    if (
+      status.lockedReason === 'need_tier1' ||
+      status.lockedReason === 'chose_other'
+    ) {
+      return 'locked';
+    }
+    if (status.affordable) return 'can_buy';
+    return 'unaffordable';
+  };
+
+  const renderHexNode = (traitId: TraitId, pathColor: string) => {
+    const def = CONFIG.traits[traitId];
+    const visualState = getVisualState(traitId);
+    const isSelected = activeTrait === traitId;
 
     return (
-      <div
+      <button
         key={traitId}
-        role="button"
-        tabIndex={0}
-        onClick={() => onSelectPreviewTrait(traitId)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            onSelectPreviewTrait(traitId);
-          }
-        }}
-        className={`group relative flex flex-col justify-between rounded-lg border p-2.5 text-left transition cursor-pointer ${
-          status.owned
-            ? 'border-emerald-500/50 bg-emerald-950/25'
-            : isChoseOtherLocked
-              ? 'border-slate-800/80 bg-slate-950/60 opacity-55'
-              : isNeedTier1Locked
-                ? 'border-slate-800/80 bg-slate-900/45 opacity-75'
-                : canBuy
-                  ? 'border-slate-600/90 bg-slate-900/85 hover:border-slate-400/90 hover:bg-slate-800/85'
-                  : 'border-slate-800/90 bg-slate-900/65 hover:border-slate-600/80'
-        }`}
+        type="button"
+        onClick={() => setSelectedTrait(traitId)}
+        aria-pressed={isSelected}
+        className="group flex w-full flex-col items-center rounded-md px-0.5 py-0.5 text-center transition-transform focus:outline-none focus-visible:ring-1 focus-visible:ring-slate-300 active:scale-[0.97]"
       >
-        <div>
-          <div className="flex items-start justify-between gap-2">
-            <span className="text-[13px] font-bold leading-snug text-white">
-              {def.name}
-            </span>
-            {status.owned ? (
-              <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold text-emerald-300">
-                <Check className="h-3.5 w-3.5" />
-                Owned
-              </span>
-            ) : isChoseOtherLocked ? (
-              <Lock className="h-3.5 w-3.5 shrink-0 text-slate-500" />
-            ) : (
-              <span className="shrink-0 font-mono text-xs font-bold tabular-nums">
-                {status.isHalfPrice ? (
-                  <span className="inline-flex items-baseline gap-1">
-                    <span className="text-[10px] text-slate-500 line-through">
-                      {status.baseCost}
-                    </span>
-                    <span className="text-emerald-300">
-                      {status.currentCost} Sp
-                    </span>
-                  </span>
-                ) : (
-                  <span
-                    className={
-                      canBuy ? 'text-amber-300' : 'text-slate-400'
-                    }
-                  >
-                    {status.currentCost} Sp
-                  </span>
-                )}
-              </span>
-            )}
-          </div>
+        {/* Phone/tablet hex (40x34) */}
+        <span className="lg:hidden">
+          <HexBadge
+            iconName={def.icon}
+            color={pathColor}
+            state={visualState}
+            selected={isSelected}
+            size="sm"
+          />
+        </span>
+        {/* Desktop hex (56x48) */}
+        <span className="hidden lg:inline-flex">
+          <HexBadge
+            iconName={def.icon}
+            color={pathColor}
+            state={visualState}
+            selected={isSelected}
+            size="lg"
+          />
+        </span>
 
-          <p className="mt-1 text-[11.5px] leading-snug text-slate-300">
-            {def.effectText}
-          </p>
-
-          {!status.owned && !isChoseOtherLocked && (
-            <p className="mt-1.5 text-[10.5px] leading-snug text-slate-400">
-              {status.isHalfPrice ? (
-                <span className="font-medium text-emerald-300/90">
-                  Half price active
-                </span>
-              ) : (
-                <>
-                  Half price: {def.adaptConditionLabel}{' '}
-                  <span className="font-mono text-slate-300">
-                    ({Math.min(status.progress, status.target)}/{status.target})
-                  </span>
-                </>
-              )}
-            </p>
-          )}
-        </div>
-
-        <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-slate-800/70 pt-2">
-          {status.owned ? (
-            <span className="inline-flex items-center gap-1 text-[10.5px] text-slate-400 group-hover:text-slate-200">
-              <Eye className="h-3 w-3" />
-              Show on map
-            </span>
-          ) : isChoseOtherLocked && status.lockedByTrait ? (
-            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-400">
-              <Lock className="h-3 w-3 shrink-0" />
-              Locked: you chose {CONFIG.traits[status.lockedByTrait].name}
-            </span>
-          ) : isNeedTier1Locked ? (
-            <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
-              <Lock className="h-3 w-3 shrink-0" />
-              Own 2 Tier 1 ({status.tier1OwnedCount}/2)
-            </span>
-          ) : (
-            <>
-              <span className="inline-flex items-center gap-1 text-[10.5px] text-slate-400 group-hover:text-slate-200">
-                <Eye className="h-3 w-3" />
-                Preview
-              </span>
-              {canBuy ? (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onBuyTrait(traitId);
-                  }}
-                  className="whitespace-nowrap rounded-md px-2.5 py-1 text-[11px] font-bold text-slate-950 transition hover:brightness-110"
-                  style={{ backgroundColor: pathColor }}
-                >
-                  Buy · {status.currentCost} Sp
-                </button>
-              ) : (
-                <span className="text-[10.5px] font-medium text-slate-500">
-                  Not enough Spores
-                </span>
-              )}
-            </>
-          )}
-        </div>
-      </div>
+        <span
+          className={`mt-0.5 line-clamp-2 max-w-[92px] text-[10.5px] leading-[1.15] lg:mt-1 lg:max-w-[120px] lg:text-[11px] ${
+            isSelected
+              ? 'font-semibold text-white'
+              : visualState === 'locked'
+                ? 'text-slate-500'
+                : visualState === 'owned'
+                  ? 'font-medium text-slate-100'
+                  : 'text-slate-300'
+          }`}
+        >
+          {def.shortText}
+        </span>
+      </button>
     );
   };
 
@@ -315,212 +367,229 @@ export const EvolutionModal: React.FC<EvolutionModalProps> = ({
     const chosenTier2 = pathDef.tier2.find((t) =>
       gameState.playerTraits.includes(t)
     );
+    const connectorActive = tier2Unlocked || Boolean(chosenTier2);
 
     return (
-      <section
-        key={pathId}
-        className="flex flex-col rounded-xl border border-slate-800/90 bg-[#0f1420]/90 p-3"
-        style={{ borderTopColor: pathDef.color, borderTopWidth: 2 }}
-      >
-        <div className="mb-2.5 flex items-baseline justify-between gap-2">
-          <div>
-            <h3
-              className="text-sm font-bold tracking-tight"
-              style={{ color: pathDef.color }}
-            >
-              {pathDef.name}
-            </h3>
-            <p className="text-[11px] text-slate-400">{pathDef.subtitle}</p>
-          </div>
-          <span className="font-mono text-[11px] text-slate-400">
-            T1 {t1Owned}/{pathDef.tier1.length}
-          </span>
-        </div>
+      <div key={pathId} className="flex min-w-0 flex-col items-center">
+        {/* Path heading */}
+        <h3
+          className="mb-1.5 w-full truncate text-center text-[11px] font-bold tracking-tight lg:mb-2.5 lg:text-xs"
+          style={{ color: pathDef.color }}
+        >
+          {pathDef.name}
+        </h3>
 
         {/* Tier 1 traits */}
-        <div className="flex flex-col gap-2">
+        <div className="flex w-full flex-col items-center gap-1.5 lg:gap-2.5">
           {pathDef.tier1.map((traitId) =>
-            renderTraitCard(traitId, pathDef.color)
+            renderHexNode(traitId, pathDef.color)
           )}
         </div>
 
-        {/* Tree branch connector from Tier 1 -> Tier 2 */}
-        <div className="my-2 flex flex-col items-center">
-          <svg
-            width="120"
-            height="24"
-            viewBox="0 0 120 24"
-            className="overflow-visible"
-            aria-hidden="true"
-          >
-            <line
-              x1="60"
-              y1="0"
-              x2="60"
-              y2="12"
-              stroke={tier2Unlocked || chosenTier2 ? pathDef.color : '#334155'}
-              strokeWidth="1.5"
-              strokeOpacity={tier2Unlocked || chosenTier2 ? 0.8 : 0.7}
-            />
-            <line
-              x1="28"
-              y1="12"
-              x2="92"
-              y2="12"
-              stroke={tier2Unlocked || chosenTier2 ? pathDef.color : '#334155'}
-              strokeWidth="1.5"
-              strokeOpacity={tier2Unlocked || chosenTier2 ? 0.8 : 0.7}
-            />
-            <line
-              x1="28"
-              y1="12"
-              x2="28"
-              y2="24"
-              stroke={tier2Unlocked || chosenTier2 ? pathDef.color : '#334155'}
-              strokeWidth="1.5"
-              strokeOpacity={tier2Unlocked || chosenTier2 ? 0.8 : 0.7}
-            />
-            <line
-              x1="92"
-              y1="12"
-              x2="92"
-              y2="24"
-              stroke={tier2Unlocked || chosenTier2 ? pathDef.color : '#334155'}
-              strokeWidth="1.5"
-              strokeOpacity={tier2Unlocked || chosenTier2 ? 0.8 : 0.7}
-            />
-          </svg>
-          <span className="mt-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-            {chosenTier2
-              ? `Tier 2 chosen: ${CONFIG.traits[chosenTier2].name}`
-              : tier2Unlocked
-                ? 'Tier 2 · Choose one'
-                : `Tier 2 · Unlock at 2 Tier 1 (${t1Owned}/2)`}
-          </span>
-        </div>
+        {/* Short vertical tier connector */}
+        <div
+          className="my-1.5 h-3.5 w-[2px] rounded-full lg:my-2 lg:h-5"
+          style={{
+            backgroundColor: connectorActive ? pathDef.color : '#334155',
+            opacity: connectorActive ? 0.85 : 0.7,
+          }}
+          aria-hidden="true"
+        />
 
-        {/* Tier 2 mutually exclusive pair */}
-        <div className="flex flex-col gap-2">
+        {/* Tier 2 traits */}
+        <div className="flex w-full flex-col items-center gap-1.5 lg:gap-2.5">
           {pathDef.tier2.map((traitId) =>
-            renderTraitCard(traitId, pathDef.color)
+            renderHexNode(traitId, pathDef.color)
           )}
         </div>
-      </section>
+      </div>
     );
   };
 
-  const activePath = TRAIT_PATH_ORDER[activePathIdx];
+  // Detail sheet data for currently selected trait
+  const selDef = CONFIG.traits[activeTrait];
+  const selPathDef = TRAIT_PATHS[selDef.path];
+  const selStatus = getTraitStatusInfo(gameState, 'player', activeTrait);
+  const selVisualState = getVisualState(activeTrait);
+  const canBuySelected = selStatus.affordable && !isRivalThinking;
+
+  let mainBtnLabel = `Evolve · ${selStatus.currentCost} Spores`;
+  if (selStatus.owned) {
+    mainBtnLabel = 'Owned ✓';
+  } else if (selStatus.lockedReason === 'need_tier1') {
+    mainBtnLabel = `Need 2 Tier 1 in ${selPathDef.name}`;
+  } else if (
+    selStatus.lockedReason === 'chose_other' &&
+    selStatus.lockedByTrait
+  ) {
+    mainBtnLabel = `Locked: you chose ${CONFIG.traits[selStatus.lockedByTrait].name}`;
+  } else if (!selStatus.affordable) {
+    mainBtnLabel = `Need ${selStatus.currentCost} Spores`;
+  }
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/72 p-2.5 backdrop-blur-sm sm:p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-1.5 backdrop-blur-sm sm:p-4"
       onClick={onClose}
     >
       <div
-        className="flex max-h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-slate-700/80 bg-[#0b0f17] text-slate-100 shadow-2xl"
+        className="flex max-h-[97dvh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-slate-700/80 bg-[#0b0f17] text-slate-100 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between gap-3 border-b border-slate-800/90 px-4 py-3 sm:px-5">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <Sparkles className="h-4 w-4 shrink-0 text-amber-300" />
-              <h2 className="truncate text-base font-bold text-white sm:text-lg">
-                Evolution Tree
-              </h2>
-            </div>
-            <p className="mt-0.5 text-xs text-slate-400">
-              Own 2 Tier 1 traits in a path to unlock its Tier 2 choice. Tap any
-              trait to preview it on the map.
-            </p>
-          </div>
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800/90 px-3.5 py-2.5 sm:px-5 sm:py-3">
+          <h2 className="text-base font-bold tracking-tight text-white sm:text-lg">
+            Evolve
+          </h2>
 
-          <div className="flex shrink-0 items-center gap-3">
-            <div className="text-right">
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+          <div className="flex shrink-0 items-center gap-2">
+            <div className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/35 bg-amber-500/12 px-3 py-1 font-mono text-xs font-bold tabular-nums text-amber-300">
+              <span>{gameState.resources.spores}</span>
+              <span className="font-sans text-[11px] font-semibold text-amber-200/85">
                 Spores
-              </div>
-              <div className="font-mono text-base font-bold tabular-nums text-amber-300">
-                {gameState.resources.spores}
-              </div>
+              </span>
             </div>
+
             <button
               type="button"
               onClick={onClose}
               aria-label="Close Evolution"
-              className="rounded-lg border border-slate-700/80 bg-slate-900/90 p-2 text-slate-300 hover:bg-slate-800 hover:text-white"
+              className="rounded-lg border border-slate-700/80 bg-slate-900/90 p-1.5 text-slate-300 transition hover:bg-slate-800 hover:text-white"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
         </div>
 
-        {/* Mobile swipeable path tab bar (< lg) */}
-        <div className="flex items-center justify-between gap-1 border-b border-slate-800/90 bg-slate-950/60 px-2 py-2 lg:hidden">
-          <button
-            type="button"
-            aria-label="Previous path"
-            onClick={() =>
-              setActivePathIdx(
-                (i) => (i - 1 + TRAIT_PATH_ORDER.length) % TRAIT_PATH_ORDER.length
-              )
-            }
-            className="rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+        {/* Body: stacked (tree top, sheet bottom) on phone; side-by-side (tree left, sheet right) on lg+ */}
+        <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+          {/* Tree section — never scrolls horizontally; fits phone without scrolling */}
+          <div className="flex shrink-0 flex-col justify-between px-2 pt-2.5 pb-2 lg:flex-1 lg:justify-center lg:px-5 lg:py-4">
+            <div className="grid grid-cols-4 gap-1 sm:gap-2 lg:gap-4">
+              {TRAIT_PATH_ORDER.map((pathId) => renderPathColumn(pathId))}
+            </div>
+
+            <p className="mt-2 text-center text-[10.5px] text-slate-400 lg:mt-4 lg:text-xs">
+              Filled = yours · Outline = can buy · Faded = locked
+            </p>
+          </div>
+
+          {/* Detail sheet: bottom on phone, right sidebar on lg+ */}
+          <aside
+            className="flex min-h-0 flex-1 flex-col justify-between overflow-y-auto border-t-2 bg-[#0e1421] px-3.5 py-3 lg:w-[350px] lg:flex-none lg:border-t-0 lg:border-l-2 lg:p-5"
+            style={{ borderColor: selPathDef.color }}
           >
-            <ChevronLeft className="h-4 w-4" />
-          </button>
-          <div className="flex flex-1 items-center justify-center gap-1 overflow-x-auto">
-            {TRAIT_PATH_ORDER.map((pathId, idx) => {
-              const p = TRAIT_PATHS[pathId];
-              const isActive = idx === activePathIdx;
-              return (
+            <div className="space-y-2.5 lg:space-y-4">
+              {/* Row 1: big hex + trait name + shortText in path color */}
+              <div className="flex items-center gap-2.5">
+                <HexBadge
+                  iconName={selDef.icon}
+                  color={selPathDef.color}
+                  state={selVisualState}
+                  size="md"
+                />
+                <div className="min-w-0 flex-1">
+                  <h3 className="truncate text-sm font-bold text-white sm:text-base">
+                    {selDef.name}
+                  </h3>
+                  <p
+                    className="truncate text-xs font-semibold"
+                    style={{ color: selPathDef.color }}
+                  >
+                    {selDef.shortText}
+                  </p>
+                </div>
+              </div>
+
+              {/* Row 2: TraitDiagram left + detailLines & half-price status right */}
+              <div className="flex items-start gap-3">
+                <TraitDiagram traitId={activeTrait} color={selPathDef.color} />
+
+                <div className="min-w-0 flex-1 space-y-1">
+                  {selDef.detailLines.map((line, idx) => {
+                    const hasNumber = /\d/.test(line);
+                    return (
+                      <p
+                        key={idx}
+                        className={`text-xs leading-snug ${
+                          hasNumber
+                            ? 'font-bold text-white'
+                            : 'font-normal text-slate-300'
+                        }`}
+                      >
+                        {line}
+                      </p>
+                    );
+                  })}
+
+                  {!selStatus.owned &&
+                    selStatus.lockedReason !== 'chose_other' && (
+                      <p className="pt-1 text-[11px] leading-snug text-slate-400">
+                        {selStatus.isHalfPrice ? (
+                          <span className="font-medium text-emerald-300">
+                            Half price unlocked
+                          </span>
+                        ) : (
+                          <>
+                            Half price: {selDef.adaptConditionLabel} (
+                            <span className="font-mono tabular-nums text-slate-300">
+                              {Math.min(selStatus.progress, selStatus.target)}/
+                              {selStatus.target}
+                            </span>
+                            )
+                          </>
+                        )}
+                      </p>
+                    )}
+                </div>
+              </div>
+
+              {/* Row 3: real biology fact */}
+              <p className="text-[11px] italic leading-snug text-slate-400">
+                {selDef.fact}
+              </p>
+            </div>
+
+            {/* Row 4: action buttons */}
+            <div className="mt-3 flex items-center gap-2 border-t border-slate-800/80 pt-2.5 lg:mt-5 lg:pt-3.5">
+              {selStatus.owned ? (
                 <button
-                  key={pathId}
                   type="button"
-                  onClick={() => setActivePathIdx(idx)}
-                  className={`whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-semibold transition ${
-                    isActive
-                      ? 'bg-slate-800 text-white'
-                      : 'text-slate-400 hover:text-slate-200'
+                  disabled
+                  className="flex-1 cursor-default whitespace-nowrap rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-2 text-xs font-bold text-emerald-300"
+                >
+                  Owned ✓
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={!canBuySelected}
+                  onClick={() => onBuyTrait(activeTrait)}
+                  className={`min-w-0 flex-1 truncate rounded-lg px-3 py-2 text-xs font-bold transition ${
+                    canBuySelected
+                      ? 'text-slate-950 hover:brightness-110 active:scale-[0.99]'
+                      : 'cursor-not-allowed border border-slate-700/90 bg-slate-900/90 text-slate-400'
                   }`}
                   style={
-                    isActive
-                      ? { boxShadow: `inset 0 -2px 0 0 ${p.color}` }
+                    canBuySelected
+                      ? { backgroundColor: selPathDef.color }
                       : undefined
                   }
                 >
-                  {p.name}
+                  {mainBtnLabel}
                 </button>
-              );
-            })}
-          </div>
-          <button
-            type="button"
-            aria-label="Next path"
-            onClick={() =>
-              setActivePathIdx((i) => (i + 1) % TRAIT_PATH_ORDER.length)
-            }
-            className="rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
-          >
-            <ChevronRight className="h-4 w-4" />
-          </button>
-        </div>
+              )}
 
-        {/* Desktop 4-column grid */}
-        <div className="hidden flex-1 overflow-y-auto p-4 lg:grid lg:grid-cols-4 lg:gap-3.5">
-          {TRAIT_PATH_ORDER.map((pathId) => renderPathColumn(pathId))}
-        </div>
-
-        {/* Mobile single-path swipeable content */}
-        <div
-          className="flex-1 overflow-y-auto p-3 lg:hidden"
-          onTouchStart={handleTouchStart}
-          onTouchEnd={handleTouchEnd}
-        >
-          {renderPathColumn(activePath)}
-          <p className="mt-2.5 text-center text-[11px] text-slate-500">
-            Swipe left or right to switch paths
-          </p>
+              <button
+                type="button"
+                onClick={() => onSelectPreviewTrait(activeTrait)}
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-700/90 bg-slate-900/90 px-2.5 py-2 text-xs font-semibold text-slate-200 transition hover:border-slate-500 hover:bg-slate-800 hover:text-white"
+              >
+                <Eye className="h-3.5 w-3.5" />
+                Show on map
+              </button>
+            </div>
+          </aside>
         </div>
       </div>
     </div>

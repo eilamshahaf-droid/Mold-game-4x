@@ -106,6 +106,10 @@ export interface TraitDefinition {
   category: TraitPath;
   name: string;
   effectText: string;
+  shortText: string;
+  detailLines: string[];
+  fact: string;
+  icon: string;
   baseCost: number;
   adaptTarget: number;
   adaptConditionLabel: string;
@@ -934,6 +938,13 @@ export const CONFIG = {
       name: 'Apical Growth',
       effectText:
         'Your pressure gets stronger: every 5 of your hexes 2 steps from a target give 2 support (instead of every 3 giving 1).',
+      shortText: 'Stronger push from 2 away',
+      detailLines: [
+        'Hexes 2 steps away help you take a hex',
+        '5 of them = 2 support (was 3 = 1)',
+      ],
+      fact: 'Real mold grows only from the tips of its threads.',
+      icon: 'MoveUpRight',
       baseCost: 30,
       adaptTarget: 5,
       adaptConditionLabel: 'touch the enemy with 5 hexes',
@@ -946,6 +957,10 @@ export const CONFIG = {
       name: 'Hyphal Fusion',
       effectText:
         'New claims get more expensive slower (every 3 hexes instead of every 2).',
+      shortText: 'New hexes stay cheap',
+      detailLines: ['Claim price goes up every 3 hexes, not every 2'],
+      fact: 'Threads of one mold fuse into a single network.',
+      icon: 'Network',
       baseCost: 40,
       adaptTarget: 40,
       adaptConditionLabel: 'own 40 hexes',
@@ -957,6 +972,10 @@ export const CONFIG = {
       category: 'mycelium',
       name: 'Invasive Hyphae',
       effectText: 'Conquer 2 hexes per turn, and conquests cost 25% less.',
+      shortText: '2 conquests a turn',
+      detailLines: ['Conquer 2 hexes per turn', 'Conquests cost 25% less'],
+      fact: 'Some molds drive their threads straight into living tissue.',
+      icon: 'ChevronsRight',
       baseCost: 130,
       adaptTarget: 4,
       adaptConditionLabel: 'conquer 4 hexes',
@@ -969,6 +988,13 @@ export const CONFIG = {
       name: 'Fairy Ring',
       effectText:
         'Your hexes 3 steps away also add pressure: every 4 of them give 1 support.',
+      shortText: 'Push from 3 away',
+      detailLines: [
+        'Hexes 3 steps away help you take a hex',
+        '4 of them = 1 support',
+      ],
+      fact: 'Mushroom rings in grass are one mold growing outward.',
+      icon: 'CircleDot',
       baseCost: 110,
       adaptTarget: 30,
       adaptConditionLabel: 'own 30 hexes',
@@ -981,6 +1007,12 @@ export const CONFIG = {
       name: 'Antibiotic Halo',
       effectText:
         'Your Brushes and Capital hit bacteria and enemy yeast up to 2 hexes away.',
+      shortText: 'Brushes reach 2 hexes',
+      detailLines: [
+        'Brushes and Capital hit bacteria and enemy yeast 2 hexes away',
+      ],
+      fact: 'Penicillium kills bacteria in a clear ring around it.',
+      icon: 'Radar',
       baseCost: 25,
       adaptTarget: 1,
       adaptConditionLabel: 'destroy 1 nest',
@@ -993,6 +1025,10 @@ export const CONFIG = {
       name: 'Melanin Wall',
       effectText:
         'The enemy needs 3 more neighbours than you to take your hexes.',
+      shortText: 'Hard to take your hexes',
+      detailLines: ['Enemy needs 3 more neighbours than you to take a hex'],
+      fact: 'Black melanin armours mold cells, even against radiation.',
+      icon: 'Shield',
       baseCost: 25,
       adaptTarget: 2,
       adaptConditionLabel: 'lose 2 hexes to conquest',
@@ -1005,6 +1041,14 @@ export const CONFIG = {
       name: 'Mycotoxin',
       effectText:
         'The enemy pays 50% more to conquer your hexes, enemy pressure against you is halved, and swarms that eat your hex take 1 damage.',
+      shortText: 'Attacking you hurts',
+      detailLines: [
+        'Enemy pays +50% to conquer you',
+        'Enemy push against you is halved',
+        'Swarms that eat you take 1 damage',
+      ],
+      fact: "Aspergillus makes aflatoxin, one of nature's strongest poisons.",
+      icon: 'Droplet',
       baseCost: 110,
       adaptTarget: 5,
       adaptConditionLabel: 'lose 5 hexes',
@@ -1017,6 +1061,10 @@ export const CONFIG = {
       name: 'Antibiotic Surge',
       effectText:
         'Your Brushes and Capital deal 2 damage to bacteria instead of 1.',
+      shortText: 'Brushes hit ×2',
+      detailLines: ['Brushes and Capital deal 2 damage to bacteria, not 1'],
+      fact: 'Stressed molds make more antibiotics.',
+      icon: 'Zap',
       baseCost: 100,
       adaptTarget: 3,
       adaptConditionLabel: 'destroy 3 nests',
@@ -1029,6 +1077,14 @@ export const CONFIG = {
       name: 'Dimorphic Switch',
       effectText:
         '+1 max yeast, your first yeast costs no upkeep, and your first Leech yeast on a hex gives −3 instead of −2.',
+      shortText: '+1 yeast, cheaper',
+      detailLines: [
+        '+1 max yeast',
+        'First yeast has no upkeep',
+        'First Leech yeast on a hex gives −3, not −2',
+      ],
+      fact: 'Some fungi switch between thread form and yeast form.',
+      icon: 'Egg',
       baseCost: 30,
       adaptTarget: 2,
       adaptConditionLabel: 'have 2 yeast alive',
@@ -1041,6 +1097,13 @@ export const CONFIG = {
       name: 'Osmotic Yeast',
       effectText:
         'Unlocks Dry yeast: every enemy hex touching it loses 3 Moisture per turn.',
+      shortText: 'Dry yeast drains water',
+      detailLines: [
+        'Unlocks Dry yeast',
+        'Enemy hexes touching it lose 3 Moisture a turn',
+      ],
+      fact: 'Yeast full of sugar pulls water out of what it touches.',
+      icon: 'DropletOff',
       baseCost: 30,
       adaptTarget: 3,
       adaptConditionLabel: 'touch the enemy with 3 hexes',
@@ -1053,6 +1116,10 @@ export const CONFIG = {
       name: 'Killer Yeast',
       effectText:
         'Up to 4 of your yeasts can stack on one hex, and your attacks on enemy yeast deal 2 damage.',
+      shortText: 'Yeast stacks, hits ×2',
+      detailLines: ['Up to 4 yeast on one hex', '2 damage to enemy yeast'],
+      fact: 'Killer yeasts release toxins that kill other yeasts.',
+      icon: 'Grid2x2',
       baseCost: 100,
       adaptTarget: 3,
       adaptConditionLabel: 'have 3 yeast alive',
@@ -1064,6 +1131,10 @@ export const CONFIG = {
       category: 'fermentation',
       name: 'Ferment',
       effectText: 'Once per turn: turn 20 Sugar into 8 Spores.',
+      shortText: 'Sugar into Spores',
+      detailLines: ['Once a turn: 20 Sugar → 8 Spores'],
+      fact: 'Fermentation turns sugar into alcohol and gas.',
+      icon: 'Repeat',
       baseCost: 90,
       adaptTarget: 25,
       adaptConditionLabel: 'earn 25 Sugar/turn',
@@ -1075,6 +1146,10 @@ export const CONFIG = {
       category: 'digestion',
       name: 'Amylase Burst',
       effectText: '+1 Sugar per turn from every Crumb hex you own.',
+      shortText: '+1 Sugar per Crumb',
+      detailLines: ['+1 Sugar a turn from every Crumb hex'],
+      fact: 'Mold amylase breaks bread starch into sugar.',
+      icon: 'Plus',
       baseCost: 25,
       adaptTarget: 12,
       adaptConditionLabel: 'own 12 Crumb',
@@ -1087,6 +1162,13 @@ export const CONFIG = {
       name: 'Osmotolerance',
       effectText:
         'You can claim Jam Sea (+3 Sugar each) and Salt Fields (+2 Spores each).',
+      shortText: 'Eat Jam and Salt',
+      detailLines: [
+        'You can claim Jam Sea (+3 Sugar each)',
+        'and Salt Fields (+2 Spores each)',
+      ],
+      fact: 'A few tough molds grow on jam and salted food.',
+      icon: 'CupSoda',
       baseCost: 45,
       adaptTarget: 3,
       adaptConditionLabel: '3 hexes touch Jam Sea or Salt',
@@ -1099,6 +1181,10 @@ export const CONFIG = {
       name: 'Airborne Conidia',
       effectText:
         'You can claim free hexes 2 steps away, for +2 extra Sugar.',
+      shortText: 'Jump 2 hexes',
+      detailLines: ['Claim free hexes 2 steps away', '+2 extra Sugar each'],
+      fact: 'Mold spores travel through the air.',
+      icon: 'Wind',
       baseCost: 25,
       adaptTarget: 20,
       adaptConditionLabel: 'own 20 hexes',
@@ -1111,6 +1197,13 @@ export const CONFIG = {
       name: 'Citric Etch',
       effectText:
         'You can claim Crust for +2 extra Sugar. It turns into Crumb.',
+      shortText: 'Eat the Crust',
+      detailLines: [
+        'You can claim Crust (+2 extra Sugar)',
+        'It turns into Crumb',
+      ],
+      fact: "Aspergillus niger makes most of the world's citric acid.",
+      icon: 'Pickaxe',
       baseCost: 130,
       adaptTarget: 4,
       adaptConditionLabel: '4 hexes touch Crust',
@@ -1122,6 +1215,10 @@ export const CONFIG = {
       category: 'digestion',
       name: 'Rhizomorph Cords',
       effectText: '+1 yield from every Pin Forest, Dew Tap and Spore Head.',
+      shortText: '+1 per building',
+      detailLines: ['+1 yield from every Pin Forest, Dew Tap and Spore Head'],
+      fact: 'Honey fungus cords carry food for meters underground.',
+      icon: 'Cable',
       baseCost: 110,
       adaptTarget: 10,
       adaptConditionLabel: 'own 10 districts',
