@@ -95,6 +95,8 @@ interface HexCanvasProps {
   rivalTraits: readonly TraitId[];
   claimableKeys: Set<string>;
   conquerableKeys: Set<string>;
+  settlingKeys?: Set<string>;
+  damagedKeys?: Set<string>;
   conquestBadges?: Map<string, ConquestBadgeInfo>;
   pressureHighlightKeys?: Set<string>;
   spreadYeastKeys?: Set<string>;
@@ -336,6 +338,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   rivalTraits,
   claimableKeys,
   conquerableKeys,
+  settlingKeys,
+  damagedKeys,
   conquestBadges,
   pressureHighlightKeys,
   spreadYeastKeys,
@@ -376,6 +380,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     rivalTraits,
     claimableKeys,
     conquerableKeys,
+    settlingKeys,
+    damagedKeys,
     conquestBadges,
     pressureHighlightKeys,
     spreadYeastKeys,
@@ -404,6 +410,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     rivalTraits,
     claimableKeys,
     conquerableKeys,
+    settlingKeys,
+    damagedKeys,
     conquestBadges,
     pressureHighlightKeys,
     spreadYeastKeys,
@@ -815,6 +823,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     rivalTraits,
     claimableKeys,
     conquerableKeys,
+    settlingKeys,
+    damagedKeys,
     conquestBadges,
     pressureHighlightKeys,
     spreadYeastKeys,
@@ -1079,6 +1089,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         rivalTraits: currentRivalTraits,
         claimableKeys: currentClaimable,
         conquerableKeys: currentConquerable,
+        settlingKeys: currentSettlingKeys,
+        damagedKeys: currentDamagedKeys,
         conquestBadges: currentConquestBadges,
         pressureHighlightKeys: currentPressureHighlights,
         spreadYeastKeys: currentSpreadYeastKeys,
@@ -1794,6 +1806,83 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           ctx.strokeStyle = CONFIG.molds[currentPlayerMold].textColor;
           ctx.lineWidth = Math.max(1.6, 2.3 / cam.scale);
           ctx.setLineDash([6, 4]);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // Pass 7b1: Settling hexes — thin dashed ring in conqueror's mold color a little inside the hex edge
+      if (currentSettlingKeys && currentSettlingKeys.size > 0) {
+        ctx.save();
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        const settlingRadius = size * 0.77;
+        const haloW = Math.max(2.2, 2.8 / cam.scale);
+        const ringW = Math.max(1.2, 1.6 / cam.scale);
+
+        for (const key of currentSettlingKeys) {
+          const hex = currentHexes.get(key);
+          if (!hex || hex.owner === null) continue;
+          const pos = axialToPixel(hex.q, hex.r, size);
+          if (pos.x < minX || pos.x > maxX || pos.y < minY || pos.y > maxY) {
+            continue;
+          }
+          const moldId =
+            hex.owner === 'player' ? currentPlayerMold : currentRivalMold;
+          const ringColor = CONFIG.molds[moldId].color;
+
+          traceHexPath(ctx, pos.x, pos.y, settlingRadius);
+          ctx.setLineDash([4, 4]);
+          ctx.globalAlpha = 0.55;
+          ctx.strokeStyle = 'rgba(11, 13, 18, 0.9)';
+          ctx.lineWidth = haloW;
+          ctx.stroke();
+
+          ctx.globalAlpha = 0.92;
+          ctx.strokeStyle = ringColor;
+          ctx.lineWidth = ringW;
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // Pass 7b1b: Damaged Cladosporium hexes — crisp jagged fracture crack across the hex
+      if (currentDamagedKeys && currentDamagedKeys.size > 0) {
+        ctx.save();
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        const darkW = Math.max(2.6, 3.4 / cam.scale);
+        const glowW = Math.max(1.2, 1.6 / cam.scale);
+
+        for (const key of currentDamagedKeys) {
+          const hex = currentHexes.get(key);
+          if (!hex || hex.owner === null) continue;
+          const pos = axialToPixel(hex.q, hex.r, size);
+          if (pos.x < minX || pos.x > maxX || pos.y < minY || pos.y > maxY) {
+            continue;
+          }
+
+          // Subtle cracked tint inside hex
+          traceHexPath(ctx, pos.x, pos.y, size * 0.9);
+          ctx.fillStyle = 'rgba(249, 115, 22, 0.14)';
+          ctx.fill();
+
+          // Jagged fracture line across the hex
+          ctx.beginPath();
+          ctx.moveTo(pos.x - size * 0.44, pos.y - size * 0.34);
+          ctx.lineTo(pos.x - size * 0.12, pos.y - size * 0.08);
+          ctx.lineTo(pos.x - size * 0.22, pos.y + size * 0.08);
+          ctx.lineTo(pos.x + size * 0.14, pos.y + size * 0.12);
+          ctx.lineTo(pos.x + size * 0.42, pos.y + size * 0.36);
+          ctx.moveTo(pos.x - size * 0.12, pos.y - size * 0.08);
+          ctx.lineTo(pos.x + size * 0.18, pos.y - size * 0.28);
+
+          ctx.strokeStyle = 'rgba(11, 13, 18, 0.88)';
+          ctx.lineWidth = darkW;
+          ctx.stroke();
+
+          ctx.strokeStyle = '#fb923c';
+          ctx.lineWidth = glowW;
           ctx.stroke();
         }
         ctx.restore();

@@ -137,6 +137,7 @@ import {
   AxialCoord,
   BacteriaSwarm,
   CONFIG,
+  ColonyId,
   DIFFICULTY_ORDER,
   DISTRICT_ORDER,
   DifficultyId,
@@ -192,6 +193,7 @@ import {
   getMaxYeastAlive,
   getMoldDefinition,
   getNestAtKey,
+  getNeurosporaMomentumSteps,
   getNextUpkeep,
   getPressureTargetKeysFromHex,
   getRequiredConquestMargin,
@@ -213,7 +215,9 @@ import {
   isColonyOverextended,
   isColonyWithinDistance,
   isHabitableForColony,
+  isHexDamagedBy,
   isHexLeechedByEnemy,
+  isHexSettlingAgainst,
   killEnemyYeast,
   resolveRivalMold,
   spreadYeast,
@@ -2152,6 +2156,35 @@ export default function App() {
     }
     return map;
   }, [gameState]);
+  const settlingKeys = useMemo(() => {
+    const result = new Set<string>();
+    if (gameState.isGameOver) return result;
+    const attacker: ColonyId = isRivalTurn ? 'rival' : 'player';
+    for (const hex of gameState.hexes.values()) {
+      if (
+        hex.owner !== null &&
+        hex.owner !== attacker &&
+        isHexSettlingAgainst(gameState, hex, attacker)
+      ) {
+        result.add(hex.key);
+      }
+    }
+    return result;
+  }, [gameState, isRivalTurn]);
+  const damagedKeys = useMemo(() => {
+    const result = new Set<string>();
+    if (gameState.isGameOver) return result;
+    for (const hex of gameState.hexes.values()) {
+      if (
+        hex.owner !== null &&
+        hex.damagedBy &&
+        isHexDamagedBy(gameState, hex, hex.damagedBy)
+      ) {
+        result.add(hex.key);
+      }
+    }
+    return result;
+  }, [gameState]);
   const spreadableYeastKeys = useMemo(
     () =>
       isRivalTurn || gameState.isGameOver
@@ -2879,12 +2912,17 @@ export default function App() {
               0,
               Math.round(Date.now() - turnStartTimeRef.current)
             );
+            const blockedOnlyBySettling =
+              bd.blockedCode === 'support' &&
+              bd.settlingExtra > 0 &&
+              bd.support >= bd.needed - bd.settlingExtra;
             recordPlaytestConquestBlocked(activePlaytestGameIdRef.current, {
               turn: current.turn,
               key,
               reason: bd.blockedReason,
               support: bd.support,
               needed: bd.needed,
+              ...(blockedOnlyBySettling ? { settling: true } : {}),
               msSinceTurnStart,
             });
           }
@@ -4797,6 +4835,8 @@ export default function App() {
         rivalTraits={gameState.rival.traits}
         claimableKeys={claimableKeys}
         conquerableKeys={conquerableKeys}
+        settlingKeys={settlingKeys}
+        damagedKeys={damagedKeys}
         conquestBadges={conquestBadges}
         pressureHighlightKeys={pressureHighlightKeys}
         spreadYeastKeys={spreadYeastMode ? spreadableYeastKeys : EMPTY_KEY_SET}
@@ -5445,18 +5485,43 @@ export default function App() {
                           Airborne Conidia · distance 2 (+{CONFIG.airborneExtraSugarCost} Sugar)
                         </p>
                       )}
+                      {selectedHex.owner === 'player' &&
+                        isHexDamagedBy(gameState, selectedHex, 'rival') && (
+                          <p className="mt-0.5 text-[11px] leading-snug text-orange-300/95">
+                            Damaged: 1 more hit from the rival will take this hex.
+                          </p>
+                        )}
                       {selectedIsRivalHex && selectedConquestBreakdown && (
-                        <p
-                          className={`mt-1 text-xs leading-snug ${
-                            selectedConquestBreakdown.canConquerWithSugar
-                              ? 'text-emerald-300/95'
-                              : 'text-amber-200/95'
-                          }`}
-                        >
-                          {selectedConquestBreakdown.blockedReason
-                            ? selectedConquestBreakdown.blockedReason
-                            : `Support ${selectedConquestBreakdown.support}/${selectedConquestBreakdown.needed} (${selectedConquestBreakdown.attackerNeighbors} neighbours${selectedConquestBreakdown.pressure > 0 ? `, +${selectedConquestBreakdown.pressure} pressure` : ''}${selectedConquestBreakdown.yeastBonus > 0 ? `, +${selectedConquestBreakdown.yeastBonus} yeast` : ''})`}
-                        </p>
+                        <>
+                          <p
+                            className={`mt-1 text-xs leading-snug ${
+                              selectedConquestBreakdown.canConquerWithSugar
+                                ? 'text-emerald-300/95'
+                                : 'text-amber-200/95'
+                            }`}
+                          >
+                            {selectedConquestBreakdown.blockedReason
+                              ? selectedConquestBreakdown.blockedReason
+                              : `Support ${selectedConquestBreakdown.support}/${selectedConquestBreakdown.needed} (${selectedConquestBreakdown.attackerNeighbors} neighbours${selectedConquestBreakdown.pressure > 0 ? `, +${selectedConquestBreakdown.pressure} pressure` : ''}${selectedConquestBreakdown.yeastBonus > 0 ? `, +${selectedConquestBreakdown.yeastBonus} yeast` : ''})`}
+                          </p>
+                          {selectedConquestBreakdown.settlingExtra > 0 && (
+                            <p className="mt-0.5 text-[11px] leading-snug text-amber-300/90">
+                              Settling: just conquered, +{selectedConquestBreakdown.settlingExtra} support needed this turn.
+                            </p>
+                          )}
+                          {selectedConquestBreakdown.isCladosporiumTwoHit && (
+                            <p className="mt-0.5 text-[11px] leading-snug text-orange-300/95">
+                              {selectedConquestBreakdown.isDamagedByAttacker
+                                ? 'Damaged: 1 more hit will conquer this hex.'
+                                : 'Fortress: takes 2 hits to conquer (first hit damages it).'}
+                            </p>
+                          )}
+                          {getNeurosporaMomentumSteps(gameState, 'player') > 0 && (
+                            <p className="mt-0.5 text-[11px] leading-snug text-orange-300/90">
+                              Momentum: −{getNeurosporaMomentumSteps(gameState, 'player') * 10}% conquest cost
+                            </p>
+                          )}
+                        </>
                       )}
                     </div>
                   </div>
@@ -5505,7 +5570,12 @@ export default function App() {
                           : undefined
                       }
                     >
-                      <span>CONQUER</span>
+                      <span>
+                        {selectedConquestBreakdown?.isCladosporiumTwoHit &&
+                        !selectedConquestBreakdown.isDamagedByAttacker
+                          ? 'HIT (1/2)'
+                          : 'CONQUER'}
+                      </span>
                       <span className="font-mono text-[11px] font-semibold tabular-nums opacity-95">
                         {selectedConquestCost} Sugar
                       </span>

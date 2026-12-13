@@ -530,6 +530,9 @@ export const HowToPlayGuide: React.FC<HowToPlayGuideProps> = ({
               your hexes 2 steps away (+1/3 each, or +2/3 with a district; never
               on a Capital), plus Leech Yeast.
             </p>
+            <p className="text-xs leading-relaxed text-amber-200/90">
+              A hex you just lost is Settling for one turn – you need +{CONFIG.settlingExtraSupport} support to take it back. Build pressure or flank it first.
+            </p>
             <p className="text-xs leading-relaxed text-slate-400">
               Tap any enemy hex to see the exact reason if you can&apos;t conquer it yet.
             </p>

@@ -166,6 +166,10 @@ export interface HexTile {
   shade: number;
   district: DistrictType | null;
   etchedFromCrust?: boolean;
+  settledBy?: ColonyId | null;
+  settledTurn?: number;
+  damagedBy?: ColonyId | null;
+  damagedTurn?: number;
 }
 
 export interface BacteriaNest {
@@ -245,6 +249,11 @@ export interface Resources {
   spores: number;
 }
 
+export interface MomentumState {
+  streak: number;
+  lastTurn: number;
+}
+
 export interface RivalState {
   mold: MoldId;
   resources: Resources;
@@ -302,6 +311,7 @@ export interface GameState {
   lastTurnEffects: TurnVisualEffects;
   lastEvolutionEvent: EvolutionPulseEvent | null;
   lastFermentEvent: FermentEvent | null;
+  momentum?: Record<ColonyId, MomentumState>;
 }
 
 export interface ColonyScoreBreakdown {
@@ -342,6 +352,7 @@ export interface ConquestBreakdown {
   support: number;
   baseMargin: number;
   overextendDiscount: number;
+  settlingExtra: number;
   needed: number;
   usedConquests: number;
   maxConquests: number;
@@ -352,6 +363,8 @@ export interface ConquestBreakdown {
   canConquerWithSugar: boolean;
   blockedCode: ConquestBlockedCode;
   blockedReason: string | null;
+  isCladosporiumTwoHit: boolean;
+  isDamagedByAttacker: boolean;
 }
 
 export interface NeighborCounts {
@@ -524,10 +537,27 @@ export const CONFIG = {
   },
   conquestCostMultiplier: 2,
   baseConquestMargin: 1,
+  settlingExtraSupport: 2,
   overextendGap: 10,
   maxConquestsPerTurn: 1,
   dominationFraction: 0.45,
   landScorePerHex: 10,
+
+  // Mold identity modifiers (all applied to final Sugar cost, Math.round, min 1)
+  identity: {
+    penicilliumConquestMult: 1.2,
+    rhizopusClaimMult: 0.8,
+    rhizopusDefendConquestMult: 0.8,
+    aspergillusDefendConquestMult: 1.3,
+    aspergillusClaimMult: 1.05,
+    cladosporiumHitConquestMult: 0.65,
+    cladosporiumAttackConquestMult: 1.5,
+    cladosporiumDamageDurationTurns: 1,
+    fusariumSameTerrainMult: 0.8,
+    fusariumOtherTerrainMult: 1.3,
+    neurosporaMomentumStep: 0.1,
+    neurosporaMomentumMaxSteps: 3,
+  },
 
   // Evolution trait effect & discount numbers
   traitHalfPriceDivisor: 2,
@@ -685,56 +715,56 @@ export const CONFIG = {
     penicillium: {
       id: 'penicillium',
       name: 'Penicillium',
-      role: 'Defender',
+      role: 'Hunter',
       color: '#19e3c2',
       textColor: '#7afce8',
       contrastText: '#061714',
-      abilityText: 'Penicillin: attacks on bacteria cost 2 Sugar instead of 4.',
+      abilityText: 'Bacteria attacks cost 2 Sugar (was 4). Conquests cost ×1.2.',
       startingTrait: null,
       hasFireWaker: false,
     },
     neurospora: {
       id: 'neurospora',
       name: 'Neurospora',
-      role: 'Spreader',
+      role: 'Sprinter',
       color: '#ff6a1a',
       textColor: '#ff9a5c',
       contrastText: '#1a0902',
-      abilityText: 'Fire Waker: claims Burnt Lands',
+      abilityText: 'Fire Waker + Momentum (−10% per streak turn, max −30%). Conquered hexes never get Settling.',
       startingTrait: null,
       hasFireWaker: true,
     },
     fusarium: {
       id: 'fusarium',
       name: 'Fusarium',
-      role: 'Invader',
+      role: 'Specialist',
       color: '#e0349a',
       textColor: '#f78acb',
       contrastText: '#ffffff',
-      abilityText: 'Starts with Invasive Hyphae (2 conquests per turn, conquests 25% cheaper)',
-      startingTrait: 'invasive_hyphae',
+      abilityText: 'Same terrain as an adjacent hex: ×0.8 cost. Any other terrain: ×1.3.',
+      startingTrait: null,
       hasFireWaker: false,
     },
     aspergillus: {
       id: 'aspergillus',
       name: 'Aspergillus',
-      role: 'Digger',
+      role: 'Bastion',
       color: '#f2b632',
       textColor: '#fbd16b',
       contrastText: '#191202',
-      abilityText: 'Starts with Citric Etch (claim Crust into Crumb)',
-      startingTrait: 'citric_etch',
+      abilityText: 'Enemy pays ×1.3 to conquer your hexes. Claiming costs ×1.05.',
+      startingTrait: null,
       hasFireWaker: false,
     },
     rhizopus: {
       id: 'rhizopus',
       name: 'Rhizopus',
-      role: 'Jumper',
+      role: 'Sprawler',
       color: '#dfe7ee',
       textColor: '#edf3f8',
       contrastText: '#0c131d',
-      abilityText: 'Starts with Airborne Conidia (claim at distance 2)',
-      startingTrait: 'airborne_conidia',
+      abilityText: 'Claiming costs ×0.8. Enemy conquers your hexes at ×0.8 cost.',
+      startingTrait: null,
       hasFireWaker: false,
     },
     cladosporium: {
@@ -744,8 +774,8 @@ export const CONFIG = {
       color: '#6f5cff',
       textColor: '#b0a6ff',
       contrastText: '#ffffff',
-      abilityText: 'Starts with Melanin Wall (harder to conquer)',
-      startingTrait: 'melanin_wall',
+      abilityText: 'Hexes need 2 hits to fall (×0.65/hit; not Capital). Own conquests cost ×1.5.',
+      startingTrait: null,
       hasFireWaker: false,
     },
   } as Record<MoldId, MoldDefinition>,
@@ -2060,6 +2090,121 @@ export function getClaimCost(
   );
 }
 
+export const DEFAULT_MOMENTUM: MomentumState = {
+  streak: 0,
+  lastTurn: -9,
+};
+
+export function getColonyMomentum(
+  state: Pick<GameState, 'momentum'>,
+  colony: ColonyId
+): MomentumState {
+  return state.momentum?.[colony] ?? DEFAULT_MOMENTUM;
+}
+
+export function getNeurosporaMomentumSteps(
+  state: Pick<GameState, 'turn' | 'momentum' | 'playerMold' | 'rival'>,
+  colony: ColonyId
+): number {
+  if (getColonyMold(state, colony) !== 'neurospora') return 0;
+  const mom = getColonyMomentum(state, colony);
+  let k = 0;
+  if (mom.lastTurn === state.turn - 1) {
+    k = mom.streak;
+  } else if (mom.lastTurn === state.turn) {
+    k = Math.max(0, mom.streak - 1);
+  }
+  return Math.min(CONFIG.identity.neurosporaMomentumMaxSteps, Math.max(0, k));
+}
+
+export function getNeurosporaMomentumDiscount(
+  state: Pick<GameState, 'turn' | 'momentum' | 'playerMold' | 'rival'>,
+  colony: ColonyId
+): number {
+  const steps = getNeurosporaMomentumSteps(state, colony);
+  return steps * CONFIG.identity.neurosporaMomentumStep;
+}
+
+export function hasAdjacentSameTerrain(
+  hexes: Map<string, HexTile>,
+  colony: ColonyId,
+  hex: HexTile
+): boolean {
+  for (const dir of HEX_DIRECTIONS) {
+    const nb = hexes.get(hexKey(hex.q + dir.q, hex.r + dir.r));
+    if (nb && nb.owner === colony && nb.terrain === hex.terrain) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function isHexDamagedBy(
+  state: Pick<GameState, 'turn'>,
+  hex: HexTile,
+  attacker: ColonyId
+): boolean {
+  if (!hex.damagedBy || hex.damagedBy !== attacker || hex.damagedTurn == null) {
+    return false;
+  }
+  return (
+    state.turn >= hex.damagedTurn &&
+    state.turn <= hex.damagedTurn + CONFIG.identity.cladosporiumDamageDurationTurns
+  );
+}
+
+export function getMoldClaimMultiplier(
+  state: GameState,
+  colony: ColonyId,
+  hex: HexTile
+): number {
+  const mold = getColonyMold(state, colony);
+  if (mold === 'rhizopus') return CONFIG.identity.rhizopusClaimMult;
+  if (mold === 'aspergillus') return CONFIG.identity.aspergillusClaimMult;
+  if (mold === 'fusarium') {
+    return hasAdjacentSameTerrain(state.hexes, colony, hex)
+      ? CONFIG.identity.fusariumSameTerrainMult
+      : CONFIG.identity.fusariumOtherTerrainMult;
+  }
+  return 1;
+}
+
+export function getMoldConquestMultiplier(
+  state: GameState,
+  attacker: ColonyId,
+  hex: HexTile
+): number {
+  const defender: ColonyId = attacker === 'player' ? 'rival' : 'player';
+  const attackerMold = getColonyMold(state, attacker);
+  const defenderMold = getColonyMold(state, defender);
+
+  let mult = 1;
+
+  // Attacker identity modifiers
+  if (attackerMold === 'penicillium') {
+    mult *= CONFIG.identity.penicilliumConquestMult;
+  } else if (attackerMold === 'cladosporium') {
+    mult *= CONFIG.identity.cladosporiumAttackConquestMult;
+  } else if (attackerMold === 'fusarium') {
+    mult *= hasAdjacentSameTerrain(state.hexes, attacker, hex)
+      ? CONFIG.identity.fusariumSameTerrainMult
+      : CONFIG.identity.fusariumOtherTerrainMult;
+  } else if (attackerMold === 'neurospora') {
+    mult *= 1 - getNeurosporaMomentumDiscount(state, attacker);
+  }
+
+  // Defender identity modifiers
+  if (defenderMold === 'rhizopus') {
+    mult *= CONFIG.identity.rhizopusDefendConquestMult;
+  } else if (defenderMold === 'aspergillus') {
+    mult *= CONFIG.identity.aspergillusDefendConquestMult;
+  } else if (defenderMold === 'cladosporium' && !hex.isCapital) {
+    mult *= CONFIG.identity.cladosporiumHitConquestMult;
+  }
+
+  return mult;
+}
+
 export function getClaimCostForHex(
   state: GameState,
   colony: ColonyId,
@@ -2077,7 +2222,7 @@ export function getClaimCostForHex(
     traits.includes('airborne_conidia') &&
     isColonyWithinDistance(state.hexes, hex, colony, CONFIG.airborneClaimRange);
 
-  return getClaimCostForColony(
+  const baseCost = getClaimCostForColony(
     colony,
     hex.terrain,
     ownedCount,
@@ -2086,6 +2231,8 @@ export function getClaimCostForHex(
     traits,
     mold
   );
+  const identityMult = getMoldClaimMultiplier(state, colony, hex);
+  return Math.max(1, Math.round(baseCost * identityMult));
 }
 
 export function getConquestMultiplier(
@@ -2122,6 +2269,33 @@ export function getConquestCostForColony(
   );
   const multiplier = getConquestMultiplier(attackerTraits, defenderTraits);
   return Math.ceil(claimCost * multiplier);
+}
+
+export function getConquestCostForHex(
+  state: GameState,
+  attacker: ColonyId,
+  key: string
+): number {
+  const hex = state.hexes.get(key);
+  if (!hex) return 0;
+  const defender: ColonyId = attacker === 'player' ? 'rival' : 'player';
+  const ownedCount = countColonyHexes(state.hexes, attacker);
+  const isDrought =
+    attacker === 'player' ? state.isDrought : state.rival.isDrought;
+  const attackerTraits = getColonyTraits(state, attacker);
+  const defenderTraits = getColonyTraits(state, defender);
+  const attackerMold = getColonyMold(state, attacker);
+  const baseCost = getConquestCostForColony(
+    attacker,
+    hex.terrain,
+    ownedCount,
+    isDrought,
+    attackerTraits,
+    defenderTraits,
+    attackerMold
+  );
+  const identityMult = getMoldConquestMultiplier(state, attacker, hex);
+  return Math.max(1, Math.round(baseCost * identityMult));
 }
 
 export function getMaxConquestsPerTurn(
@@ -2689,6 +2863,22 @@ export function canClaimHex(state: GameState, key: string): boolean {
   return canClaimHexForColony(state, 'player', key);
 }
 
+export function isHexSettlingAgainst(
+  state: GameState,
+  hex: HexTile,
+  attacker: ColonyId
+): boolean {
+  if (!hex.settledBy || hex.settledBy === attacker || hex.settledTurn == null) {
+    return false;
+  }
+  if (getColonyMold(state, hex.settledBy) === 'neurospora') {
+    return false;
+  }
+  return hex.settledBy === 'player'
+    ? state.turn === hex.settledTurn
+    : state.turn === hex.settledTurn + 1;
+}
+
 export function getConquestBreakdown(
   state: GameState,
   attacker: ColonyId,
@@ -2704,7 +2894,7 @@ export function getConquestBreakdown(
     attacker === 'player' ? state.resources.sugar : state.rival.resources.sugar;
   const baseMargin = getRequiredConquestMargin(state, defender);
   const overextendDiscount = isColonyOverextended(state.hexes, defender) ? 1 : 0;
-  const needed = baseMargin - overextendDiscount;
+  const baseNeeded = baseMargin - overextendDiscount;
 
   const hex = state.hexes.get(key);
   if (state.isGameOver) {
@@ -2720,7 +2910,8 @@ export function getConquestBreakdown(
       support: 0,
       baseMargin,
       overextendDiscount,
-      needed,
+      settlingExtra: 0,
+      needed: baseNeeded,
       usedConquests,
       maxConquests,
       cost: 0,
@@ -2730,6 +2921,8 @@ export function getConquestBreakdown(
       canConquerWithSugar: false,
       blockedCode: 'game_over',
       blockedReason: null,
+      isCladosporiumTwoHit: false,
+      isDamagedByAttacker: false,
     };
   }
 
@@ -2746,7 +2939,8 @@ export function getConquestBreakdown(
       support: 0,
       baseMargin,
       overextendDiscount,
-      needed,
+      settlingExtra: 0,
+      needed: baseNeeded,
       usedConquests,
       maxConquests,
       cost: 0,
@@ -2756,8 +2950,14 @@ export function getConquestBreakdown(
       canConquerWithSugar: false,
       blockedCode: 'not_enemy',
       blockedReason: null,
+      isCladosporiumTwoHit: false,
+      isDamagedByAttacker: false,
     };
   }
+
+  const settling = isHexSettlingAgainst(state, hex, attacker);
+  const settlingExtra = settling ? CONFIG.settlingExtraSupport : 0;
+  const needed = baseNeeded + settlingExtra;
 
   const counts = countNeighborOwners(state.hexes, hex);
   const attackerNeighbors = attacker === 'player' ? counts.player : counts.rival;
@@ -2783,18 +2983,11 @@ export function getConquestBreakdown(
     attackerNeighbors - defenderNeighbors + pressureInfo.pressure + yeastBonus;
   const hasEnoughSupport = touching && support >= needed;
 
-  const ownedCount = countColonyHexes(state.hexes, attacker);
-  const isDrought =
-    attacker === 'player' ? state.isDrought : state.rival.isDrought;
-  const cost = getConquestCostForColony(
-    attacker,
-    hex.terrain,
-    ownedCount,
-    isDrought,
-    attackerTraits,
-    defenderTraits,
-    getColonyMold(state, attacker)
-  );
+  const cost = getConquestCostForHex(state, attacker, key);
+  const isCladosporiumTwoHit =
+    getColonyMold(state, defender) === 'cladosporium' && !hex.isCapital;
+  const isDamagedByAttacker =
+    isCladosporiumTwoHit && isHexDamagedBy(state, hex, attacker);
 
   const canConquerIgnoringSugar =
     touching && usedConquests < maxConquests && hasEnoughSupport;
@@ -2816,7 +3009,9 @@ export function getConquestBreakdown(
         ? `${attackerNeighbors} ${attackerNeighbors === 1 ? 'neighbour' : 'neighbours'}`
         : `${attackerNeighbors}−${defenderNeighbors} neighbours`;
     const yeastPart = yeastBonus > 0 ? `, +${yeastBonus} yeast` : '';
-    blockedReason = `Need ${needed} support, you have ${support} (${nbPart}, ${pressureInfo.pressure} pressure${yeastPart}).`;
+    const settlingPart =
+      settlingExtra > 0 ? ` (+${settlingExtra} Settling)` : '';
+    blockedReason = `Need ${needed} support${settlingPart}, you have ${support} (${nbPart}, ${pressureInfo.pressure} pressure${yeastPart}).`;
   } else if (currentSugar < cost) {
     blockedCode = 'sugar';
     blockedReason = `Not enough Sugar (need ${cost}).`;
@@ -2834,6 +3029,7 @@ export function getConquestBreakdown(
     support,
     baseMargin,
     overextendDiscount,
+    settlingExtra,
     needed,
     usedConquests,
     maxConquests,
@@ -2844,6 +3040,8 @@ export function getConquestBreakdown(
     canConquerWithSugar,
     blockedCode,
     blockedReason,
+    isCladosporiumTwoHit,
+    isDamagedByAttacker,
   };
 }
 
@@ -3144,6 +3342,12 @@ function cloneHexMap(hexes: Map<string, HexTile>): Map<string, HexTile> {
 function setHexOwner(tile: HexTile, owner: MoldOwner): void {
   tile.owner = owner;
   tile.owned = owner === 'player';
+  tile.damagedBy = null;
+  tile.damagedTurn = undefined;
+  if (owner === null) {
+    tile.settledBy = null;
+    tile.settledTurn = undefined;
+  }
 }
 
 function syncNestAwakeStates(
@@ -3471,6 +3675,26 @@ export function applyStartOfTurn(state: GameState): GameState {
 
   syncNestAwakeStates(nextNests, nextHexes);
 
+  // Expire rival's Cladosporium damage after rival's next turn ended
+  for (const hex of nextHexes.values()) {
+    if (
+      hex.damagedBy === 'rival' &&
+      hex.damagedTurn != null &&
+      state.turn > hex.damagedTurn + CONFIG.identity.cladosporiumDamageDurationTurns
+    ) {
+      hex.damagedBy = null;
+      hex.damagedTurn = undefined;
+    }
+  }
+
+  // Reset rival's Neurospora momentum streak if rival had no conquest on the turn that just ended
+  const curPlayerMom = getColonyMomentum(state, 'player');
+  const curRivalMom = getColonyMomentum(state, 'rival');
+  const nextRivalMom: MomentumState =
+    state.turn > 1 && curRivalMom.lastTurn < state.turn - 1
+      ? { streak: 0, lastTurn: curRivalMom.lastTurn }
+      : { ...curRivalMom };
+
   return {
     ...state,
     isDrought,
@@ -3490,6 +3714,10 @@ export function applyStartOfTurn(state: GameState): GameState {
     hexes: nextHexes,
     nests: nextNests,
     yeastCells: nextYeastCells,
+    momentum: {
+      player: { ...curPlayerMom },
+      rival: nextRivalMom,
+    },
   };
 }
 
@@ -3575,6 +3803,26 @@ export function applyRivalStartOfTurn(state: GameState): GameState {
 
   syncNestAwakeStates(nextNests, nextHexes);
 
+  // Expire player's Cladosporium damage once player's next turn has ended
+  for (const hex of nextHexes.values()) {
+    if (
+      hex.damagedBy === 'player' &&
+      hex.damagedTurn != null &&
+      state.turn >= hex.damagedTurn + CONFIG.identity.cladosporiumDamageDurationTurns
+    ) {
+      hex.damagedBy = null;
+      hex.damagedTurn = undefined;
+    }
+  }
+
+  // Reset player's Neurospora momentum streak if player ended their turn without conquering
+  const curPlayerMom = getColonyMomentum(state, 'player');
+  const curRivalMom = getColonyMomentum(state, 'rival');
+  const nextPlayerMom: MomentumState =
+    curPlayerMom.lastTurn < state.turn
+      ? { streak: 0, lastTurn: curPlayerMom.lastTurn }
+      : { ...curPlayerMom };
+
   return {
     ...state,
     rivalYeastTurnMetrics: {
@@ -3596,6 +3844,10 @@ export function applyRivalStartOfTurn(state: GameState): GameState {
     hexes: nextHexes,
     nests: nextNests,
     yeastCells: nextYeastCells,
+    momentum: {
+      player: nextPlayerMom,
+      rival: { ...curRivalMom },
+    },
   };
 }
 
@@ -3700,6 +3952,10 @@ export function createInitialGameState(
     },
     lastEvolutionEvent: null,
     lastFermentEvent: null,
+    momentum: {
+      player: { ...DEFAULT_MOMENTUM },
+      rival: { ...DEFAULT_MOMENTUM },
+    },
   };
   return applyStartOfTurn(baseState);
 }
@@ -3851,21 +4107,9 @@ export function conquerHexForColony(
   if (!target) return state;
 
   const defender: ColonyId = attacker === 'player' ? 'rival' : 'player';
-  const ownedCount = countColonyHexes(state.hexes, attacker);
-  const isDrought =
-    attacker === 'player' ? state.isDrought : state.rival.isDrought;
-  const attackerTraits = getColonyTraits(state, attacker);
-  const defenderTraits = getColonyTraits(state, defender);
   const attackerMold = getColonyMold(state, attacker);
-  const cost = getConquestCostForColony(
-    attacker,
-    target.terrain,
-    ownedCount,
-    isDrought,
-    attackerTraits,
-    defenderTraits,
-    attackerMold
-  );
+  const defenderMold = getColonyMold(state, defender);
+  const cost = getConquestCostForHex(state, attacker, key);
   const currentSugar =
     attacker === 'player' ? state.resources.sugar : state.rival.resources.sugar;
   if (currentSugar < cost) return state;
@@ -3874,10 +4118,71 @@ export function conquerHexForColony(
   const nextTarget = nextHexes.get(key);
   if (!nextTarget) return state;
 
+  // Update Neurospora Momentum streak on conquest action
+  const prevPlayerMom = getColonyMomentum(state, 'player');
+  const prevRivalMom = getColonyMomentum(state, 'rival');
+  const nextMomentum: Record<ColonyId, MomentumState> = {
+    player: { ...prevPlayerMom },
+    rival: { ...prevRivalMom },
+  };
+  if (attackerMold === 'neurospora') {
+    const cur = nextMomentum[attacker];
+    if (cur.lastTurn !== state.turn) {
+      nextMomentum[attacker] = {
+        streak: cur.lastTurn === state.turn - 1 ? cur.streak + 1 : 1,
+        lastTurn: state.turn,
+      };
+    }
+  }
+
+  const rivalName = CONFIG.molds[state.rival.mold].name;
+
+  // Cladosporium Fortress: non-Capital hexes take 2 hits to fall (first hit marks Damaged)
+  const isFirstHitOnCladosporium =
+    defenderMold === 'cladosporium' &&
+    !nextTarget.isCapital &&
+    !isHexDamagedBy(state, nextTarget, attacker);
+
+  if (isFirstHitOnCladosporium) {
+    nextTarget.damagedBy = attacker;
+    nextTarget.damagedTurn = state.turn;
+
+    if (attacker === 'player') {
+      return {
+        ...state,
+        playerConquestsThisTurn: state.playerConquestsThisTurn + 1,
+        resources: {
+          ...state.resources,
+          sugar: state.resources.sugar - cost,
+        },
+        hexes: nextHexes,
+        momentum: nextMomentum,
+        lastEvent: `Damaged ${CONFIG.terrains[nextTarget.terrain].name} (1 more hit to conquer)`,
+      };
+    }
+
+    return {
+      ...state,
+      rival: {
+        ...state.rival,
+        conquestsThisTurn: state.rival.conquestsThisTurn + 1,
+        resources: {
+          ...state.rival.resources,
+          sugar: state.rival.resources.sugar - cost,
+        },
+      },
+      hexes: nextHexes,
+      momentum: nextMomentum,
+      lastEvent: `${rivalName} damaged your hex (1 more hit to fall)`,
+    };
+  }
+
   const capturedEnemyCapital =
     nextTarget.isCapital && nextTarget.capitalOf !== attacker;
 
   setHexOwner(nextTarget, attacker);
+  nextTarget.settledBy = attacker;
+  nextTarget.settledTurn = state.turn;
   nextTarget.district = null;
 
   // If the conquered hex had a yeast cell on it, that yeast dies early.
@@ -3905,8 +4210,6 @@ export function conquerHexForColony(
     }
   }
 
-  const rivalName = CONFIG.molds[state.rival.mold].name;
-
   if (attacker === 'player') {
     return {
       ...state,
@@ -3927,6 +4230,7 @@ export function conquerHexForColony(
       hexes: nextHexes,
       nests: nextNests,
       yeastCells: nextYeastCells,
+      momentum: nextMomentum,
       lastEvent: capturedEnemyCapital
         ? `Captured ${rivalName}'s Capital`
         : `Conquered ${CONFIG.terrains[nextTarget.terrain].name}`,
@@ -3952,6 +4256,7 @@ export function conquerHexForColony(
     hexes: nextHexes,
     nests: nextNests,
     yeastCells: nextYeastCells,
+    momentum: nextMomentum,
     lastEvent: capturedEnemyCapital
       ? `${rivalName} captured your Capital`
       : `${rivalName} conquered a hex`,

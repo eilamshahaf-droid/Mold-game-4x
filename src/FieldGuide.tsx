@@ -102,17 +102,17 @@ const DISTRICT_REAL_LIFE: Record<DistrictType, string> = {
 
 const MOLD_BIOLOGY: Record<MoldId, string> = {
   penicillium:
-    'The blue-green mold on old bread and oranges. In 1928 Alexander Fleming noticed that it killed bacteria around it, and discovered penicillin. In the game: attacks on bacteria cost 2 Sugar instead of 4.',
+    'The blue-green mold on old bread and oranges. In 1928 Alexander Fleming noticed that it killed bacteria around it, and discovered penicillin. In the game: attacks on bacteria cost 2 Sugar instead of 4, while conquests cost ×1.2.',
   neurospora:
-    'An orange-pink bread mold that is famous for appearing after fires: heat wakes up its spores, and it is often the first thing to grow on burnt plants. In the game: cheaper claims, and it can live on Burnt Lands.',
+    'An orange-pink bread mold that is famous for appearing after fires: heat wakes up its spores, and it is often the first thing to grow on burnt plants. In the game: claims Burnt Lands and gains Momentum (−10% conquest cost per consecutive conquest turn, up to −30%), but conquered hexes never get Settling.',
   fusarium:
-    'A pink-purple mold that attacks living plants from the inside and causes wilt diseases in crops like bananas and wheat. In the game: it conquers twice per turn, and cheaper.',
+    'A pink-purple mold that attacks living plants from the inside and causes wilt diseases in crops like bananas and wheat. In the game: claiming or conquering terrain that matches an adjacent Fusarium hex costs ×0.8, while any other terrain costs ×1.3.',
   aspergillus:
-    'A yellow-green to black mold. One species, Aspergillus niger, is used by industry to make citric acid, the sour in soft drinks. In the game: it dissolves Crust into Crumb.',
+    'A yellow-green to black mold. One species, Aspergillus niger, is used by industry to make citric acid, the sour in soft drinks. In the game: enemies pay ×1.3 to conquer its hexes, while its own claims cost ×1.05.',
   rhizopus:
-    'Black bread mold. It is one of the fastest-growing molds and spreads with runners that arch over the surface. In the game: it can claim hexes two steps away.',
+    'Black bread mold. It is one of the fastest-growing molds and spreads with runners that arch over the surface. In the game: claiming empty hexes costs ×0.8, while enemies conquer its hexes at ×0.8 cost.',
   cladosporium:
-    'One of the most common molds in the air, dark olive to black. Its dark pigment, melanin, protects it from sun and drying out. In the game: its hexes are harder to conquer.',
+    'One of the most common molds in the air, dark olive to black. Its dark pigment, melanin, protects it from sun and drying out. In the game: its non-Capital hexes take 2 hits to fall (×0.65 cost per hit), while its own conquests cost ×1.5.',
 };
 
 const MAP_DESCRIPTIONS: Record<MapTypeId, string> = {
@@ -566,7 +566,7 @@ export const FieldGuide: React.FC<FieldGuideProps> = ({
                   'Claim: tap an empty hex that touches your colony and pay Sugar. Each new hex costs a bit more than the last.',
                   'Build: tap one of your hexes to build a district on it.',
                   'Evolve: open EVOLVE and spend Spores on a trait.',
-                  'Conquer: take a rival hex if you surround it with more of your hexes than they have around it.',
+                  `Conquer: take a rival hex if you surround it with more of your hexes than they have around it. A hex you just lost is Settling for one turn – you need +${CONFIG.settlingExtraSupport} support to take it back. Build pressure or flank it first.`,
                   'Tap END TURN. The rival plays, then bacteria move.',
                 ].map((step, idx) => (
                   <li

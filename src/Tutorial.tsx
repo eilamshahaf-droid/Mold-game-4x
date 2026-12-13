@@ -79,7 +79,7 @@ export const TUTORIAL_TIPS: readonly TutorialTipDef[] = [
   {
     id: 9,
     title: 'Conquest',
-    text: 'Front line. Each enemy border hex shows your support/needed badge (green when ready). Your neighbours plus hexes 2 steps behind add Attacker Pressure — tap any enemy hex to see why.',
+    text: `Front line. Each enemy border hex shows your support/needed badge (green when ready). Your neighbours plus hexes 2 steps behind add Attacker Pressure — tap any enemy hex to see why. A hex you just lost is Settling for one turn – you need +${CONFIG.settlingExtraSupport} support to take it back. Build pressure or flank it first.`,
   },
   {
     id: 10,

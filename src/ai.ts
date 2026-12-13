@@ -39,7 +39,7 @@ import {
   getColonyYeastUpkeep,
   getConquerableHexKeysForColony,
   getConquestBreakdown,
-  getConquestCostForColony,
+  getConquestCostForHex,
   getDifficultyDefinition,
   getDistrictCost,
   getDistrictYield,
@@ -61,6 +61,7 @@ import {
   hexKey,
   isColonyWithinDistance,
   isHabitableForColony,
+  isHexDamagedBy,
   spreadYeastForColony,
 } from './rules';
 
@@ -1054,15 +1055,12 @@ function generateConquestCandidates(
     const hex = state.hexes.get(key);
     if (!hex) continue;
 
-    const cost = getConquestCostForColony(
-      'rival',
-      hex.terrain,
-      ctx.ownedCount,
-      state.rival.isDrought,
-      state.rival.traits,
-      state.playerTraits,
-      state.rival.mold
-    );
+    const cost = getConquestCostForHex(state, 'rival', key);
+    const isCladosporiumNonCap =
+      state.playerMold === 'cladosporium' && !hex.isCapital;
+    const isDamagedByRival =
+      isCladosporiumNonCap && isHexDamagedBy(state, hex, 'rival');
+    const isFirstCladosporiumHit = isCladosporiumNonCap && !isDamagedByRival;
 
     let score = evaluatePlayerHexValueForRival(state, hex, ctx.turnsLeft, ctx.weights);
 
@@ -1073,16 +1071,26 @@ function generateConquestCandidates(
         const nbKey = hexKey(hex.q + dir.q, hex.r + dir.r);
         const threat = ctx.threatenedRivalHexes.get(nbKey);
         if (threat) {
-          score += threat.importance * 1.15;
-          if (threat.directlyConquerable && threat.importance >= 18) {
+          score += threat.importance * (isFirstCladosporiumHit ? 0.55 : 1.15);
+          if (
+            !isFirstCladosporiumHit &&
+            threat.directlyConquerable &&
+            threat.importance >= 18
+          ) {
             isUrgentDefence = true;
           }
         }
       }
     }
 
-    // Check drought risk (ignored if winning via Capital)
-    if (!hex.isCapital && !isUrgentDefence) {
+    if (isFirstCladosporiumHit) {
+      score *= 0.65;
+    } else if (isDamagedByRival) {
+      score += 6;
+    }
+
+    // Check drought risk (ignored if winning via Capital or only damaging Cladosporium)
+    if (!hex.isCapital && !isUrgentDefence && !isFirstCladosporiumHit) {
       const tileYield = getTerrainYieldForColony(
         'rival',
         hex.terrain,

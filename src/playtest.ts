@@ -195,6 +195,7 @@ export interface PlaytestEvent {
   reason?: string;
   support?: number;
   needed?: number;
+  settling?: boolean;
   pressureValue?: number;
   resourcesSpent: {
     sugar: number;
@@ -909,6 +910,30 @@ export function diffGameStatesForEvents(
             yeast: yeastHelped,
             overextension: overextensionHelped,
           },
+          ...(attacker === 'rival'
+            ? { aiReasoning: attachReasoningOnce() }
+            : {}),
+        });
+        primaryActionEmitted = true;
+      } else if (
+        beforeHex.owner !== null &&
+        afterHex.owner === beforeHex.owner &&
+        afterHex.damagedBy &&
+        (beforeHex.damagedBy !== afterHex.damagedBy ||
+          beforeHex.damagedTurn !== afterHex.damagedTurn)
+      ) {
+        const attacker = afterHex.damagedBy;
+        events.push({
+          turn,
+          side: attacker,
+          type: 'conquer',
+          key,
+          terrain: afterHex.terrain,
+          detail: 'damaged',
+          resourcesSpent: spentFor(attacker),
+          ...(attacker === 'player' && msSinceTurnStart !== undefined
+            ? { msSinceTurnStart }
+            : {}),
           ...(attacker === 'rival'
             ? { aiReasoning: attachReasoningOnce() }
             : {}),
@@ -1855,6 +1880,7 @@ export function recordPlaytestConquestBlocked(
     reason: string;
     support: number;
     needed: number;
+    settling?: boolean;
     msSinceTurnStart?: number;
   }
 ): void {
@@ -1867,6 +1893,7 @@ export function recordPlaytestConquestBlocked(
       reason: info.reason,
       support: info.support,
       needed: info.needed,
+      ...(info.settling ? { settling: true } : {}),
       resourcesSpent: { sugar: 0, moisture: 0, spores: 0 },
       ...(info.msSinceTurnStart !== undefined
         ? { msSinceTurnStart: info.msSinceTurnStart }

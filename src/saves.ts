@@ -4,6 +4,7 @@ import {
   BacteriaSwarm,
   CONFIG,
   ColonyId,
+  DEFAULT_MOMENTUM,
   DIFFICULTY_ORDER,
   DISTRICT_ORDER,
   DifficultyId,
@@ -15,6 +16,7 @@ import {
   MOLD_ORDER,
   MapTypeId,
   MoldId,
+  MomentumState,
   Resources,
   RivalState,
   TRAIT_ORDER,
@@ -93,6 +95,7 @@ export interface SerializedGameState {
   nextYeastSeq: number;
   nestsDestroyed: number;
   lastEvent: string | null;
+  momentum?: Record<ColonyId, MomentumState>;
 }
 
 export interface SaveRecord {
@@ -246,6 +249,14 @@ export function serializeGameState(state: GameState): SerializedGameState {
     nextYeastSeq: state.nextYeastSeq,
     nestsDestroyed: state.nestsDestroyed,
     lastEvent: state.lastEvent,
+    ...(state.momentum
+      ? {
+          momentum: {
+            player: { ...state.momentum.player },
+            rival: { ...state.momentum.rival },
+          },
+        }
+      : {}),
   };
 }
 
@@ -315,6 +326,18 @@ export function deserializeGameState(raw: unknown): GameState | null {
       shade: typeof h.shade === 'number' ? h.shade : 0,
       district,
       ...(h.etchedFromCrust ? { etchedFromCrust: true } : {}),
+      ...(h.settledBy === 'player' || h.settledBy === 'rival'
+        ? { settledBy: h.settledBy }
+        : {}),
+      ...(typeof h.settledTurn === 'number' && Number.isFinite(h.settledTurn)
+        ? { settledTurn: Math.floor(h.settledTurn) }
+        : {}),
+      ...(h.damagedBy === 'player' || h.damagedBy === 'rival'
+        ? { damagedBy: h.damagedBy }
+        : {}),
+      ...(typeof h.damagedTurn === 'number' && Number.isFinite(h.damagedTurn)
+        ? { damagedTurn: Math.floor(h.damagedTurn) }
+        : {}),
     });
   }
 
@@ -512,6 +535,30 @@ export function deserializeGameState(raw: unknown): GameState | null {
     lastTurnEffects: { id: 0, swarmMoves: [], eatenHexKeys: [] },
     lastEvolutionEvent: null,
     lastFermentEvent: null,
+    momentum: (() => {
+      const parseMom = (rawMom: unknown): MomentumState => {
+        if (!rawMom || typeof rawMom !== 'object') return { ...DEFAULT_MOMENTUM };
+        const obj = rawMom as Record<string, unknown>;
+        return {
+          streak:
+            typeof obj.streak === 'number' && Number.isFinite(obj.streak)
+              ? Math.max(0, Math.floor(obj.streak))
+              : DEFAULT_MOMENTUM.streak,
+          lastTurn:
+            typeof obj.lastTurn === 'number' && Number.isFinite(obj.lastTurn)
+              ? Math.floor(obj.lastTurn)
+              : DEFAULT_MOMENTUM.lastTurn,
+        };
+      };
+      const rawMomMap =
+        s.momentum && typeof s.momentum === 'object'
+          ? (s.momentum as Record<string, unknown>)
+          : null;
+      return {
+        player: parseMom(rawMomMap?.player),
+        rival: parseMom(rawMomMap?.rival),
+      };
+    })(),
   };
 }
 
