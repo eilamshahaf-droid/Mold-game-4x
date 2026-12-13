@@ -97,6 +97,7 @@ interface HexCanvasProps {
   conquerableKeys: Set<string>;
   settlingKeys?: Set<string>;
   damagedKeys?: Set<string>;
+  wornLevels?: Map<string, number>;
   conquestBadges?: Map<string, ConquestBadgeInfo>;
   pressureHighlightKeys?: Set<string>;
   spreadYeastKeys?: Set<string>;
@@ -340,6 +341,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   conquerableKeys,
   settlingKeys,
   damagedKeys,
+  wornLevels,
   conquestBadges,
   pressureHighlightKeys,
   spreadYeastKeys,
@@ -382,6 +384,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     conquerableKeys,
     settlingKeys,
     damagedKeys,
+    wornLevels,
     conquestBadges,
     pressureHighlightKeys,
     spreadYeastKeys,
@@ -412,6 +415,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     conquerableKeys,
     settlingKeys,
     damagedKeys,
+    wornLevels,
     conquestBadges,
     pressureHighlightKeys,
     spreadYeastKeys,
@@ -825,6 +829,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     conquerableKeys,
     settlingKeys,
     damagedKeys,
+    wornLevels,
     conquestBadges,
     pressureHighlightKeys,
     spreadYeastKeys,
@@ -1091,6 +1096,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         conquerableKeys: currentConquerable,
         settlingKeys: currentSettlingKeys,
         damagedKeys: currentDamagedKeys,
+        wornLevels: currentWornLevels,
         conquestBadges: currentConquestBadges,
         pressureHighlightKeys: currentPressureHighlights,
         spreadYeastKeys: currentSpreadYeastKeys,
@@ -1883,6 +1889,60 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
 
           ctx.strokeStyle = '#fb923c';
           ctx.lineWidth = glowW;
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // Pass 7b1c: Worn hexes (n >= 1) — subtle semi-transparent hairline cracks, more for higher n
+      if (currentWornLevels && currentWornLevels.size > 0) {
+        ctx.save();
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        const crackDarkW = Math.max(1.0, 1.35 / cam.scale);
+        const crackLightW = Math.max(0.55, 0.7 / cam.scale);
+
+        for (const [key, wornN] of currentWornLevels.entries()) {
+          if (wornN < 1) continue;
+          const hex = currentHexes.get(key);
+          if (!hex) continue;
+          const pos = axialToPixel(hex.q, hex.r, size);
+          if (pos.x < minX || pos.x > maxX || pos.y < minY || pos.y > maxY) {
+            continue;
+          }
+
+          const crackCount = Math.min(6, wornN * 2);
+          const seedAngle =
+            (((hex.q * 73856093) ^ (hex.r * 19349663)) & 0xff) * (Math.PI / 128);
+          const darkAlpha = Math.min(0.52, 0.28 + wornN * 0.08);
+          const lightAlpha = Math.min(0.24, 0.1 + wornN * 0.04);
+
+          ctx.beginPath();
+          for (let i = 0; i < crackCount; i++) {
+            const ang = seedAngle + (i * Math.PI * 2) / crackCount + (i % 2 === 0 ? 0.18 : -0.14);
+            const rStart = size * (0.12 + ((i * 37) % 10) * 0.015);
+            const rMid = size * (0.42 + ((i * 53) % 10) * 0.014);
+            const rEnd = size * (0.68 + ((i * 29) % 10) * 0.012);
+            const bend = (i % 2 === 0 ? 1 : -1) * 0.22;
+
+            const x0 = pos.x + Math.cos(ang) * rStart;
+            const y0 = pos.y + Math.sin(ang) * rStart;
+            const x1 = pos.x + Math.cos(ang + bend) * rMid;
+            const y1 = pos.y + Math.sin(ang + bend) * rMid;
+            const x2 = pos.x + Math.cos(ang - bend * 0.5) * rEnd;
+            const y2 = pos.y + Math.sin(ang - bend * 0.5) * rEnd;
+
+            ctx.moveTo(x0, y0);
+            ctx.lineTo(x1, y1);
+            ctx.lineTo(x2, y2);
+          }
+
+          ctx.strokeStyle = `rgba(15, 10, 6, ${darkAlpha.toFixed(2)})`;
+          ctx.lineWidth = crackDarkW;
+          ctx.stroke();
+
+          ctx.strokeStyle = `rgba(248, 232, 200, ${lightAlpha.toFixed(2)})`;
+          ctx.lineWidth = crackLightW;
           ctx.stroke();
         }
         ctx.restore();

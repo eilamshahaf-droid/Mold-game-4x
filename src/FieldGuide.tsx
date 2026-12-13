@@ -566,7 +566,7 @@ export const FieldGuide: React.FC<FieldGuideProps> = ({
                   'Claim: tap an empty hex that touches your colony and pay Sugar. Each new hex costs a bit more than the last.',
                   'Build: tap one of your hexes to build a district on it.',
                   'Evolve: open EVOLVE and spend Spores on a trait.',
-                  `Conquer: take a rival hex if you surround it with more of your hexes than they have around it. A hex you just lost is Settling for one turn – you need +${CONFIG.settlingExtraSupport} support to take it back. Build pressure or flank it first.`,
+                  `Conquer: take a rival hex if you surround it with more of your hexes than they have around it. A hex you just lost is Settling for one turn – you need +${CONFIG.settlingExtraSupport} support to take it back. Build pressure or flank it first. Worn hexes fought over repeatedly cost +50% more per recent flip (resets after ${CONFIG.wornHexWindow} quiet turns).`,
                   'Tap END TURN. The rival plays, then bacteria move.',
                 ].map((step, idx) => (
                   <li

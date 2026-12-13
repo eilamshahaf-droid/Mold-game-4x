@@ -170,6 +170,7 @@ export interface HexTile {
   settledTurn?: number;
   damagedBy?: ColonyId | null;
   damagedTurn?: number;
+  flipTurns?: number[];
 }
 
 export interface BacteriaNest {
@@ -365,6 +366,8 @@ export interface ConquestBreakdown {
   blockedReason: string | null;
   isCladosporiumTwoHit: boolean;
   isDamagedByAttacker: boolean;
+  wornLevel: number;
+  wornMultiplier: number;
 }
 
 export interface NeighborCounts {
@@ -536,6 +539,9 @@ export const CONFIG = {
     spores: 1,
   },
   conquestCostMultiplier: 2,
+  conquestGrowthFactor: 0.5,
+  wornHexStep: 0.5,
+  wornHexWindow: 3,
   baseConquestMargin: 1,
   settlingExtraSupport: 2,
   overextendGap: 10,
@@ -2249,6 +2255,35 @@ export function getConquestMultiplier(
   return mult;
 }
 
+export function getHexWornLevel(
+  hex: Pick<HexTile, 'flipTurns'>,
+  currentTurn: number
+): number {
+  const flips = hex.flipTurns;
+  if (!flips || flips.length === 0) return 0;
+  let n = 0;
+  let prev = currentTurn;
+  for (let i = flips.length - 1; i >= 0; i--) {
+    const t = flips[i];
+    if (t > currentTurn) continue;
+    if (prev - t <= CONFIG.wornHexWindow) {
+      n += 1;
+      prev = t;
+    } else {
+      break;
+    }
+  }
+  return n;
+}
+
+export function getHexWornMultiplier(wornLevel: number): number {
+  return 1 + CONFIG.wornHexStep * Math.max(0, wornLevel);
+}
+
+export function formatWornMultiplier(mult: number): string {
+  return Number.isInteger(mult) ? String(mult) : mult.toFixed(1);
+}
+
 export function getConquestCostForColony(
   colony: ColonyId,
   terrain: TerrainType,
@@ -2258,10 +2293,11 @@ export function getConquestCostForColony(
   defenderTraits: readonly TraitId[] = [],
   attackerMold: MoldId = defaultMoldForColony(colony)
 ): number {
+  const scaledOwnedCount = Math.floor(ownedHexCount * CONFIG.conquestGrowthFactor);
   const claimCost = getClaimCostForColony(
     colony,
     terrain,
-    ownedHexCount,
+    scaledOwnedCount,
     isDrought,
     false,
     attackerTraits,
@@ -2295,7 +2331,8 @@ export function getConquestCostForHex(
     attackerMold
   );
   const identityMult = getMoldConquestMultiplier(state, attacker, hex);
-  return Math.max(1, Math.round(baseCost * identityMult));
+  const wornMult = getHexWornMultiplier(getHexWornLevel(hex, state.turn));
+  return Math.max(1, Math.round(baseCost * identityMult * wornMult));
 }
 
 export function getMaxConquestsPerTurn(
@@ -2923,6 +2960,8 @@ export function getConquestBreakdown(
       blockedReason: null,
       isCladosporiumTwoHit: false,
       isDamagedByAttacker: false,
+      wornLevel: 0,
+      wornMultiplier: 1,
     };
   }
 
@@ -2952,6 +2991,8 @@ export function getConquestBreakdown(
       blockedReason: null,
       isCladosporiumTwoHit: false,
       isDamagedByAttacker: false,
+      wornLevel: 0,
+      wornMultiplier: 1,
     };
   }
 
@@ -2984,6 +3025,8 @@ export function getConquestBreakdown(
   const hasEnoughSupport = touching && support >= needed;
 
   const cost = getConquestCostForHex(state, attacker, key);
+  const wornLevel = getHexWornLevel(hex, state.turn);
+  const wornMultiplier = getHexWornMultiplier(wornLevel);
   const isCladosporiumTwoHit =
     getColonyMold(state, defender) === 'cladosporium' && !hex.isCapital;
   const isDamagedByAttacker =
@@ -3042,6 +3085,8 @@ export function getConquestBreakdown(
     blockedReason,
     isCladosporiumTwoHit,
     isDamagedByAttacker,
+    wornLevel,
+    wornMultiplier,
   };
 }
 
@@ -3334,7 +3379,10 @@ export function calculateTurnIncome(
 function cloneHexMap(hexes: Map<string, HexTile>): Map<string, HexTile> {
   const next = new Map<string, HexTile>();
   for (const [k, v] of hexes.entries()) {
-    next.set(k, { ...v });
+    next.set(k, {
+      ...v,
+      ...(v.flipTurns ? { flipTurns: [...v.flipTurns] } : {}),
+    });
   }
   return next;
 }
@@ -4183,6 +4231,11 @@ export function conquerHexForColony(
   setHexOwner(nextTarget, attacker);
   nextTarget.settledBy = attacker;
   nextTarget.settledTurn = state.turn;
+  const prevFlips = nextTarget.flipTurns ?? [];
+  nextTarget.flipTurns = [
+    ...prevFlips.filter((t) => t >= state.turn - 12),
+    state.turn,
+  ];
   nextTarget.district = null;
 
   // If the conquered hex had a yeast cell on it, that yeast dies early.

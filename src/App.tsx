@@ -173,6 +173,7 @@ import {
   createInitialGameState,
   debugSpawnAllSwarms,
   finishTurnAfterRival,
+  formatWornMultiplier,
   formatYieldParts,
   getAttackerPressure,
   getBacteriaAttackCostForColony,
@@ -188,6 +189,8 @@ import {
   getDistrictDefinition,
   getDistrictYield,
   getHabitableControlSummary,
+  getHexWornLevel,
+  getHexWornMultiplier,
   getMapTypeDefinition,
   getMaxConquestsPerTurn,
   getMaxYeastAlive,
@@ -2185,6 +2188,14 @@ export default function App() {
     }
     return result;
   }, [gameState]);
+  const wornLevels = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const hex of gameState.hexes.values()) {
+      const n = getHexWornLevel(hex, gameState.turn);
+      if (n >= 1) map.set(hex.key, n);
+    }
+    return map;
+  }, [gameState.hexes, gameState.turn]);
   const spreadableYeastKeys = useMemo(
     () =>
       isRivalTurn || gameState.isGameOver
@@ -4837,6 +4848,7 @@ export default function App() {
         conquerableKeys={conquerableKeys}
         settlingKeys={settlingKeys}
         damagedKeys={damagedKeys}
+        wornLevels={wornLevels}
         conquestBadges={conquestBadges}
         pressureHighlightKeys={pressureHighlightKeys}
         spreadYeastKeys={spreadYeastMode ? spreadableYeastKeys : EMPTY_KEY_SET}
@@ -5509,6 +5521,11 @@ export default function App() {
                               Settling: just conquered, +{selectedConquestBreakdown.settlingExtra} support needed this turn.
                             </p>
                           )}
+                          {selectedConquestBreakdown.wornLevel > 0 && (
+                            <p className="mt-0.5 text-[11px] font-semibold leading-snug text-amber-200/95">
+                              Worn hex ×{formatWornMultiplier(selectedConquestBreakdown.wornMultiplier)}
+                            </p>
+                          )}
                           {selectedConquestBreakdown.isCladosporiumTwoHit && (
                             <p className="mt-0.5 text-[11px] leading-snug text-orange-300/95">
                               {selectedConquestBreakdown.isDamagedByAttacker
@@ -5523,6 +5540,18 @@ export default function App() {
                           )}
                         </>
                       )}
+                      {(() => {
+                        const wornN = getHexWornLevel(selectedHex, gameState.turn);
+                        if (wornN <= 0) return null;
+                        return (
+                          <p className="mt-0.5 text-[11px] leading-snug text-slate-300/90">
+                            {!selectedIsRivalHex
+                              ? `Worn hex ×${formatWornMultiplier(getHexWornMultiplier(wornN))} · `
+                              : ''}
+                            Worn: fought over recently. Conquest costs +50% per recent flip. Resets after 3 quiet turns.
+                          </p>
+                        );
+                      })()}
                     </div>
                   </div>
 

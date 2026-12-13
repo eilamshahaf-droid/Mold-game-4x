@@ -208,7 +208,10 @@ function normalizeResources(raw: unknown): Resources | null {
 export function serializeGameState(state: GameState): SerializedGameState {
   const hexes: HexTile[] = [];
   for (const hex of state.hexes.values()) {
-    hexes.push({ ...hex });
+    hexes.push({
+      ...hex,
+      ...(hex.flipTurns ? { flipTurns: [...hex.flipTurns] } : {}),
+    });
   }
 
   return {
@@ -337,6 +340,15 @@ export function deserializeGameState(raw: unknown): GameState | null {
         : {}),
       ...(typeof h.damagedTurn === 'number' && Number.isFinite(h.damagedTurn)
         ? { damagedTurn: Math.floor(h.damagedTurn) }
+        : {}),
+      ...(Array.isArray(h.flipTurns)
+        ? {
+            flipTurns: h.flipTurns
+              .filter(
+                (t): t is number => typeof t === 'number' && Number.isFinite(t)
+              )
+              .map((t) => Math.floor(t)),
+          }
         : {}),
     });
   }

@@ -19,6 +19,7 @@ import {
   getAttackerPressure,
   getColonyPathsOwned,
   getColonyScoreBreakdown,
+  getHexWornLevel,
   getOppositeTier2Trait,
   getTraitCurrentCost,
   hexDistance,
@@ -196,6 +197,7 @@ export interface PlaytestEvent {
   support?: number;
   needed?: number;
   settling?: boolean;
+  worn?: number;
   pressureValue?: number;
   resourcesSpent: {
     sugar: number;
@@ -894,6 +896,7 @@ export function diffGameStatesForEvents(
           attackerTraits,
           defenderTraits
         ).pressure;
+        const worn = getHexWornLevel(beforeHex, turn);
         events.push({
           turn,
           side: attacker,
@@ -901,6 +904,7 @@ export function diffGameStatesForEvents(
           key,
           terrain: afterHex.terrain,
           detail: beforeHex.isCapital ? 'capital' : undefined,
+          worn,
           pressureValue,
           resourcesSpent: spentFor(attacker),
           ...(attacker === 'player' && msSinceTurnStart !== undefined
@@ -923,6 +927,7 @@ export function diffGameStatesForEvents(
           beforeHex.damagedTurn !== afterHex.damagedTurn)
       ) {
         const attacker = afterHex.damagedBy;
+        const worn = getHexWornLevel(beforeHex, turn);
         events.push({
           turn,
           side: attacker,
@@ -930,6 +935,7 @@ export function diffGameStatesForEvents(
           key,
           terrain: afterHex.terrain,
           detail: 'damaged',
+          worn,
           resourcesSpent: spentFor(attacker),
           ...(attacker === 'player' && msSinceTurnStart !== undefined
             ? { msSinceTurnStart }

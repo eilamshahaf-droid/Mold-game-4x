@@ -533,6 +533,9 @@ export const HowToPlayGuide: React.FC<HowToPlayGuideProps> = ({
             <p className="text-xs leading-relaxed text-amber-200/90">
               A hex you just lost is Settling for one turn – you need +{CONFIG.settlingExtraSupport} support to take it back. Build pressure or flank it first.
             </p>
+            <p className="text-xs leading-relaxed text-slate-300">
+              Worn hexes: a hex fought over repeatedly costs +50% more to conquer per recent flip (resets after {CONFIG.wornHexWindow} quiet turns).
+            </p>
             <p className="text-xs leading-relaxed text-slate-400">
               Tap any enemy hex to see the exact reason if you can&apos;t conquer it yet.
             </p>
