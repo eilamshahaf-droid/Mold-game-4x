@@ -142,6 +142,7 @@ import {
   DISTRICT_ORDER,
   DifficultyId,
   DistrictType,
+  EnzymeId,
   GameState,
   HEX_DIRECTIONS,
   MAP_TYPE_ORDER,
@@ -154,6 +155,7 @@ import {
   applyRivalStartOfTurn,
   attackBacteria,
   buildDistrict,
+  buyEnzyme,
   buyTrait,
   calculateTurnIncome,
   canAttackHex,
@@ -179,6 +181,7 @@ import {
   getBacteriaAttackCostForColony,
   getClaimCostForHex,
   getClaimableHexKeys,
+  getColonyEnzymes,
   getColonyScoreBreakdown,
   getColonyYeastUpkeep,
   getConquerableHexKeysForColony,
@@ -188,6 +191,7 @@ import {
   getDistrictCost,
   getDistrictDefinition,
   getDistrictYield,
+  getEnzymeDefinition,
   getHabitableControlSummary,
   getHexWornLevel,
   getHexWornMultiplier,
@@ -201,6 +205,7 @@ import {
   getPressureTargetKeysFromHex,
   getRequiredConquestMargin,
   getRequiredConquestMarginForHex,
+  getRequiredEnzymeForTerrain,
   getSpreadableYeastHexKeys,
   getSwarmAtKey,
   getTerrainDefinition,
@@ -285,6 +290,20 @@ function extractRivalAlertsFromSteps(
         alerts.push({
           id: nextAlertSeq++,
           text: `${rivalName} evolved ${getTraitDefinition(traitId).name}`,
+          coord: null,
+          key: null,
+        });
+      }
+    }
+
+    // 1b. Released any enzyme
+    const prevEnzymes = getColonyEnzymes(prev, 'rival');
+    const nextEnzymes = getColonyEnzymes(next, 'rival');
+    for (const enzymeId of nextEnzymes) {
+      if (!prevEnzymes.includes(enzymeId)) {
+        alerts.push({
+          id: nextAlertSeq++,
+          text: `${rivalName} released ${getEnzymeDefinition(enzymeId).name}`,
           coord: null,
           key: null,
         });
@@ -1786,13 +1805,15 @@ export default function App() {
         gameState.hexes,
         gameState.playerTraits,
         gameState.playerMold,
-        gameState.yeastCells
+        gameState.yeastCells,
+        gameState.enzymes
       ),
     [
       gameState.hexes,
       gameState.playerTraits,
       gameState.playerMold,
       gameState.yeastCells,
+      gameState.enzymes,
     ]
   );
   const playerYeastCount = useMemo(
@@ -2064,7 +2085,8 @@ export default function App() {
               'player',
               h.terrain,
               withTrait,
-              gameState.playerMold
+              gameState.playerMold,
+              gameState.enzymes
             )
           ) {
             continue;
@@ -2196,6 +2218,30 @@ export default function App() {
     }
     return map;
   }, [gameState.hexes, gameState.turn]);
+  const lockedFoodKeys = useMemo(() => {
+    const result = new Set<string>();
+    for (const hex of gameState.hexes.values()) {
+      if (hex.owner !== null) continue;
+      if (getRequiredEnzymeForTerrain(hex.terrain) === null) continue;
+      if (
+        !isHabitableForColony(
+          'player',
+          hex.terrain,
+          gameState.playerTraits,
+          gameState.playerMold,
+          gameState.enzymes
+        )
+      ) {
+        result.add(hex.key);
+      }
+    }
+    return result;
+  }, [
+    gameState.hexes,
+    gameState.playerTraits,
+    gameState.playerMold,
+    gameState.enzymes,
+  ]);
   const spreadableYeastKeys = useMemo(
     () =>
       isRivalTurn || gameState.isGameOver
@@ -3018,6 +3064,42 @@ export default function App() {
     [isRivalTurn, recordPlayerAction, notePlayerActivity, triggerGuidedWrongTap]
   );
 
+  const handleBuyEnzyme = useCallback(
+    (enzyme: EnzymeId) => {
+      if (isRivalTurn) return;
+      if (guidedStepRef.current !== null) {
+        triggerGuidedWrongTap();
+        return;
+      }
+      notePlayerActivity();
+      const current = gameStateRef.current;
+      const next = buyEnzyme(current, enzyme);
+      if (next === current) return;
+      const msSinceTurnStart = Math.max(
+        0,
+        Math.round(Date.now() - turnStartTimeRef.current)
+      );
+      appendPlaytestEvents(
+        activePlaytestGameIdRef.current,
+        diffGameStatesForEvents(current, next, {
+          turn: current.turn,
+          actorSide: 'player',
+          msSinceTurnStart,
+        })
+      );
+      recordPlayerAction({
+        turn: current.turn,
+        type: 'enzyme',
+        detail: enzyme,
+        sugarCost: Math.max(0, current.resources.sugar - next.resources.sugar),
+        moistureCost: 0,
+        sporeCost: 0,
+      });
+      setGameState(next);
+    },
+    [isRivalTurn, recordPlayerAction, notePlayerActivity, triggerGuidedWrongTap]
+  );
+
   const handleFerment = useCallback(() => {
     if (isRivalTurn) return;
     if (guidedStepRef.current !== null) {
@@ -3177,7 +3259,8 @@ export default function App() {
         (ev) =>
           ev === `${rivalName} conquered a hex` ||
           ev === `${rivalName} destroyed a nest` ||
-          (ev !== null && ev.startsWith(`${rivalName} evolved `))
+          (ev !== null && ev.startsWith(`${rivalName} evolved `)) ||
+          (ev !== null && ev.startsWith(`${rivalName} released `))
       );
 
     const finishTid = window.setTimeout(() => {
@@ -3651,7 +3734,9 @@ export default function App() {
         gameState.rival.traits,
         gameState.playerMold,
         gameState.rival.mold,
-        gameState.yeastCells
+        gameState.yeastCells,
+        gameState.enzymes,
+        gameState.rival.enzymes
       );
       if (selectedHex.isCapital) {
         return leeched
@@ -3691,14 +3776,18 @@ export default function App() {
       'player',
       selectedHex.terrain,
       gameState.playerTraits,
-      gameState.playerMold
+      gameState.playerMold,
+      gameState.enzymes
     );
-    if (!habitableForPlayer) {
+    if (!habitableForPlayer && selectedHex.owner === null) {
+      if (selectedHex.terrain === 'butter_plains') {
+        return `Needs Lipase (${CONFIG.enzymeCost} Sugar)`;
+      }
       if (selectedHex.terrain === 'jam_sea') {
-        return 'Needs Glycerol Core';
+        return `Needs Pectinase (${CONFIG.enzymeCost} Sugar)`;
       }
       if (selectedHex.terrain === 'salt_field') {
-        return 'Needs Salt Pump';
+        return `Needs Halotolerance (${CONFIG.enzymeCost} Sugar)`;
       }
       if (selectedHex.terrain === 'burnt_lands') {
         return hasFireWaker(gameState.rival.mold)
@@ -3730,7 +3819,9 @@ export default function App() {
       gameState.rival.traits,
       gameState.playerMold,
       gameState.rival.mold,
-      gameState.yeastCells
+      gameState.yeastCells,
+      gameState.enzymes,
+      gameState.rival.enzymes
     );
     if (selectedHex.isCapital) {
       return playerLeeched
@@ -3772,6 +3863,8 @@ export default function App() {
     gameState.playerMold,
     gameState.rival.mold,
     gameState.yeastCells,
+    gameState.enzymes,
+    gameState.rival.enzymes,
   ]);
 
   const selectedStatusLabel = useMemo(() => {
@@ -3800,9 +3893,13 @@ export default function App() {
       'player',
       selectedHex.terrain,
       gameState.playerTraits,
-      gameState.playerMold
+      gameState.playerMold,
+      gameState.enzymes
     );
     if (!habitableForPlayer) {
+      if (getRequiredEnzymeForTerrain(selectedHex.terrain) !== null) {
+        return 'Locked';
+      }
       return selectedDef.blocks ? 'Blocks' : 'Uninhabitable';
     }
     return selectedCanClaim ? 'Claimable' : 'Unclaimed';
@@ -3815,6 +3912,7 @@ export default function App() {
     gameState.playerTraits,
     gameState.playerMold,
     gameState.rival.mold,
+    gameState.enzymes,
   ]);
 
   const gameOverSummary = useMemo(() => {
@@ -4844,6 +4942,9 @@ export default function App() {
         rivalMold={gameState.rival.mold}
         playerTraits={gameState.playerTraits}
         rivalTraits={gameState.rival.traits}
+        playerEnzymes={gameState.enzymes}
+        rivalEnzymes={gameState.rival.enzymes}
+        lockedFoodKeys={lockedFoodKeys}
         claimableKeys={claimableKeys}
         conquerableKeys={conquerableKeys}
         settlingKeys={settlingKeys}
@@ -5476,8 +5577,26 @@ export default function App() {
                           {selectedStatusLabel}
                         </span>
                       </div>
-                      <p className="mt-0.5 text-xs leading-snug text-slate-300">
-                        {selectedYieldDescription}
+                      <p className="mt-0.5 flex items-center gap-1.5 text-xs leading-snug text-slate-300">
+                        {selectedHex.owner === null &&
+                          lockedFoodKeys.has(selectedHex.key) && (
+                            <svg
+                              width="12"
+                              height="12"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="2.2"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              className="shrink-0 text-amber-300"
+                              aria-hidden="true"
+                            >
+                              <rect x="4" y="11" width="16" height="10" rx="2" />
+                              <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+                            </svg>
+                          )}
+                        <span>{selectedYieldDescription}</span>
                       </p>
                       {(selectedSwarm || selectedNest) && (
                         <p className="mt-0.5 font-mono text-[11px] leading-snug tabular-nums text-lime-200/90">
@@ -6144,6 +6263,7 @@ export default function App() {
           previewSummary={traitPreviewData.summary}
           onSelectPreviewTrait={setPreviewTrait}
           onBuyTrait={handleBuyTrait}
+          onBuyEnzyme={handleBuyEnzyme}
           onClose={() => {
             setPreviewTrait(null);
             setShowEvolve(false);

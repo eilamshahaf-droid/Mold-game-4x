@@ -99,6 +99,7 @@ export type GameLogActionType =
   | 'conquer'
   | 'district'
   | 'trait'
+  | 'enzyme'
   | 'attack_bacteria'
   | 'yeast'
   | 'ferment'
@@ -520,12 +521,14 @@ function buildColonySnapshot(
   const resources = isPlayer ? state.resources : state.rival.resources;
   const traits = isPlayer ? state.playerTraits : state.rival.traits;
   const mold = isPlayer ? state.playerMold : state.rival.mold;
+  const enzymes = (isPlayer ? state.enzymes : state.rival.enzymes) ?? [];
   const income = calculateTurnIncomeForColony(
     state.hexes,
     colony,
     traits,
     mold,
-    state.yeastCells
+    state.yeastCells,
+    enzymes
   );
 
   return {
@@ -603,6 +606,12 @@ export function buildRivalActionLogEntries(
         type = 'trait';
         detail = tieKey.startsWith('trait:')
           ? tieKey.slice('trait:'.length)
+          : tieKey;
+        break;
+      case 'buy_enzyme':
+        type = 'enzyme';
+        detail = tieKey.startsWith('enzyme:')
+          ? tieKey.slice('enzyme:'.length)
           : tieKey;
         break;
       case 'attack': {

@@ -9,6 +9,8 @@ import {
   DISTRICT_ORDER,
   DifficultyId,
   DistrictType,
+  ENZYME_ORDER,
+  EnzymeId,
   GameOverReason,
   GameState,
   HexTile,
@@ -80,6 +82,8 @@ export interface SerializedGameState {
   playerCapitalCoord: AxialCoord;
   playerCapitalKey: string;
   playerTraits: TraitId[];
+  enzymes?: EnzymeId[];
+  enzymesBoughtThisTurn?: number;
   playerHexesLostToConquest: number;
   playerHexesLostToBacteria?: number;
   playerHexesLostTotal: number;
@@ -151,6 +155,25 @@ function migrateTraitList(raw: unknown): TraitId[] {
     if (isValidTraitId(mapped) && !seen.has(mapped)) {
       seen.add(mapped);
       result.push(mapped);
+    }
+  }
+  return result;
+}
+
+function isValidEnzymeId(v: unknown): v is EnzymeId {
+  return (
+    typeof v === 'string' && (ENZYME_ORDER as readonly string[]).includes(v)
+  );
+}
+
+function normalizeEnzymeList(raw: unknown): EnzymeId[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<EnzymeId>();
+  const result: EnzymeId[] = [];
+  for (const item of raw) {
+    if (isValidEnzymeId(item) && !seen.has(item)) {
+      seen.add(item);
+      result.push(item);
     }
   }
   return result;
@@ -231,6 +254,8 @@ export function serializeGameState(state: GameState): SerializedGameState {
     playerCapitalCoord: { ...state.playerCapitalCoord },
     playerCapitalKey: state.playerCapitalKey,
     playerTraits: [...state.playerTraits],
+    enzymes: [...(state.enzymes ?? [])],
+    enzymesBoughtThisTurn: state.enzymesBoughtThisTurn ?? 0,
     playerHexesLostToConquest: state.playerHexesLostToConquest,
     playerHexesLostToBacteria: state.playerHexesLostToBacteria,
     playerHexesLostTotal: state.playerHexesLostTotal,
@@ -242,6 +267,8 @@ export function serializeGameState(state: GameState): SerializedGameState {
       districtsBuiltCount: { ...state.rival.districtsBuiltCount },
       capitalCoord: { ...state.rival.capitalCoord },
       traits: [...state.rival.traits],
+      enzymes: [...(state.rival.enzymes ?? [])],
+      enzymesBoughtThisTurn: state.rival.enzymesBoughtThisTurn ?? 0,
     },
     hexes,
     districtsBuiltCount: { ...state.districtsBuiltCount },
@@ -368,6 +395,8 @@ export function deserializeGameState(raw: unknown): GameState | null {
 
   const playerTraits: TraitId[] = migrateTraitList(s.playerTraits);
   const rivalTraits: TraitId[] = migrateTraitList(r.traits);
+  const playerEnzymes: EnzymeId[] = normalizeEnzymeList(s.enzymes);
+  const rivalEnzymes: EnzymeId[] = normalizeEnzymeList(r.enzymes);
 
   const nests: BacteriaNest[] = Array.isArray(s.nests)
     ? s.nests
@@ -493,6 +522,12 @@ export function deserializeGameState(raw: unknown): GameState | null {
     },
     playerCapitalKey,
     playerTraits,
+    enzymes: playerEnzymes,
+    enzymesBoughtThisTurn:
+      typeof s.enzymesBoughtThisTurn === 'number' &&
+      Number.isFinite(s.enzymesBoughtThisTurn)
+        ? Math.max(0, Math.floor(s.enzymesBoughtThisTurn))
+        : 0,
     playerHexesLostToConquest:
       typeof s.playerHexesLostToConquest === 'number'
         ? s.playerHexesLostToConquest
@@ -521,6 +556,12 @@ export function deserializeGameState(raw: unknown): GameState | null {
       capitalCoord: { q: r.capitalCoord.q, r: r.capitalCoord.r },
       capitalKey: rivalCapitalKey,
       traits: rivalTraits,
+      enzymes: rivalEnzymes,
+      enzymesBoughtThisTurn:
+        typeof r.enzymesBoughtThisTurn === 'number' &&
+        Number.isFinite(r.enzymesBoughtThisTurn)
+          ? Math.max(0, Math.floor(r.enzymesBoughtThisTurn))
+          : 0,
       hexesLostToConquest:
         typeof r.hexesLostToConquest === 'number' ? r.hexesLostToConquest : 0,
       hexesLostToBacteria:

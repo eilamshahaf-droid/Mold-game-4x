@@ -396,16 +396,22 @@ export const FieldGuide: React.FC<FieldGuideProps> = ({
     terrain: TerrainType
   ): { gives: string; requirement: string | null } => {
     const def = CONFIG.terrains[terrain];
+    if (terrain === 'butter_plains') {
+      return {
+        gives: formatYieldList(def.yield),
+        requirement: `Needs Lipase enzyme (${CONFIG.enzymeCost} Sugar)`,
+      };
+    }
     if (terrain === 'jam_sea') {
       return {
-        gives: `${formatYieldList(CONFIG.glycerolJamSeaYield)} (with trait)`,
-        requirement: `Needs ${CONFIG.traits.osmotolerance.name} trait`,
+        gives: `${formatYieldList(CONFIG.glycerolJamSeaYield)} (unlocked)`,
+        requirement: `Needs Pectinase (${CONFIG.enzymeCost} Sugar) or ${CONFIG.traits.osmotolerance.name}`,
       };
     }
     if (terrain === 'salt_field') {
       return {
-        gives: `${formatYieldList(CONFIG.saltPumpSaltFieldYield)} (with trait)`,
-        requirement: `Needs ${CONFIG.traits.osmotolerance.name} trait`,
+        gives: `${formatYieldList(CONFIG.saltPumpSaltFieldYield)} (unlocked)`,
+        requirement: `Needs Halotolerance (${CONFIG.enzymeCost} Sugar) or ${CONFIG.traits.osmotolerance.name}`,
       };
     }
     if (terrain === 'burnt_lands') {
@@ -417,7 +423,7 @@ export const FieldGuide: React.FC<FieldGuideProps> = ({
     if (terrain === 'crust') {
       return {
         gives: `Turns into Crumb (${formatYieldList(CONFIG.terrains.crumb.yield)})`,
-        requirement: `Needs ${CONFIG.traits.citric_etch.name} trait or ${CONFIG.molds.aspergillus.name} (+${CONFIG.citricEtchExtraSugarCost} Sugar)`,
+        requirement: `Needs ${CONFIG.traits.citric_etch.name} trait (+${CONFIG.citricEtchExtraSugarCost} Sugar)`,
       };
     }
     if (terrain === 'counter') {
@@ -428,7 +434,7 @@ export const FieldGuide: React.FC<FieldGuideProps> = ({
     }
     if (terrain === 'flour_dunes') {
       return {
-        gives: formatYieldList(def.yield),
+        gives: `${formatYieldList(def.yield)} (+2 Sugar with Amylase)`,
         requirement: `-${CONFIG.flourDunesDiscount} Sugar claim discount`,
       };
     }

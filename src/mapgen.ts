@@ -133,14 +133,15 @@ function buildColonyStart(
   capital.isCapital = true;
   capital.capitalOf = colony;
 
-  // Any neighbour of the Capital that is Jam Sea, Salt Field or Burnt Lands becomes Crumb.
+  // Any neighbour of the Capital that is locked at start (Butter, Jam, Salt, Burnt) becomes Crumb.
   for (const dir of HEX_DIRECTIONS) {
     const neighbor = hexes.get(
       hexKey(capitalCoord.q + dir.q, capitalCoord.r + dir.r)
     );
     if (
       neighbor &&
-      (neighbor.terrain === 'jam_sea' ||
+      (neighbor.terrain === 'butter_plains' ||
+        neighbor.terrain === 'jam_sea' ||
         neighbor.terrain === 'salt_field' ||
         neighbor.terrain === 'burnt_lands')
     ) {
@@ -693,7 +694,8 @@ function buildCounterColonyStart(
     );
     if (
       neighbor &&
-      (neighbor.terrain === 'jam_sea' ||
+      (neighbor.terrain === 'butter_plains' ||
+        neighbor.terrain === 'jam_sea' ||
         neighbor.terrain === 'salt_field' ||
         neighbor.terrain === 'burnt_lands')
     ) {

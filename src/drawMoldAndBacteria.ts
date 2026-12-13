@@ -5,6 +5,7 @@ import {
   CONFIG,
   ColonyId,
   DistrictType,
+  EnzymeId,
   HEX_DIRECTIONS,
   HexTile,
   MoldId,
@@ -5018,7 +5019,9 @@ export function updateAndDrawSporeParticles(
   rivalMold: MoldId = 'neurospora',
   playerTraits: readonly TraitId[] = [],
   rivalTraits: readonly TraitId[] = [],
-  yeastCells: readonly YeastCell[] = []
+  yeastCells: readonly YeastCell[] = [],
+  playerEnzymes: readonly EnzymeId[] = [],
+  rivalEnzymes: readonly EnzymeId[] = []
 ): void {
   if (colonyHexes.length === 0) return;
 
@@ -5037,10 +5040,11 @@ export function updateAndDrawSporeParticles(
     if (hex.owner === null) continue;
     const isPlayer = hex.owner === 'player';
     const traits = isPlayer ? playerTraits : rivalTraits;
+    const enzymes = isPlayer ? playerEnzymes : rivalEnzymes;
     const mold = isPlayer ? playerMold : rivalMold;
 
     let sporeYield = hex.isCapital ? CONFIG.capitalBonus.spores : 0;
-    let hexSpore = getTerrainYieldForColony(hex.owner, hex.terrain, traits, mold).spores;
+    let hexSpore = getTerrainYieldForColony(hex.owner, hex.terrain, traits, mold, enzymes).spores;
     if (hex.district) {
       hexSpore += getDistrictYield(hex.district, hex.terrain, traits).spores;
     }

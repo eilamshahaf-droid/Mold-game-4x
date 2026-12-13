@@ -55,6 +55,8 @@ export type TraitId =
   | 'citric_etch'
   | 'rhizomorph_cords';
 
+export type EnzymeId = 'lipase' | 'pectinase' | 'halotolerance' | 'amylase';
+
 export type YeastStrain = 'leech' | 'dry';
 
 export type GameOverReason = 'capture' | 'domination' | 'time_up' | 'consumed' | null;
@@ -113,6 +115,16 @@ export interface TraitDefinition {
   baseCost: number;
   adaptTarget: number;
   adaptConditionLabel: string;
+}
+
+export interface EnzymeDefinition {
+  id: EnzymeId;
+  name: string;
+  terrain: TerrainType;
+  color: string;
+  shortText: string;
+  fact: string;
+  cost: number;
 }
 
 export interface MoldDefinition {
@@ -267,6 +279,8 @@ export interface RivalState {
   capitalCoord: AxialCoord;
   capitalKey: string;
   traits: TraitId[];
+  enzymes?: EnzymeId[];
+  enzymesBoughtThisTurn?: number;
   hexesLostToConquest: number;
   hexesLostToBacteria: number;
   hexesLostTotal: number;
@@ -291,6 +305,8 @@ export interface GameState {
   playerCapitalCoord: AxialCoord;
   playerCapitalKey: string;
   playerTraits: TraitId[];
+  enzymes?: EnzymeId[];
+  enzymesBoughtThisTurn?: number;
   playerHexesLostToConquest: number;
   playerHexesLostToBacteria: number;
   playerHexesLostTotal: number;
@@ -313,6 +329,7 @@ export interface GameState {
   lastEvolutionEvent: EvolutionPulseEvent | null;
   lastFermentEvent: FermentEvent | null;
   momentum?: Record<ColonyId, MomentumState>;
+  lastRivalSugarMult?: number;
 }
 
 export interface ColonyScoreBreakdown {
@@ -579,6 +596,13 @@ export const CONFIG = {
     sugar: 0,
     moisture: 0,
     spores: 2,
+  },
+  enzymeCost: 15,
+  enzymesPerTurn: 1,
+  amylaseFlourDunesYield: {
+    sugar: 2,
+    moisture: 0,
+    spores: 0,
   },
   melaninConquestMargin: 3,
   baseBrushRange: 1,
@@ -1401,7 +1425,53 @@ export const CONFIG = {
       color: '#d8b86a',
     },
   } as Record<TerrainType, TerrainDefinition>,
+
+  enzymes: {
+    lipase: {
+      id: 'lipase',
+      name: 'Lipase',
+      terrain: 'butter_plains',
+      color: '#f1dd7a',
+      shortText: 'Eat Butter.',
+      fact: 'Lipases break fat into food the mold can use.',
+      cost: 15,
+    },
+    pectinase: {
+      id: 'pectinase',
+      name: 'Pectinase',
+      terrain: 'jam_sea',
+      color: '#c83760',
+      shortText: 'Eat Jam, +3 Sugar each.',
+      fact: 'Pectinase is how mold softens fruit.',
+      cost: 15,
+    },
+    halotolerance: {
+      id: 'halotolerance',
+      name: 'Halotolerance',
+      terrain: 'salt_field',
+      color: '#cfe3ee',
+      shortText: 'Grow on Salt, +2 Spores each.',
+      fact: 'Some molds pump out salt to survive in it.',
+      cost: 15,
+    },
+    amylase: {
+      id: 'amylase',
+      name: 'Amylase',
+      terrain: 'flour_dunes',
+      color: '#efe9dc',
+      shortText: 'Flour gives +2 Sugar.',
+      fact: 'Amylase turns starch into sugar.',
+      cost: 15,
+    },
+  } as Record<EnzymeId, EnzymeDefinition>,
 } as const;
+
+export const ENZYME_ORDER: readonly EnzymeId[] = [
+  'lipase',
+  'pectinase',
+  'halotolerance',
+  'amylase',
+];
 
 export const MAP_TYPE_ORDER: readonly MapTypeId[] = [
   'bread_slice',
@@ -1489,6 +1559,19 @@ export function getTraitDefinition(trait: TraitId): TraitDefinition {
   return CONFIG.traits[trait];
 }
 
+export function getEnzymeDefinition(enzyme: EnzymeId): EnzymeDefinition {
+  return CONFIG.enzymes[enzyme];
+}
+
+export function getRequiredEnzymeForTerrain(
+  terrain: TerrainType
+): EnzymeId | null {
+  if (terrain === 'butter_plains') return 'lipase';
+  if (terrain === 'jam_sea') return 'pectinase';
+  if (terrain === 'salt_field') return 'halotolerance';
+  return null;
+}
+
 export function getMoldDefinition(mold: MoldId): MoldDefinition {
   return CONFIG.molds[mold];
 }
@@ -1550,6 +1633,32 @@ export function hasColonyTrait(
   trait: TraitId
 ): boolean {
   return getColonyTraits(state, colony).includes(trait);
+}
+
+export function getColonyEnzymes(
+  state: Pick<GameState, 'enzymes' | 'rival'>,
+  colony: ColonyId
+): readonly EnzymeId[] {
+  return (colony === 'player' ? state.enzymes : state.rival.enzymes) ?? [];
+}
+
+export function hasColonyEnzyme(
+  state: Pick<GameState, 'enzymes' | 'rival'>,
+  colony: ColonyId,
+  enzyme: EnzymeId
+): boolean {
+  return getColonyEnzymes(state, colony).includes(enzyme);
+}
+
+export function getEnzymesBoughtThisTurn(
+  state: Pick<GameState, 'enzymesBoughtThisTurn' | 'rival'>,
+  colony: ColonyId
+): number {
+  return (
+    (colony === 'player'
+      ? state.enzymesBoughtThisTurn
+      : state.rival.enzymesBoughtThisTurn) ?? 0
+  );
 }
 
 export function countPathTier1TraitsOwned(
@@ -1656,16 +1765,20 @@ export function isHabitableForColony(
   colony: ColonyId,
   terrain: TerrainType,
   traits: readonly TraitId[] = [],
-  mold: MoldId = defaultMoldForColony(colony)
+  mold: MoldId = defaultMoldForColony(colony),
+  enzymes: readonly EnzymeId[] = []
 ): boolean {
   if (hasFireWaker(mold) && terrain === 'burnt_lands') {
     return true;
   }
-  if (
-    (terrain === 'jam_sea' || terrain === 'salt_field') &&
-    traits.includes('osmotolerance')
-  ) {
-    return true;
+  if (terrain === 'butter_plains') {
+    return enzymes.includes('lipase');
+  }
+  if (terrain === 'jam_sea') {
+    return traits.includes('osmotolerance') || enzymes.includes('pectinase');
+  }
+  if (terrain === 'salt_field') {
+    return traits.includes('osmotolerance') || enzymes.includes('halotolerance');
   }
   if (terrain === 'crust' && traits.includes('citric_etch')) {
     return true;
@@ -1677,16 +1790,26 @@ export function getTerrainYieldForColony(
   colony: ColonyId,
   terrain: TerrainType,
   traits: readonly TraitId[] = [],
-  mold: MoldId = defaultMoldForColony(colony)
+  mold: MoldId = defaultMoldForColony(colony),
+  enzymes: readonly EnzymeId[] = []
 ): ResourceYield {
   if (hasFireWaker(mold) && terrain === 'burnt_lands') {
     return CONFIG.rivalBurntLandsYield;
   }
-  if (terrain === 'jam_sea' && traits.includes('osmotolerance')) {
+  if (
+    terrain === 'jam_sea' &&
+    (traits.includes('osmotolerance') || enzymes.includes('pectinase'))
+  ) {
     return CONFIG.glycerolJamSeaYield;
   }
-  if (terrain === 'salt_field' && traits.includes('osmotolerance')) {
+  if (
+    terrain === 'salt_field' &&
+    (traits.includes('osmotolerance') || enzymes.includes('halotolerance'))
+  ) {
     return CONFIG.saltPumpSaltFieldYield;
+  }
+  if (terrain === 'flour_dunes' && enzymes.includes('amylase')) {
+    return CONFIG.amylaseFlourDunesYield;
   }
   if (terrain === 'crumb' && traits.includes('amylase_burst')) {
     return {
@@ -1866,7 +1989,8 @@ export function getTraitAdaptationProgress(
         colony,
         getColonyTraits(state, colony),
         getColonyMold(state, colony),
-        state.yeastCells
+        state.yeastCells,
+        getColonyEnzymes(state, colony)
       );
       return income.sugar;
     }
@@ -2845,7 +2969,8 @@ export function getClaimableHexKeysForColony(
       continue;
     }
 
-    if (!isHabitableForColony(colony, hex.terrain, traits, mold)) continue;
+    const enzymes = getColonyEnzymes(state, colony);
+    if (!isHabitableForColony(colony, hex.terrain, traits, mold, enzymes)) continue;
 
     for (const owned of ownedTiles) {
       const d = hexDistance(owned, hex);
@@ -2879,7 +3004,8 @@ export function canClaimHexForColony(
   }
   const traits = getColonyTraits(state, colony);
   const mold = getColonyMold(state, colony);
-  if (!isHabitableForColony(colony, hex.terrain, traits, mold)) {
+  const enzymes = getColonyEnzymes(state, colony);
+  if (!isHabitableForColony(colony, hex.terrain, traits, mold, enzymes)) {
     return false;
   }
   if (isAdjacentToColony(state.hexes, hex, colony)) {
@@ -3313,7 +3439,8 @@ export function calculateTurnIncomeForColony(
   colony: ColonyId,
   traits: readonly TraitId[] = [],
   mold: MoldId = defaultMoldForColony(colony),
-  yeastCells: readonly YeastCell[] = []
+  yeastCells: readonly YeastCell[] = [],
+  enzymes: readonly EnzymeId[] = []
 ): ResourceYield {
   let sugar = 0;
   let moisture = 0;
@@ -3333,7 +3460,8 @@ export function calculateTurnIncomeForColony(
       colony,
       hex.terrain,
       traits,
-      mold
+      mold,
+      enzymes
     );
     let hexSugar = terrainYield.sugar;
     let hexMoisture = terrainYield.moisture;
@@ -3365,14 +3493,16 @@ export function calculateTurnIncome(
   hexes: Map<string, HexTile>,
   playerTraits: readonly TraitId[] = [],
   playerMold: MoldId = 'penicillium',
-  yeastCells: readonly YeastCell[] = []
+  yeastCells: readonly YeastCell[] = [],
+  playerEnzymes: readonly EnzymeId[] = []
 ): ResourceYield {
   return calculateTurnIncomeForColony(
     hexes,
     'player',
     playerTraits,
     playerMold,
-    yeastCells
+    yeastCells,
+    playerEnzymes
   );
 }
 
@@ -3652,7 +3782,8 @@ export function applyStartOfTurn(state: GameState): GameState {
     'player',
     state.playerTraits,
     state.playerMold,
-    nextYeastCells
+    nextYeastCells,
+    getColonyEnzymes(state, 'player')
   );
 
   const grossSugar = state.resources.sugar + income.sugar;
@@ -3750,6 +3881,7 @@ export function applyStartOfTurn(state: GameState): GameState {
     playerConquestsThisTurn: 0,
     playerYeastSpreadThisTurn: 0,
     playerFermentedThisTurn: false,
+    enzymesBoughtThisTurn: 0,
     playerHexesLostTotal: state.playerHexesLostTotal + lostCountDelta,
     playerYeastTurnMetrics: {
       upkeepPaid: yeastUpkeepRes.upkeepPaid,
@@ -3788,13 +3920,18 @@ export function applyRivalStartOfTurn(state: GameState): GameState {
     'rival',
     state.rival.traits,
     state.rival.mold,
-    nextYeastCells
+    nextYeastCells,
+    getColonyEnzymes(state, 'rival')
   );
 
   const diffDef = getDifficultyDefinition(state.difficulty);
+  const rivalHexes = countColonyHexes(state.hexes, 'rival');
+  const playerHexes = countColonyHexes(state.hexes, 'player');
+  let mult = diffDef.aiSugarIncomeMult;
+  if (mult > 1 && rivalHexes >= playerHexes) mult = 1; // Hard: bonus only while the rival has fewer hexes
+  if (mult < 1 && rivalHexes <= playerHexes) mult = 1; // Easy: penalty only while the rival has more hexes
   const grossSugar =
-    state.rival.resources.sugar +
-    Math.round(income.sugar * diffDef.aiSugarIncomeMult);
+    state.rival.resources.sugar + Math.round(income.sugar * mult);
   const yeastUpkeepRes = applyColonyYeastUpkeep(
     nextYeastCells,
     'rival',
@@ -3886,6 +4023,7 @@ export function applyRivalStartOfTurn(state: GameState): GameState {
       conquestsThisTurn: 0,
       yeastSpreadThisTurn: 0,
       fermentedThisTurn: false,
+      enzymesBoughtThisTurn: 0,
       hexesLostTotal: state.rival.hexesLostTotal + lostCountDelta,
       resources: { sugar, moisture, spores },
     },
@@ -3896,6 +4034,7 @@ export function applyRivalStartOfTurn(state: GameState): GameState {
       player: nextPlayerMom,
       rival: { ...curRivalMom },
     },
+    lastRivalSugarMult: mult,
   };
 }
 
@@ -3930,6 +4069,8 @@ export function createInitialGameState(
     playerCapitalCoord: { ...playerCapitalCoord },
     playerCapitalKey: hexKey(playerCapitalCoord.q, playerCapitalCoord.r),
     playerTraits: playerStartTrait ? [playerStartTrait] : [],
+    enzymes: [],
+    enzymesBoughtThisTurn: 0,
     playerHexesLostToConquest: 0,
     playerHexesLostToBacteria: 0,
     playerHexesLostTotal: 0,
@@ -3960,6 +4101,8 @@ export function createInitialGameState(
       capitalCoord: { ...rivalCapitalCoord },
       capitalKey: hexKey(rivalCapitalCoord.q, rivalCapitalCoord.r),
       traits: rivalStartTrait ? [rivalStartTrait] : [],
+      enzymes: [],
+      enzymesBoughtThisTurn: 0,
       hexesLostToConquest: 0,
       hexesLostToBacteria: 0,
       hexesLostTotal: 0,
@@ -4004,6 +4147,7 @@ export function createInitialGameState(
       player: { ...DEFAULT_MOMENTUM },
       rival: { ...DEFAULT_MOMENTUM },
     },
+    lastRivalSugarMult: 1,
   };
   return applyStartOfTurn(baseState);
 }
@@ -4068,6 +4212,69 @@ export function buyTraitForColony(
 
 export function buyTrait(state: GameState, trait: TraitId): GameState {
   return buyTraitForColony(state, 'player', trait);
+}
+
+export function canBuyEnzymeForColony(
+  state: GameState,
+  colony: ColonyId,
+  enzyme: EnzymeId
+): boolean {
+  if (state.isGameOver) return false;
+  if (hasColonyEnzyme(state, colony, enzyme)) return false;
+  if (getEnzymesBoughtThisTurn(state, colony) >= CONFIG.enzymesPerTurn) {
+    return false;
+  }
+  const currentSugar =
+    colony === 'player' ? state.resources.sugar : state.rival.resources.sugar;
+  return currentSugar >= CONFIG.enzymeCost;
+}
+
+export function canBuyEnzyme(state: GameState, enzyme: EnzymeId): boolean {
+  return canBuyEnzymeForColony(state, 'player', enzyme);
+}
+
+export function buyEnzymeForColony(
+  state: GameState,
+  colony: ColonyId,
+  enzyme: EnzymeId
+): GameState {
+  if (!canBuyEnzymeForColony(state, colony, enzyme)) return state;
+  const def = CONFIG.enzymes[enzyme];
+  const cost = CONFIG.enzymeCost;
+  const currentEnzymes = getColonyEnzymes(state, colony);
+  const boughtThisTurn = getEnzymesBoughtThisTurn(state, colony);
+
+  if (colony === 'player') {
+    return {
+      ...state,
+      enzymes: [...currentEnzymes, enzyme],
+      enzymesBoughtThisTurn: boughtThisTurn + 1,
+      resources: {
+        ...state.resources,
+        sugar: state.resources.sugar - cost,
+      },
+      lastEvent: `Released ${def.name}`,
+    };
+  }
+
+  const rivalName = CONFIG.molds[state.rival.mold].name;
+  return {
+    ...state,
+    rival: {
+      ...state.rival,
+      enzymes: [...currentEnzymes, enzyme],
+      enzymesBoughtThisTurn: boughtThisTurn + 1,
+      resources: {
+        ...state.rival.resources,
+        sugar: state.rival.resources.sugar - cost,
+      },
+    },
+    lastEvent: `${rivalName} released ${def.name}`,
+  };
+}
+
+export function buyEnzyme(state: GameState, enzyme: EnzymeId): GameState {
+  return buyEnzymeForColony(state, 'player', enzyme);
 }
 
 export function claimHexForColony(
@@ -5014,7 +5221,8 @@ export function runBacteriaPhase(
     state.lastEvent === `${rivalName} conquered a hex` ||
     state.lastEvent === `${rivalName} destroyed a nest` ||
     (state.lastEvent !== null &&
-      state.lastEvent.startsWith(`${rivalName} evolved `));
+      (state.lastEvent.startsWith(`${rivalName} evolved `) ||
+        state.lastEvent.startsWith(`${rivalName} released `)));
 
   return {
     ...state,
@@ -5171,12 +5379,16 @@ export function formatYieldParts(
   rivalTraits: readonly TraitId[] = [],
   playerMold: MoldId = 'penicillium',
   rivalMold: MoldId = 'neurospora',
-  yeastCells: readonly YeastCell[] = []
+  yeastCells: readonly YeastCell[] = [],
+  playerEnzymes: readonly EnzymeId[] = [],
+  rivalEnzymes: readonly EnzymeId[] = []
 ): string[] {
   const effectiveColony: ColonyId = hex.owner === 'rival' ? 'rival' : 'player';
   const effectiveTraits =
     effectiveColony === 'rival' ? rivalTraits : playerTraits;
   const effectiveMold = effectiveColony === 'rival' ? rivalMold : playerMold;
+  const effectiveEnzymes =
+    effectiveColony === 'rival' ? rivalEnzymes : playerEnzymes;
   const capitalMatch = hex.isCapital && hex.owner === hex.capitalOf;
   const leeched =
     hex.owner !== null && isHexLeechedByEnemy(yeastCells, hex.owner, hex);
@@ -5189,7 +5401,8 @@ export function formatYieldParts(
     effectiveColony,
     hex.terrain,
     effectiveTraits,
-    effectiveMold
+    effectiveMold,
+    effectiveEnzymes
   );
   let hexSugar = baseYield.sugar;
   let hexMoisture = baseYield.moisture;

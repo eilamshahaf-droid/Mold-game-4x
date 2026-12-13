@@ -839,10 +839,10 @@ export const StartScreen: React.FC<StartScreenProps> = ({
             <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-[11px]">
               <p className="text-slate-300/90">
                 {difficulty === 'easy'
-                  ? 'Rival gets -15% Sugar'
+                  ? 'Rival gets 15% less Sugar while it is ahead'
                   : difficulty === 'hard'
-                    ? 'Rival gets +15% Sugar and avoids bacteria'
-                    : 'Standard rival'}
+                    ? 'Rival gets 15% more Sugar while it is behind, and avoids bacteria'
+                    : 'Standard Sugar'}
               </p>
               <p className="font-medium text-emerald-300/90">
                 First game? We recommend Easy.

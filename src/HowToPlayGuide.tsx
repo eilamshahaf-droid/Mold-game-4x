@@ -415,10 +415,12 @@ export const HowToPlayGuide: React.FC<HowToPlayGuideProps> = ({
               })}
             </div>
             <p className="text-xs leading-relaxed text-slate-300">
-              <strong className="text-white">Unusable ground:</strong> Crust
-              blocks movement, Counter needs a +{CONFIG.bridgeExtra} Sugar
-              bridge, and Jam Sea, Salt Field, and Burnt Lands need special
-              traits or molds. Open the{' '}
+              <strong className="text-white">Locked food &amp; obstacles:</strong>{' '}
+              Butter Plains, Jam Sea, and Salt Field unlock with{' '}
+              <strong className="text-amber-200">Enzymes</strong> ({CONFIG.enzymeCost}{' '}
+              Sugar in Digestion, or Osmotolerance for Jam &amp; Salt). Crust
+              blocks movement and Counter needs a +{CONFIG.bridgeExtra} Sugar
+              bridge. Open the{' '}
               <strong className="text-emerald-300">Field Guide</strong> anytime
               for the full list.
             </p>
@@ -491,6 +493,11 @@ export const HowToPlayGuide: React.FC<HowToPlayGuideProps> = ({
                 unlock inside each path after you own{' '}
                 {CONFIG.tier2UnlockPerPath} Tier 1 traits from that path. You
                 can choose only one Tier 2 trait per path.
+              </p>
+              <p>
+                <strong className="text-amber-200">Enzymes (Digestion):</strong>{' '}
+                buy 1 per turn for {CONFIG.enzymeCost} Sugar to unlock Butter,
+                Jam, or Salt, or boost Flour to +2 Sugar.
               </p>
               <p>
                 <strong className="text-amber-200">Watch your score:</strong>{' '}
@@ -690,20 +697,19 @@ export const HowToPlayGuide: React.FC<HowToPlayGuideProps> = ({
             <div className="space-y-2 text-xs">
               {DIFFICULTY_ORDER.map((did) => {
                 const d = CONFIG.difficulties[did];
-                const pctDiff = Math.round((d.aiSugarIncomeMult - 1) * 100);
                 const multText =
-                  pctDiff === 0
-                    ? '100% Sugar income (standard)'
-                    : pctDiff < 0
-                      ? `${Math.round(d.aiSugarIncomeMult * 100)}% Sugar income (${pctDiff}%)`
-                      : `${Math.round(d.aiSugarIncomeMult * 100)}% Sugar income (+${pctDiff}%)`;
+                  did === 'easy'
+                    ? 'Rival gets 15% less Sugar while it is ahead'
+                    : did === 'hard'
+                      ? 'Rival gets 15% more Sugar while it is behind'
+                      : 'Standard Sugar';
                 return (
                   <div
                     key={did}
                     className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#0d1320] px-3 py-2.5"
                   >
                     <span className="font-semibold text-white">{d.label}</span>
-                    <span className="font-mono text-[11px] text-slate-300">
+                    <span className="text-right text-[11px] text-slate-300">
                       {multText}
                     </span>
                   </div>

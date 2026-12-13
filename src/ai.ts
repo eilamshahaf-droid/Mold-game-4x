@@ -5,6 +5,8 @@ import {
   CONFIG,
   ColonyId,
   DistrictType,
+  ENZYME_ORDER,
+  EnzymeId,
   GameState,
   HEX_DIRECTIONS,
   HexTile,
@@ -16,11 +18,13 @@ import {
   attackBacteriaForColony,
   attackEnemyYeastForColony,
   buildDistrictForColony,
+  buyEnzymeForColony,
   buyTraitForColony,
   calculateTurnIncomeForColony,
   canAttackEnemyYeastForColony,
   canAttackHexForColony,
   canBuildDistrictOnHexForColony,
+  canBuyEnzymeForColony,
   canFermentForColony,
   canSpreadYeastForColony,
   claimHexForColony,
@@ -36,6 +40,7 @@ import {
   getBacteriaAttackCostForColony,
   getClaimCostForHex,
   getClaimableHexKeysForColony,
+  getColonyEnzymes,
   getColonyYeastUpkeep,
   getConquerableHexKeysForColony,
   getConquestBreakdown,
@@ -100,6 +105,7 @@ export type CandidateActionKind =
   | 'claim'
   | 'build'
   | 'buy_trait'
+  | 'buy_enzyme'
   | 'attack'
   | 'raise_yeast'
   | 'kill_yeast'
@@ -382,7 +388,8 @@ function evaluatePlayerHexValueForRival(
     'player',
     hex.terrain,
     state.playerTraits,
-    state.playerMold
+    state.playerMold,
+    getColonyEnzymes(state, 'player')
   );
   const playerDistrictYield = hex.district
     ? getDistrictYield(hex.district, hex.terrain, state.playerTraits)
@@ -392,7 +399,8 @@ function evaluatePlayerHexValueForRival(
     'rival',
     hex.terrain,
     state.rival.traits,
-    state.rival.mold
+    state.rival.mold,
+    getColonyEnzymes(state, 'rival')
   );
 
   const playerHorizon = Math.min(7, turnsLeft);
@@ -456,7 +464,8 @@ function evaluateRivalHexLossIfConquered(
     'rival',
     hex.terrain,
     state.rival.traits,
-    state.rival.mold
+    state.rival.mold,
+    getColonyEnzymes(state, 'rival')
   );
   const rivalDistrictYield = hex.district
     ? getDistrictYield(hex.district, hex.terrain, state.rival.traits)
@@ -580,7 +589,8 @@ function findCounterStepsToUnownedFood(
           'rival',
           nb.terrain,
           state.rival.traits,
-          state.rival.mold
+          state.rival.mold,
+          getColonyEnzymes(state, 'rival')
         )
       ) {
         return nextDist;
@@ -606,7 +616,8 @@ function buildBoardContext(state: GameState): BoardContext {
     'rival',
     state.rival.traits,
     state.rival.mold,
-    state.yeastCells
+    state.yeastCells,
+    getColonyEnzymes(state, 'rival')
   );
   const upkeep =
     getNextUpkeep(ownedCount) +
@@ -885,7 +896,8 @@ function generateYeastCandidates(
       'player',
       state.playerTraits,
       state.playerMold,
-      state.yeastCells
+      state.yeastCells,
+      getColonyEnzymes(state, 'player')
     );
     const playerUpkeep = getNextUpkeep(ctx.playerOwnedCount);
     const existingDryDrain = getTotalDryMoistureDrainForColony(
@@ -939,7 +951,8 @@ function generateYeastCandidates(
             'player',
             nb.terrain,
             state.playerTraits,
-            state.playerMold
+            state.playerMold,
+            getColonyEnzymes(state, 'player')
           );
           yieldDenialBonus += (pYield.sugar + pYield.moisture + pYield.spores) * 1.1;
           if (nb.district) yieldDenialBonus += 2.5;
@@ -1095,7 +1108,8 @@ function generateConquestCandidates(
         'rival',
         hex.terrain,
         state.rival.traits,
-        state.rival.mold
+        state.rival.mold,
+        getColonyEnzymes(state, 'rival')
       );
       const netAfter =
         ctx.income.moisture + tileYield.moisture - getNextUpkeep(ctx.ownedCount + 1);
@@ -1154,7 +1168,8 @@ function generateClaimCandidates(
       'rival',
       hex.terrain,
       state.rival.traits,
-      state.rival.mold
+      state.rival.mold,
+      getColonyEnzymes(state, 'rival')
     );
 
     let value = 0;
@@ -1206,7 +1221,13 @@ function generateClaimCandidates(
           blockingAndEncircle += ctx.hasYeastAvailable ? 11.5 : 5.5;
         }
       } else if (nb.owner === null && nb.terrain !== 'counter' && nb.terrain !== 'crust') {
-        const nbY = getTerrainYieldForColony('rival', nb.terrain, state.rival.traits, state.rival.mold);
+        const nbY = getTerrainYieldForColony(
+          'rival',
+          nb.terrain,
+          state.rival.traits,
+          state.rival.mold,
+          getColonyEnzymes(state, 'rival')
+        );
         if (nbY.sugar + nbY.spores + nbY.moisture >= 2) {
           touchesRichUnowned = true;
         }
@@ -2096,6 +2117,81 @@ export function planRivalTurnActions(
   let guard = 0;
   let attacksUsed = 0;
   const maxAttacks = getRivalAttacksPerTurn(current);
+
+  // At the start of the rival's turn plan (before other spending), check if an enzyme
+  // unlocks or boosts at least 2 unowned food hexes within 2 hexes of rival territory
+  // while keeping at least 5 Sugar after paying.
+  if (
+    !current.isGameOver &&
+    current.rival.resources.sugar - CONFIG.enzymeCost >= 5
+  ) {
+    const rivalHexes: HexTile[] = [];
+    for (const h of current.hexes.values()) {
+      if (h.owner === 'rival') rivalHexes.push(h);
+    }
+
+    const hasOsmotolerance = hasColonyTrait(current, 'rival', 'osmotolerance');
+    let bestEnzyme: EnzymeId | null = null;
+    let bestCount = 0;
+    const enzymeCandidates: RivalCandidateDecisionSummary[] = [];
+
+    for (const enzyme of ENZYME_ORDER) {
+      if (!canBuyEnzymeForColony(current, 'rival', enzyme)) continue;
+      if (
+        hasOsmotolerance &&
+        (enzyme === 'pectinase' || enzyme === 'halotolerance')
+      ) {
+        continue;
+      }
+      const targetTerrain = CONFIG.enzymes[enzyme].terrain;
+      let count = 0;
+      for (const h of current.hexes.values()) {
+        if (h.owner !== null || h.terrain !== targetTerrain) continue;
+        for (const rh of rivalHexes) {
+          if (hexDistance(rh, h) <= 2) {
+            count++;
+            break;
+          }
+        }
+      }
+      if (count >= 2) {
+        enzymeCandidates.push({
+          kind: 'buy_enzyme',
+          tieKey: `enzyme:${enzyme}`,
+          score: count,
+          sugarCost: CONFIG.enzymeCost,
+        });
+        if (count > bestCount) {
+          bestCount = count;
+          bestEnzyme = enzyme;
+        }
+      }
+    }
+
+    if (bestEnzyme && bestCount >= 2) {
+      const afterEnzyme = buyEnzymeForColony(current, 'rival', bestEnzyme);
+      if (afterEnzyme !== current) {
+        if (onDecision) {
+          const tieKey = `enzyme:${bestEnzyme}`;
+          onDecision({
+            stepIndex: steps.length,
+            chosen: {
+              kind: 'buy_enzyme',
+              tieKey,
+              score: bestCount,
+              sugarCost: CONFIG.enzymeCost,
+            },
+            considered: enzymeCandidates.map((c) => ({
+              ...c,
+              ...(c.tieKey === tieKey ? { chosen: true } : {}),
+            })),
+          });
+        }
+        current = afterEnzyme;
+        steps.push(current);
+      }
+    }
+  }
 
   while (!current.isGameOver && guard < CONFIG.aiMaxActionsPerTurn) {
     const ctx = buildBoardContext(current);

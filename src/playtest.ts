@@ -3,6 +3,7 @@ import {
   ColonyId,
   DifficultyId,
   DistrictType,
+  EnzymeId,
   GameState,
   HexTile,
   MapTypeId,
@@ -17,6 +18,7 @@ import {
   countColonyYeastCells,
   countColonyYeastCellsByStrain,
   getAttackerPressure,
+  getColonyEnzymes,
   getColonyPathsOwned,
   getColonyScoreBreakdown,
   getHexWornLevel,
@@ -116,6 +118,7 @@ export interface PlaytestColonyTurnSnapshot {
   };
   districts: Record<DistrictType, number>;
   traits: TraitId[];
+  enzymes?: EnzymeId[];
   yeastAlive: number;
   yeastByStrain: {
     leech: number;
@@ -134,6 +137,7 @@ export interface PlaytestColonyTurnSnapshot {
 export interface PlaytestTurnSnapshot {
   turn: number;
   seconds: number;
+  rivalSugarMult: number;
   owners: string;
   districts: Array<[string, DistrictType]>;
   yeast: Array<[string, ColonyId, number]>;
@@ -148,6 +152,7 @@ export type PlaytestEventType =
   | 'trait'
   | 'trait_bought'
   | 'trait_locked'
+  | 'enzyme_bought'
   | 'ferment'
   | 'yeast'
   | 'yeast_placed'
@@ -176,11 +181,13 @@ export interface PlaytestAiReasoning {
 export interface PlaytestEvent {
   turn: number;
   side: ColonyId | 'bacteria';
+  colony?: ColonyId;
   type: PlaytestEventType;
   key?: string;
   terrain?: TerrainType;
   detail?: string;
   trait?: TraitId;
+  enzyme?: EnzymeId;
   path?: TraitPath;
   tier?: TraitTier;
   costPaid?: number;
@@ -749,13 +756,15 @@ function buildColonySnapshot(
   const isPlayer = colony === 'player';
   const resources = isPlayer ? state.resources : state.rival.resources;
   const traits = isPlayer ? state.playerTraits : state.rival.traits;
+  const enzymes = getColonyEnzymes(state, colony);
   const mold = isPlayer ? state.playerMold : state.rival.mold;
   const income = calculateTurnIncomeForColony(
     state.hexes,
     colony,
     traits,
     mold,
-    state.yeastCells
+    state.yeastCells,
+    enzymes
   );
 
   const yeastMetrics = isPlayer
@@ -775,6 +784,7 @@ function buildColonySnapshot(
     },
     districts: countDistrictsByType(state, colony),
     traits: [...traits],
+    enzymes: [...enzymes],
     yeastAlive: countColonyYeastCells(state.yeastCells, colony),
     yeastByStrain: countColonyYeastCellsByStrain(state.yeastCells, colony),
     yeastUpkeepPaid: yeastMetrics?.upkeepPaid ?? 0,
@@ -1076,6 +1086,44 @@ export function diffGameStatesForEvents(
           });
         }
       }
+      primaryActionEmitted = true;
+    }
+  }
+
+  // 2a. Enzymes bought (Digestion path)
+  const beforePlayerEnzymes = new Set(getColonyEnzymes(before, 'player'));
+  for (const enz of getColonyEnzymes(after, 'player')) {
+    if (!beforePlayerEnzymes.has(enz)) {
+      const spent = spentFor('player');
+      events.push({
+        turn,
+        side: 'player',
+        colony: 'player',
+        type: 'enzyme_bought',
+        enzyme: enz,
+        detail: enz,
+        costPaid: spent.sugar > 0 ? spent.sugar : CONFIG.enzymeCost,
+        resourcesSpent: spent,
+        ...(msSinceTurnStart !== undefined ? { msSinceTurnStart } : {}),
+      });
+      primaryActionEmitted = true;
+    }
+  }
+  const beforeRivalEnzymes = new Set(getColonyEnzymes(before, 'rival'));
+  for (const enz of getColonyEnzymes(after, 'rival')) {
+    if (!beforeRivalEnzymes.has(enz)) {
+      const spent = spentFor('rival');
+      events.push({
+        turn,
+        side: 'rival',
+        colony: 'rival',
+        type: 'enzyme_bought',
+        enzyme: enz,
+        detail: enz,
+        costPaid: spent.sugar > 0 ? spent.sugar : CONFIG.enzymeCost,
+        resourcesSpent: spent,
+        aiReasoning: attachReasoningOnce(),
+      });
       primaryActionEmitted = true;
     }
   }
@@ -1623,6 +1671,7 @@ export function recordPlaytestTurn(
     const snapshot: PlaytestTurnSnapshot = {
       turn: completedTurn,
       seconds: Math.max(0, Math.round(playerTurnSeconds * 10) / 10),
+      rivalSugarMult: stateAfterTurn.lastRivalSugarMult ?? 1,
       owners: encodeOwnersString(stateAfterTurn.hexes, hexKeysOrder),
       districts,
       yeast,

@@ -5,6 +5,7 @@ import {
   BacteriaSwarm,
   CONFIG,
   ColonyId,
+  EnzymeId,
   EvolutionPulseEvent,
   FermentEvent,
   HEX_DIRECTIONS,
@@ -93,6 +94,9 @@ interface HexCanvasProps {
   rivalMold: MoldId;
   playerTraits: readonly TraitId[];
   rivalTraits: readonly TraitId[];
+  playerEnzymes?: readonly EnzymeId[];
+  rivalEnzymes?: readonly EnzymeId[];
+  lockedFoodKeys?: Set<string>;
   claimableKeys: Set<string>;
   conquerableKeys: Set<string>;
   settlingKeys?: Set<string>;
@@ -337,6 +341,9 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   rivalMold,
   playerTraits,
   rivalTraits,
+  playerEnzymes,
+  rivalEnzymes,
+  lockedFoodKeys,
   claimableKeys,
   conquerableKeys,
   settlingKeys,
@@ -380,6 +387,9 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     rivalMold,
     playerTraits,
     rivalTraits,
+    playerEnzymes,
+    rivalEnzymes,
+    lockedFoodKeys,
     claimableKeys,
     conquerableKeys,
     settlingKeys,
@@ -411,6 +421,9 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     rivalMold,
     playerTraits,
     rivalTraits,
+    playerEnzymes,
+    rivalEnzymes,
+    lockedFoodKeys,
     claimableKeys,
     conquerableKeys,
     settlingKeys,
@@ -825,6 +838,9 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     rivalMold,
     playerTraits,
     rivalTraits,
+    playerEnzymes,
+    rivalEnzymes,
+    lockedFoodKeys,
     claimableKeys,
     conquerableKeys,
     settlingKeys,
@@ -1092,6 +1108,9 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         rivalMold: currentRivalMold,
         playerTraits: currentPlayerTraits,
         rivalTraits: currentRivalTraits,
+        playerEnzymes: currentPlayerEnzymes,
+        rivalEnzymes: currentRivalEnzymes,
+        lockedFoodKeys: currentLockedFoodKeys,
         claimableKeys: currentClaimable,
         conquerableKeys: currentConquerable,
         settlingKeys: currentSettlingKeys,
@@ -1706,7 +1725,9 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           currentRivalMold,
           currentPlayerTraits,
           currentRivalTraits,
-          currentYeastCells
+          currentYeastCells,
+          currentPlayerEnzymes,
+          currentRivalEnzymes
         );
         updateAndDrawConidiaClouds(
           ctx,
@@ -1944,6 +1965,68 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           ctx.strokeStyle = `rgba(248, 232, 200, ${lightAlpha.toFixed(2)})`;
           ctx.lineWidth = crackLightW;
           ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // Pass 7b1d: Small lock icon on locked unowned food hexes (Butter, Jam, Salt needing an enzyme)
+      if (currentLockedFoodKeys && currentLockedFoodKeys.size > 0) {
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        const badgeR = size * 0.23;
+        const bodyW = size * 0.24;
+        const bodyH = size * 0.18;
+        const shackleR = size * 0.085;
+        for (const key of currentLockedFoodKeys) {
+          const hex = currentHexes.get(key);
+          if (!hex || hex.owner !== null) continue;
+          const pos = axialToPixel(hex.q, hex.r, size);
+          if (pos.x < minX || pos.x > maxX || pos.y < minY || pos.y > maxY) {
+            continue;
+          }
+          const cx = pos.x;
+          const cy = pos.y + size * 0.04;
+
+          // Subtle dark circular badge so the lock stays crisp over light Butter / Salt / Jam
+          ctx.beginPath();
+          ctx.arc(cx, cy - size * 0.02, badgeR, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(11, 13, 18, 0.56)';
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(248, 250, 252, 0.24)';
+          ctx.lineWidth = Math.max(0.9, 1.1 / cam.scale);
+          ctx.stroke();
+
+          // Lock shackle
+          ctx.beginPath();
+          ctx.arc(cx, cy - bodyH * 0.48, shackleR, Math.PI, 0, false);
+          ctx.strokeStyle = 'rgba(241, 245, 249, 0.88)';
+          ctx.lineWidth = Math.max(1.25, size * 0.055);
+          ctx.stroke();
+
+          // Lock body
+          const bx = cx - bodyW / 2;
+          const by = cy - bodyH * 0.42;
+          const cr = size * 0.04;
+          ctx.beginPath();
+          ctx.moveTo(bx + cr, by);
+          ctx.lineTo(bx + bodyW - cr, by);
+          ctx.quadraticCurveTo(bx + bodyW, by, bx + bodyW, by + cr);
+          ctx.lineTo(bx + bodyW, by + bodyH - cr);
+          ctx.quadraticCurveTo(bx + bodyW, by + bodyH, bx + bodyW - cr, by + bodyH);
+          ctx.lineTo(bx + cr, by + bodyH);
+          ctx.quadraticCurveTo(bx, by + bodyH, bx, by + bodyH - cr);
+          ctx.lineTo(bx, by + cr);
+          ctx.quadraticCurveTo(bx, by, bx + cr, by);
+          ctx.closePath();
+          ctx.fillStyle = 'rgba(241, 245, 249, 0.88)';
+          ctx.fill();
+
+          // Tiny keyhole dot
+          ctx.beginPath();
+          ctx.arc(cx, by + bodyH * 0.5, size * 0.028, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+          ctx.fill();
         }
         ctx.restore();
       }
