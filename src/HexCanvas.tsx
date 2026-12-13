@@ -2765,7 +2765,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       onPointerCancel={(e) => handlePointerEnd(e, true)}
       onPointerLeave={handlePointerLeave}
       className="fixed inset-0 h-full w-full touch-none select-none cursor-grab active:cursor-grabbing"
-      aria-label="Mold City hex map"
+      aria-label="MoldX hex map"
     />
   );
 };

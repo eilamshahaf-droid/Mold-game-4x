@@ -418,9 +418,8 @@ export const HowToPlayGuide: React.FC<HowToPlayGuideProps> = ({
               <strong className="text-white">Locked food &amp; obstacles:</strong>{' '}
               Butter Plains, Jam Sea, and Salt Field unlock with{' '}
               <strong className="text-amber-200">Enzymes</strong> ({CONFIG.enzymeCost}{' '}
-              Sugar in Digestion, or Osmotolerance for Jam &amp; Salt). Crust
-              blocks movement and Counter needs a +{CONFIG.bridgeExtra} Sugar
-              bridge. Open the{' '}
+              Sugar in Core). Crust blocks movement and Counter needs a +
+              {CONFIG.bridgeExtra} Sugar bridge. Open the{' '}
               <strong className="text-emerald-300">Field Guide</strong> anytime
               for the full list.
             </p>
@@ -474,36 +473,43 @@ export const HowToPlayGuide: React.FC<HowToPlayGuideProps> = ({
               Evolution
             </h2>
             <p className="text-sm leading-relaxed text-slate-300">
-              Tap <strong className="text-white">EVOLVE</strong> to spend Spores
-              on permanent traits that unlock new terrains, stronger districts,
-              or tougher defenses.
+              Tap <strong className="text-white">EVOLVE</strong> to unlock{' '}
+              <strong className="text-amber-200">Core</strong> first (Amylase or
+              any {CONFIG.enzymeCost}-Sugar Enzyme), then follow the three win
+              paths:
             </p>
             <div className="space-y-2 rounded-xl border border-white/10 bg-[#0d1320] p-3 text-xs leading-relaxed text-slate-200">
+              <ul className="space-y-1">
+                <li>
+                  <strong className="text-emerald-300">Spread:</strong> grow
+                  fast to win by territory.
+                </li>
+                <li>
+                  <strong className="text-rose-300">Invade:</strong> push
+                  borders to win by taking the Capital.
+                </li>
+                <li>
+                  <strong className="text-purple-300">Endure:</strong> defend
+                  and farm Spores to win on points at Turn {CONFIG.turnLimit}.
+                </li>
+              </ul>
               <p>
                 <strong className="text-emerald-300">Half price:</strong> every
                 trait costs{' '}
                 <strong className="text-white">
                   1/{CONFIG.traitHalfPriceDivisor} Spores
                 </strong>{' '}
-                once you already live that way (for example, owning Crumb hexes
-                or bordering Jam Sea).
+                once you already live that way. Tier 2 opens after{' '}
+                {CONFIG.tier2UnlockPerPath} Tier 1 traits in that path (pick one
+                in Invade or Endure).
               </p>
               <p>
-                <strong className="text-emerald-300">Tier 2 traits:</strong>{' '}
-                unlock inside each path after you own{' '}
-                {CONFIG.tier2UnlockPerPath} Tier 1 traits from that path. You
-                can choose only one Tier 2 trait per path.
-              </p>
-              <p>
-                <strong className="text-amber-200">Enzymes (Digestion):</strong>{' '}
-                buy 1 per turn for {CONFIG.enzymeCost} Sugar to unlock Butter,
-                Jam, or Salt, or boost Flour to +2 Sugar.
-              </p>
-              <p>
-                <strong className="text-amber-200">Watch your score:</strong>{' '}
-                Final Score at Turn {CONFIG.turnLimit} is Spores +{' '}
-                {CONFIG.landScorePerHex} × hexes, so balance buying traits with
-                growing your land and banking Spores.
+                <strong className="text-amber-200">Tier 3 Mutations:</strong>{' '}
+                repeatable upgrades (up to level {CONFIG.mutationMaxLevel},{' '}
+                {CONFIG.mutationBaseCost} /{' '}
+                {CONFIG.mutationBaseCost + CONFIG.mutationStepCost} /{' '}
+                {CONFIG.mutationBaseCost + CONFIG.mutationStepCost * 2} Spores,
+                1 per turn) that open alongside Tier 2.
               </p>
             </div>
           </>

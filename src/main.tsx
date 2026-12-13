@@ -18,7 +18,7 @@ class AppErrorBoundary extends React.Component<
   }
 
   componentDidCatch(error: unknown) {
-    console.error('Mold City render error:', error);
+    console.error('MoldX render error:', error);
   }
 
   render() {
@@ -26,7 +26,7 @@ class AppErrorBoundary extends React.Component<
       return (
         <div className="flex h-dvh w-screen flex-col items-center justify-center bg-[#0b0d12] px-6 text-center font-sans text-slate-100">
           <div className="w-full max-w-sm rounded-2xl border border-white/15 bg-[#121826] p-6 shadow-2xl">
-            <h1 className="text-lg font-bold text-white">Mold City paused</h1>
+            <h1 className="text-lg font-bold text-white">MoldX paused</h1>
             <p className="mt-2 text-sm text-slate-300">
               Something went wrong while rendering the map. Reload to continue.
             </p>

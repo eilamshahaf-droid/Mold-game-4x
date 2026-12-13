@@ -418,7 +418,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                 <div className="absolute inset-x-0 bottom-0 flex items-end gap-3.5 px-4 pb-3.5 sm:px-5 sm:pb-4">
                   <img
                     src={APP_ICON_URL}
-                    alt="Mold City emblem"
+                    alt="MoldX emblem"
                     referrerPolicy="no-referrer"
                     className="h-12 w-12 shrink-0 rounded-xl border border-white/20 shadow-lg sm:h-14 sm:w-14"
                   />
@@ -427,7 +427,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                       Turn-Based 4X Strategy
                     </p>
                     <h1 className="text-3xl font-bold leading-none tracking-tight text-white drop-shadow-[0_2px_14px_rgba(0,0,0,0.9)] sm:text-4xl">
-                      Mold City
+                      MoldX
                     </h1>
                   </div>
                 </div>
@@ -650,7 +650,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
               ← Molds
             </button>
             <h1 className="text-3xl font-bold tracking-tight text-white drop-shadow-[0_2px_16px_rgba(0,0,0,0.8)] sm:text-4xl">
-              Mold City
+              MoldX
             </h1>
           </header>
 

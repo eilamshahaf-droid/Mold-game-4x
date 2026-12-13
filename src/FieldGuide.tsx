@@ -5,6 +5,7 @@ import {
   CONFIG,
   DISTRICT_ORDER,
   DistrictType,
+  ENZYME_ORDER,
   MAP_TYPE_ORDER,
   MOLD_ORDER,
   MapTypeId,
@@ -16,6 +17,7 @@ import {
   YeastCell,
   getMapTypeDefinition,
   getMoldDefinition,
+  traitPathToMutationPath,
 } from './rules';
 import { drawTerrainSwatch } from './drawTerrain';
 import {
@@ -405,13 +407,13 @@ export const FieldGuide: React.FC<FieldGuideProps> = ({
     if (terrain === 'jam_sea') {
       return {
         gives: `${formatYieldList(CONFIG.glycerolJamSeaYield)} (unlocked)`,
-        requirement: `Needs Pectinase (${CONFIG.enzymeCost} Sugar) or ${CONFIG.traits.osmotolerance.name}`,
+        requirement: `Needs Pectinase enzyme (${CONFIG.enzymeCost} Sugar)`,
       };
     }
     if (terrain === 'salt_field') {
       return {
         gives: `${formatYieldList(CONFIG.saltPumpSaltFieldYield)} (unlocked)`,
-        requirement: `Needs Halotolerance (${CONFIG.enzymeCost} Sugar) or ${CONFIG.traits.osmotolerance.name}`,
+        requirement: `Needs Halotolerance enzyme (${CONFIG.enzymeCost} Sugar)`,
       };
     }
     if (terrain === 'burnt_lands') {
@@ -462,7 +464,7 @@ export const FieldGuide: React.FC<FieldGuideProps> = ({
               Field Guide
             </h2>
             <p className="text-[11px] text-slate-400">
-              How Mold City works — rules, species & real biology
+              How MoldX works — rules, species & real biology
             </p>
           </div>
           <button
@@ -519,10 +521,10 @@ export const FieldGuide: React.FC<FieldGuideProps> = ({
           {activeTab === 'what' && (
             <div className="flex flex-col gap-3.5">
               <div className="rounded-xl border border-white/10 bg-[#111622] p-4 sm:p-5">
-                <h3 className="text-base font-bold text-white">What is Mold City?</h3>
+                <h3 className="text-base font-bold text-white">What is MoldX?</h3>
                 <div className="mt-3 flex flex-col gap-3 text-sm leading-relaxed text-slate-300">
                   <p>
-                    Mold City is a 4X strategy game. 4X means eXplore, eXpand, eXploit and
+                    MoldX is a 4X strategy game. 4X means eXplore, eXpand, eXploit and
                     eXterminate: you start small, grow across the map, use what the land
                     gives you, and push out your rival. Famous examples are Civilization
                     and Polytopia.
@@ -744,21 +746,47 @@ export const FieldGuide: React.FC<FieldGuideProps> = ({
           {/* TAB 6: Evolution */}
           {activeTab === 'evolution' && (
             <div className="flex flex-col gap-4">
-              <div className="rounded-xl border border-white/10 bg-[#111622] p-4 text-sm leading-relaxed text-slate-300">
-                Spend Spores along four biological paths. Every trait becomes
-                half price when you meet its condition. Tier 2 in a path opens
-                once you own{' '}
-                <span className="font-mono font-semibold text-white">
-                  {CONFIG.tier2UnlockPerPath}
-                </span>{' '}
-                Tier 1 traits from that path, and you can choose only{' '}
-                <strong className="text-white">one</strong> Tier 2 trait per
-                path.
+              <div className="space-y-2 rounded-xl border border-white/10 bg-[#111622] p-4 text-sm leading-relaxed text-slate-300">
+                <p>
+                  Start in <strong className="text-amber-300">Core</strong> (buy
+                  Amylase or any {CONFIG.enzymeCost}-Sugar Enzyme) to open the
+                  three win paths:
+                </p>
+                <ul className="space-y-1 text-xs text-slate-200">
+                  <li>
+                    <strong className="text-emerald-300">Spread:</strong> win by
+                    territory.
+                  </li>
+                  <li>
+                    <strong className="text-rose-300">Invade:</strong> win by
+                    taking the rival Capital.
+                  </li>
+                  <li>
+                    <strong className="text-purple-300">Endure:</strong> win on
+                    points at Turn {CONFIG.turnLimit}.
+                  </li>
+                </ul>
+                <p className="text-xs text-slate-300">
+                  Every trait is half price when you meet its condition. Tier 2
+                  opens after{' '}
+                  <span className="font-mono font-semibold text-white">
+                    {CONFIG.tier2UnlockPerPath}
+                  </span>{' '}
+                  Tier 1 traits in that path (pick one in Invade or Endure).
+                  Each path also ends in a repeatable{' '}
+                  <strong className="text-white">Tier 3 Mutation</strong> (up to
+                  level {CONFIG.mutationMaxLevel}, {CONFIG.mutationBaseCost} /{' '}
+                  {CONFIG.mutationBaseCost + CONFIG.mutationStepCost} /{' '}
+                  {CONFIG.mutationBaseCost + CONFIG.mutationStepCost * 2}{' '}
+                  Spores, 1 per turn).
+                </p>
               </div>
 
               {TRAIT_PATH_ORDER.map((pathId) => {
                 const pathDef = TRAIT_PATHS[pathId];
                 const ids = [...pathDef.tier1, ...pathDef.tier2];
+                const mutPath = traitPathToMutationPath(pathId);
+                const mutDef = mutPath ? CONFIG.mutations[mutPath] : null;
                 return (
                   <div key={pathId} className="flex flex-col gap-2">
                     <div className="flex items-baseline justify-between px-0.5">
@@ -803,6 +831,65 @@ export const FieldGuide: React.FC<FieldGuideProps> = ({
                           </div>
                         );
                       })}
+
+                      {pathId === 'digestion' &&
+                        ENZYME_ORDER.map((enzymeId) => {
+                          const enz = CONFIG.enzymes[enzymeId];
+                          return (
+                            <div
+                              key={enzymeId}
+                              className="flex flex-col gap-1 rounded-xl border border-white/10 bg-[#111622] p-3"
+                            >
+                              <div className="flex items-baseline justify-between gap-2">
+                                <span className="text-sm font-bold text-white">
+                                  {enz.name}{' '}
+                                  <span className="font-mono text-[10px] font-medium text-amber-300">
+                                    Enzyme
+                                  </span>
+                                </span>
+                                <span className="font-mono text-[11px] font-semibold text-yellow-200">
+                                  {CONFIG.enzymeCost} Sugar
+                                </span>
+                              </div>
+                              <p className="text-xs leading-snug text-slate-200">
+                                {enz.shortText}
+                              </p>
+                              <p className="mt-0.5 text-[11px] italic text-slate-400">
+                                {enz.fact}
+                              </p>
+                            </div>
+                          );
+                        })}
+
+                      {mutDef && (
+                        <div className="flex flex-col gap-1 rounded-xl border border-white/12 bg-[#0e1524] p-3 sm:col-span-2">
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className="text-sm font-bold text-white">
+                              {mutDef.name}{' '}
+                              <span
+                                className="font-mono text-[10px] font-semibold"
+                                style={{ color: pathDef.color }}
+                              >
+                                T3 Mutation (×{CONFIG.mutationMaxLevel})
+                              </span>
+                            </span>
+                            <span className="font-mono text-[11px] font-semibold text-amber-300">
+                              {CONFIG.mutationBaseCost} /{' '}
+                              {CONFIG.mutationBaseCost + CONFIG.mutationStepCost}{' '}
+                              /{' '}
+                              {CONFIG.mutationBaseCost +
+                                CONFIG.mutationStepCost * 2}{' '}
+                              Spores
+                            </span>
+                          </div>
+                          <p className="text-xs leading-snug text-slate-200">
+                            {mutDef.shortText}
+                          </p>
+                          <p className="mt-0.5 text-[11px] italic text-slate-400">
+                            {mutDef.fact}
+                          </p>
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
@@ -822,16 +909,14 @@ export const FieldGuide: React.FC<FieldGuideProps> = ({
                     {CONFIG.yeastUpkeepCost} Sugar/turn upkeep, max{' '}
                     {CONFIG.yeastMaxAlive} alive, or 4 with Dimorphic Switch).{' '}
                     <strong className="text-rose-300">Leech</strong> halves
-                    enemy yields and reduces conquest margin by 2/3/4 (up to 4
-                    stacks with Killer Yeast).{' '}
+                    enemy yields and reduces conquest margin by 2/3/4 (stacks up
+                    to 3).{' '}
                     <strong className="text-sky-300">Dry</strong> (Osmotic Yeast
                     trait) drains {CONFIG.yeastDryDrain} Moisture per adjacent
                     enemy hex each turn. Every Yeast has {CONFIG.yeastMaxHp} HP:
                     attack enemy Yeast touching your colony for{' '}
-                    {CONFIG.attackCost} Sugar (1 damage, or{' '}
-                    {CONFIG.killerYeastAttackDamage} with Killer Yeast), or
-                    damage it with Brushes and Capitals ({CONFIG.brushDamage}{' '}
-                    damage/turn).
+                    {CONFIG.attackCost} Sugar (1 damage), or damage it with
+                    Brushes and Capitals ({CONFIG.brushDamage} damage/turn).
                   </p>
                 </div>
               </div>

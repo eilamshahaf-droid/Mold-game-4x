@@ -4,6 +4,7 @@ import {
   BacteriaSwarm,
   CONFIG,
   ColonyId,
+  ColonyMutations,
   DEFAULT_MOMENTUM,
   DIFFICULTY_ORDER,
   DISTRICT_ORDER,
@@ -21,7 +22,6 @@ import {
   MomentumState,
   Resources,
   RivalState,
-  TRAIT_ORDER,
   TraitId,
   YeastCell,
   countColonyHexes,
@@ -84,6 +84,8 @@ export interface SerializedGameState {
   playerTraits: TraitId[];
   enzymes?: EnzymeId[];
   enzymesBoughtThisTurn?: number;
+  mutations?: ColonyMutations;
+  mutationsBoughtThisTurn?: number;
   playerHexesLostToConquest: number;
   playerHexesLostToBacteria?: number;
   playerHexesLostTotal: number;
@@ -138,9 +140,7 @@ function isValidMapTypeId(v: unknown): v is MapTypeId {
 }
 
 function isValidTraitId(v: unknown): v is TraitId {
-  return (
-    typeof v === 'string' && (TRAIT_ORDER as readonly string[]).includes(v)
-  );
+  return typeof v === 'string' && v in CONFIG.traits;
 }
 
 function migrateTraitList(raw: unknown): TraitId[] {
@@ -177,6 +177,22 @@ function normalizeEnzymeList(raw: unknown): EnzymeId[] {
     }
   }
   return result;
+}
+
+function normalizeMutations(raw: unknown): ColonyMutations {
+  const clamp = (val: unknown): number => {
+    if (typeof val !== 'number' || !Number.isFinite(val)) return 0;
+    return Math.max(0, Math.min(CONFIG.mutationMaxLevel, Math.floor(val)));
+  };
+  if (!raw || typeof raw !== 'object') {
+    return { spread: 0, invade: 0, endure: 0 };
+  }
+  const obj = raw as Record<string, unknown>;
+  return {
+    spread: clamp(obj.spread),
+    invade: clamp(obj.invade),
+    endure: clamp(obj.endure),
+  };
 }
 
 function isValidCoord(v: unknown): v is AxialCoord {
@@ -256,6 +272,12 @@ export function serializeGameState(state: GameState): SerializedGameState {
     playerTraits: [...state.playerTraits],
     enzymes: [...(state.enzymes ?? [])],
     enzymesBoughtThisTurn: state.enzymesBoughtThisTurn ?? 0,
+    mutations: {
+      spread: state.mutations?.spread ?? 0,
+      invade: state.mutations?.invade ?? 0,
+      endure: state.mutations?.endure ?? 0,
+    },
+    mutationsBoughtThisTurn: state.mutationsBoughtThisTurn ?? 0,
     playerHexesLostToConquest: state.playerHexesLostToConquest,
     playerHexesLostToBacteria: state.playerHexesLostToBacteria,
     playerHexesLostTotal: state.playerHexesLostTotal,
@@ -269,6 +291,12 @@ export function serializeGameState(state: GameState): SerializedGameState {
       traits: [...state.rival.traits],
       enzymes: [...(state.rival.enzymes ?? [])],
       enzymesBoughtThisTurn: state.rival.enzymesBoughtThisTurn ?? 0,
+      mutations: {
+        spread: state.rival.mutations?.spread ?? 0,
+        invade: state.rival.mutations?.invade ?? 0,
+        endure: state.rival.mutations?.endure ?? 0,
+      },
+      mutationsBoughtThisTurn: state.rival.mutationsBoughtThisTurn ?? 0,
     },
     hexes,
     districtsBuiltCount: { ...state.districtsBuiltCount },
@@ -528,6 +556,12 @@ export function deserializeGameState(raw: unknown): GameState | null {
       Number.isFinite(s.enzymesBoughtThisTurn)
         ? Math.max(0, Math.floor(s.enzymesBoughtThisTurn))
         : 0,
+    mutations: normalizeMutations(s.mutations),
+    mutationsBoughtThisTurn:
+      typeof s.mutationsBoughtThisTurn === 'number' &&
+      Number.isFinite(s.mutationsBoughtThisTurn)
+        ? Math.max(0, Math.floor(s.mutationsBoughtThisTurn))
+        : 0,
     playerHexesLostToConquest:
       typeof s.playerHexesLostToConquest === 'number'
         ? s.playerHexesLostToConquest
@@ -561,6 +595,12 @@ export function deserializeGameState(raw: unknown): GameState | null {
         typeof r.enzymesBoughtThisTurn === 'number' &&
         Number.isFinite(r.enzymesBoughtThisTurn)
           ? Math.max(0, Math.floor(r.enzymesBoughtThisTurn))
+          : 0,
+      mutations: normalizeMutations(r.mutations),
+      mutationsBoughtThisTurn:
+        typeof r.mutationsBoughtThisTurn === 'number' &&
+        Number.isFinite(r.mutationsBoughtThisTurn)
+          ? Math.max(0, Math.floor(r.mutationsBoughtThisTurn))
           : 0,
       hexesLostToConquest:
         typeof r.hexesLostToConquest === 'number' ? r.hexesLostToConquest : 0,
@@ -795,7 +835,7 @@ export function parseImportedSaveJson(
   const rawState = 'state' in obj ? obj.state : obj;
   const restored = deserializeGameState(rawState);
   if (!restored) {
-    return { error: 'Save file does not contain a valid Mold City match.' };
+    return { error: 'Save file does not contain a valid MoldX match.' };
   }
 
   const validated = validateSaveRecord(

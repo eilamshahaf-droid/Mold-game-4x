@@ -15,7 +15,7 @@ interface WelcomePage {
 
 const WELCOME_PAGES: readonly WelcomePage[] = [
   {
-    title: 'Welcome to Mold City',
+    title: 'Welcome to MoldX',
     body: 'You are a mold colony on a slice of bread. Grow, feed, evolve and push out a rival mold before the bread is gone. One game takes about 20 minutes.',
   },
   {

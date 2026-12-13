@@ -68,7 +68,7 @@ function triggerJsonDownload(jsonContent: string, filename: string): void {
 }
 
 function makeExportFilename(turn: number, seed: number): string {
-  return `mold-city-turn-${turn}-seed-${seed}.json`;
+  return `moldx-turn-${turn}-seed-${seed}.json`;
 }
 
 export const SaveModal: React.FC<SaveModalProps> = ({

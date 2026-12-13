@@ -1,13 +1,16 @@
 import {
   CONFIG,
   ColonyId,
+  ColonyMutations,
   DifficultyId,
   DistrictType,
   EnzymeId,
   GameState,
   HexTile,
+  MUTATION_PATH_ORDER,
   MapTypeId,
   MoldId,
+  MutationPath,
   TerrainType,
   TraitId,
   TraitPath,
@@ -19,9 +22,11 @@ import {
   countColonyYeastCellsByStrain,
   getAttackerPressure,
   getColonyEnzymes,
+  getColonyMutations,
   getColonyPathsOwned,
   getColonyScoreBreakdown,
   getHexWornLevel,
+  getMutationCost,
   getOppositeTier2Trait,
   getTraitCurrentCost,
   hexDistance,
@@ -119,6 +124,7 @@ export interface PlaytestColonyTurnSnapshot {
   districts: Record<DistrictType, number>;
   traits: TraitId[];
   enzymes?: EnzymeId[];
+  mutations?: ColonyMutations;
   yeastAlive: number;
   yeastByStrain: {
     leech: number;
@@ -153,6 +159,7 @@ export type PlaytestEventType =
   | 'trait_bought'
   | 'trait_locked'
   | 'enzyme_bought'
+  | 'mutation_bought'
   | 'ferment'
   | 'yeast'
   | 'yeast_placed'
@@ -188,8 +195,9 @@ export interface PlaytestEvent {
   detail?: string;
   trait?: TraitId;
   enzyme?: EnzymeId;
-  path?: TraitPath;
+  path?: TraitPath | MutationPath;
   tier?: TraitTier;
+  level?: number;
   costPaid?: number;
   halfPrice?: boolean;
   because?: TraitId;
@@ -757,6 +765,7 @@ function buildColonySnapshot(
   const resources = isPlayer ? state.resources : state.rival.resources;
   const traits = isPlayer ? state.playerTraits : state.rival.traits;
   const enzymes = getColonyEnzymes(state, colony);
+  const mutations = getColonyMutations(state, colony);
   const mold = isPlayer ? state.playerMold : state.rival.mold;
   const income = calculateTurnIncomeForColony(
     state.hexes,
@@ -764,7 +773,8 @@ function buildColonySnapshot(
     traits,
     mold,
     state.yeastCells,
-    enzymes
+    enzymes,
+    mutations
   );
 
   const yeastMetrics = isPlayer
@@ -785,6 +795,7 @@ function buildColonySnapshot(
     districts: countDistrictsByType(state, colony),
     traits: [...traits],
     enzymes: [...enzymes],
+    mutations: { ...mutations },
     yeastAlive: countColonyYeastCells(state.yeastCells, colony),
     yeastByStrain: countColonyYeastCellsByStrain(state.yeastCells, colony),
     yeastUpkeepPaid: yeastMetrics?.upkeepPaid ?? 0,
@@ -1121,6 +1132,56 @@ export function diffGameStatesForEvents(
         enzyme: enz,
         detail: enz,
         costPaid: spent.sugar > 0 ? spent.sugar : CONFIG.enzymeCost,
+        resourcesSpent: spent,
+        aiReasoning: attachReasoningOnce(),
+      });
+      primaryActionEmitted = true;
+    }
+  }
+
+  // 2a2. Mutations bought (Tier 3 repeatable)
+  const beforePlayerMutations = getColonyMutations(before, 'player');
+  const afterPlayerMutations = getColonyMutations(after, 'player');
+  for (const mPath of MUTATION_PATH_ORDER) {
+    if (afterPlayerMutations[mPath] > beforePlayerMutations[mPath]) {
+      const nextLevel = afterPlayerMutations[mPath];
+      const spent = spentFor('player');
+      events.push({
+        turn,
+        side: 'player',
+        colony: 'player',
+        type: 'mutation_bought',
+        path: mPath,
+        level: nextLevel,
+        detail: `${mPath}:${nextLevel}`,
+        costPaid:
+          spent.spores > 0
+            ? spent.spores
+            : getMutationCost(beforePlayerMutations[mPath]),
+        resourcesSpent: spent,
+        ...(msSinceTurnStart !== undefined ? { msSinceTurnStart } : {}),
+      });
+      primaryActionEmitted = true;
+    }
+  }
+  const beforeRivalMutations = getColonyMutations(before, 'rival');
+  const afterRivalMutations = getColonyMutations(after, 'rival');
+  for (const mPath of MUTATION_PATH_ORDER) {
+    if (afterRivalMutations[mPath] > beforeRivalMutations[mPath]) {
+      const nextLevel = afterRivalMutations[mPath];
+      const spent = spentFor('rival');
+      events.push({
+        turn,
+        side: 'rival',
+        colony: 'rival',
+        type: 'mutation_bought',
+        path: mPath,
+        level: nextLevel,
+        detail: `${mPath}:${nextLevel}`,
+        costPaid:
+          spent.spores > 0
+            ? spent.spores
+            : getMutationCost(beforeRivalMutations[mPath]),
         resourcesSpent: spent,
         aiReasoning: attachReasoningOnce(),
       });
@@ -2254,7 +2315,7 @@ export function downloadTesterBackupJson(): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `moldcity-tester-${consent.testerCode || 'backup'}.json`;
+  a.download = `moldx-tester-${consent.testerCode || 'backup'}.json`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
@@ -2349,7 +2410,7 @@ export function triggerAdminExportDownload(
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `moldcity-playtest-export-${dateStr}.json`;
+  a.download = `moldx-playtest-export-${dateStr}.json`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);

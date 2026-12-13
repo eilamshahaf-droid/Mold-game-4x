@@ -13,6 +13,7 @@ import {
   calculateTurnIncomeForColony,
   countColonyHexes,
   countColonyYeastCells,
+  getColonyMutations,
   getDifficultyDefinition,
   getMapTypeDefinition,
   hasColonyTrait,
@@ -100,6 +101,7 @@ export type GameLogActionType =
   | 'district'
   | 'trait'
   | 'enzyme'
+  | 'mutation'
   | 'attack_bacteria'
   | 'yeast'
   | 'ferment'
@@ -522,13 +524,15 @@ function buildColonySnapshot(
   const traits = isPlayer ? state.playerTraits : state.rival.traits;
   const mold = isPlayer ? state.playerMold : state.rival.mold;
   const enzymes = (isPlayer ? state.enzymes : state.rival.enzymes) ?? [];
+  const mutations = getColonyMutations(state, colony);
   const income = calculateTurnIncomeForColony(
     state.hexes,
     colony,
     traits,
     mold,
     state.yeastCells,
-    enzymes
+    enzymes,
+    mutations
   );
 
   return {
@@ -614,6 +618,12 @@ export function buildRivalActionLogEntries(
           ? tieKey.slice('enzyme:'.length)
           : tieKey;
         break;
+      case 'buy_mutation':
+        type = 'mutation';
+        detail = tieKey.startsWith('mutation:')
+          ? tieKey.slice('mutation:'.length)
+          : tieKey;
+        break;
       case 'attack': {
         type = 'attack_bacteria';
         const rest = tieKey.startsWith('attack:')
@@ -641,7 +651,7 @@ export function buildRivalActionLogEntries(
     }
 
     const sporeCost =
-      type === 'trait'
+      type === 'trait' || type === 'mutation'
         ? Math.max(0, prev.rival.resources.spores - next.rival.resources.spores)
         : 0;
     const moistureCost = Math.max(
@@ -960,7 +970,7 @@ export function downloadGameLogJson(
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = 'mold_city_games.json';
+  a.download = 'moldx_games.json';
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);

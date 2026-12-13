@@ -24,7 +24,7 @@ export const TesterConsentModal: React.FC<TesterConsentModalProps> = ({
         <div className="flex flex-col gap-6">
           <div>
             <p className="text-xs font-medium tracking-wide text-emerald-300/90">
-              Mold City · Public Playtest
+              MoldX · Public Playtest
             </p>
             <h1
               id="tester-consent-title"
@@ -38,7 +38,7 @@ export const TesterConsentModal: React.FC<TesterConsentModalProps> = ({
             <section>
               <h2 className="text-sm font-semibold text-white">What this is</h2>
               <p className="mt-1.5 text-sm leading-relaxed text-slate-300">
-                Mold City is an early test of a turn-based strategy game. You
+                MoldX is an early test of a turn-based strategy game. You
                 grow a mold colony on a kitchen map, compete with a computer
                 rival and survive bacteria. A game takes about 20–40 minutes and
                 you can stop any time.

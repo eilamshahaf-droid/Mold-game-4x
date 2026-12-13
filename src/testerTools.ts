@@ -7,7 +7,7 @@ import {
   getMoldDefinition,
 } from './rules';
 
-export const BUILD_VERSION_LABEL = 'Mold City · test build 0.10';
+export const BUILD_VERSION_LABEL = 'MoldX · test build 0.10';
 export const BUILD_VERSION_SHORT = '0.10';
 
 const DEV_MODE_STORAGE_KEY = 'mold_city_dev_mode_v1';
@@ -136,7 +136,7 @@ export function buildFeedbackReport({
   const trimmedNote = note.trim() || '(no comment)';
 
   const lines: string[] = [
-    '=== Mold City Feedback ===',
+    '=== MoldX Feedback ===',
     trimmedNote,
     '',
     `Build: ${BUILD_VERSION_LABEL}`,

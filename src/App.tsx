@@ -147,8 +147,10 @@ import {
   HEX_DIRECTIONS,
   MAP_TYPE_ORDER,
   MOLD_ORDER,
+  MUTATION_PATH_ORDER,
   MapTypeId,
   MoldId,
+  MutationPath,
   TraitId,
   YeastStrain,
   addDebugSugar,
@@ -156,6 +158,7 @@ import {
   attackBacteria,
   buildDistrict,
   buyEnzyme,
+  buyMutation,
   buyTrait,
   calculateTurnIncome,
   canAttackHex,
@@ -182,6 +185,7 @@ import {
   getClaimCostForHex,
   getClaimableHexKeys,
   getColonyEnzymes,
+  getColonyMutations,
   getColonyScoreBreakdown,
   getColonyYeastUpkeep,
   getConquerableHexKeysForColony,
@@ -199,6 +203,7 @@ import {
   getMaxConquestsPerTurn,
   getMaxYeastAlive,
   getMoldDefinition,
+  getMutationDefinition,
   getNestAtKey,
   getNeurosporaMomentumSteps,
   getNextUpkeep,
@@ -304,6 +309,20 @@ function extractRivalAlertsFromSteps(
         alerts.push({
           id: nextAlertSeq++,
           text: `${rivalName} released ${getEnzymeDefinition(enzymeId).name}`,
+          coord: null,
+          key: null,
+        });
+      }
+    }
+
+    // 1c. Mutated (Tier 3)
+    const prevMutations = getColonyMutations(prev, 'rival');
+    const nextMutations = getColonyMutations(next, 'rival');
+    for (const mPath of MUTATION_PATH_ORDER) {
+      if (nextMutations[mPath] > prevMutations[mPath]) {
+        alerts.push({
+          id: nextAlertSeq++,
+          text: `${rivalName} mutated: ${getMutationDefinition(mPath).name} ${nextMutations[mPath]}`,
           coord: null,
           key: null,
         });
@@ -1806,7 +1825,8 @@ export default function App() {
         gameState.playerTraits,
         gameState.playerMold,
         gameState.yeastCells,
-        gameState.enzymes
+        gameState.enzymes,
+        gameState.mutations
       ),
     [
       gameState.hexes,
@@ -1814,6 +1834,7 @@ export default function App() {
       gameState.playerMold,
       gameState.yeastCells,
       gameState.enzymes,
+      gameState.mutations,
     ]
   );
   const playerYeastCount = useMemo(
@@ -3100,6 +3121,42 @@ export default function App() {
     [isRivalTurn, recordPlayerAction, notePlayerActivity, triggerGuidedWrongTap]
   );
 
+  const handleBuyMutation = useCallback(
+    (path: MutationPath) => {
+      if (isRivalTurn) return;
+      if (guidedStepRef.current !== null) {
+        triggerGuidedWrongTap();
+        return;
+      }
+      notePlayerActivity();
+      const current = gameStateRef.current;
+      const next = buyMutation(current, path);
+      if (next === current) return;
+      const msSinceTurnStart = Math.max(
+        0,
+        Math.round(Date.now() - turnStartTimeRef.current)
+      );
+      appendPlaytestEvents(
+        activePlaytestGameIdRef.current,
+        diffGameStatesForEvents(current, next, {
+          turn: current.turn,
+          actorSide: 'player',
+          msSinceTurnStart,
+        })
+      );
+      recordPlayerAction({
+        turn: current.turn,
+        type: 'mutation',
+        detail: `${path}:${getColonyMutations(next, 'player')[path]}`,
+        sugarCost: 0,
+        moistureCost: 0,
+        sporeCost: Math.max(0, current.resources.spores - next.resources.spores),
+      });
+      setGameState(next);
+    },
+    [isRivalTurn, recordPlayerAction, notePlayerActivity, triggerGuidedWrongTap]
+  );
+
   const handleFerment = useCallback(() => {
     if (isRivalTurn) return;
     if (guidedStepRef.current !== null) {
@@ -3260,7 +3317,8 @@ export default function App() {
           ev === `${rivalName} conquered a hex` ||
           ev === `${rivalName} destroyed a nest` ||
           (ev !== null && ev.startsWith(`${rivalName} evolved `)) ||
-          (ev !== null && ev.startsWith(`${rivalName} released `))
+          (ev !== null && ev.startsWith(`${rivalName} released `)) ||
+          (ev !== null && ev.startsWith(`${rivalName} mutated: `))
       );
 
     const finishTid = window.setTimeout(() => {
@@ -6264,6 +6322,7 @@ export default function App() {
           onSelectPreviewTrait={setPreviewTrait}
           onBuyTrait={handleBuyTrait}
           onBuyEnzyme={handleBuyEnzyme}
+          onBuyMutation={handleBuyMutation}
           onClose={() => {
             setPreviewTrait(null);
             setShowEvolve(false);

@@ -10,7 +10,9 @@ import {
   GameState,
   HEX_DIRECTIONS,
   HexTile,
+  MUTATION_PATH_ORDER,
   MoldId,
+  MutationPath,
   TRAIT_ORDER,
   TraitId,
   TraitPath,
@@ -19,12 +21,14 @@ import {
   attackEnemyYeastForColony,
   buildDistrictForColony,
   buyEnzymeForColony,
+  buyMutationForColony,
   buyTraitForColony,
   calculateTurnIncomeForColony,
   canAttackEnemyYeastForColony,
   canAttackHexForColony,
   canBuildDistrictOnHexForColony,
   canBuyEnzymeForColony,
+  canBuyMutationForColony,
   canFermentForColony,
   canSpreadYeastForColony,
   claimHexForColony,
@@ -32,6 +36,7 @@ import {
   countAdjacentColonyYeastByStrain,
   countColonyAntibioticSourcesInRange,
   countColonyHexes,
+  countColonyHexesTouchingEnemy,
   countColonyHexesTouchingTerrain,
   countNeighborOwners,
   fermentForColony,
@@ -41,6 +46,7 @@ import {
   getClaimCostForHex,
   getClaimableHexKeysForColony,
   getColonyEnzymes,
+  getColonyMutations,
   getColonyYeastUpkeep,
   getConquerableHexKeysForColony,
   getConquestBreakdown,
@@ -52,6 +58,8 @@ import {
   getLeechYeastBonus,
   getMaxConquestsPerTurn,
   getMaxYeastAlive,
+  getMutationCost,
+  getMutationLevel,
   getNextUpkeep,
   getRequiredConquestMarginForHex,
   getRivalAttacksPerTurn,
@@ -61,21 +69,24 @@ import {
   getYeastAttackCost,
   getYeastAttackDamageForColony,
   getYeastMaxStack,
+  hasColonyCoreUnlocked,
   hasColonyTrait,
   hexDistance,
   hexKey,
   isColonyWithinDistance,
   isHabitableForColony,
   isHexDamagedBy,
+  isTraitRemovedFromTree,
+  mutationPathToTraitPath,
   spreadYeastForColony,
 } from './rules';
 
 const MOLD_DEFAULT_PATH: Record<MoldId, TraitPath> = {
-  penicillium: 'chemistry',
-  neurospora: 'mycelium',
+  rhizopus: 'mycelium',
   fusarium: 'mycelium',
-  aspergillus: 'digestion',
-  rhizopus: 'digestion',
+  penicillium: 'fermentation',
+  neurospora: 'fermentation',
+  aspergillus: 'chemistry',
   cladosporium: 'chemistry',
 };
 
@@ -106,6 +117,7 @@ export type CandidateActionKind =
   | 'build'
   | 'buy_trait'
   | 'buy_enzyme'
+  | 'buy_mutation'
   | 'attack'
   | 'raise_yeast'
   | 'kill_yeast'
@@ -617,7 +629,8 @@ function buildBoardContext(state: GameState): BoardContext {
     state.rival.traits,
     state.rival.mold,
     state.yeastCells,
-    getColonyEnzymes(state, 'rival')
+    getColonyEnzymes(state, 'rival'),
+    getColonyMutations(state, 'rival')
   );
   const upkeep =
     getNextUpkeep(ownedCount) +
@@ -897,7 +910,8 @@ function generateYeastCandidates(
       state.playerTraits,
       state.playerMold,
       state.yeastCells,
-      getColonyEnzymes(state, 'player')
+      getColonyEnzymes(state, 'player'),
+      getColonyMutations(state, 'player')
     );
     const playerUpkeep = getNextUpkeep(ctx.playerOwnedCount);
     const existingDryDrain = getTotalDryMoistureDrainForColony(
@@ -1744,7 +1758,10 @@ function generateEvolutionCandidates(
 
   const claimableCount = getClaimableHexKeysForColony(state, 'rival').size;
 
+  const rivalCoreUnlocked = hasColonyCoreUnlocked(state, 'rival');
+
   for (const trait of TRAIT_ORDER) {
+    if (isTraitRemovedFromTree(trait)) continue;
     const status = getTraitStatusInfo(state, 'rival', trait);
     if (status.owned || status.locked || !status.affordable) continue;
 
@@ -1878,7 +1895,9 @@ function generateEvolutionCandidates(
         break;
       case 'amylase_burst':
         rawValue =
-          (ownedCrumb * 1.15 * Math.min(12, ctx.turnsLeft)) / 6 + 2;
+          (ownedCrumb * 1.15 * Math.min(12, ctx.turnsLeft)) / 6 +
+          2 +
+          (!rivalCoreUnlocked ? 8 : 0);
         break;
       case 'osmotolerance':
         if (touchingJam === 0 && touchingSalt === 0) continue;
@@ -1910,7 +1929,11 @@ function generateEvolutionCandidates(
     }
 
     // Small stepping-stone bonus when buying the 2nd tier-1 trait unlocks that path's tier-2
-    if (def.tier === 1 && status.tier1OwnedCount === CONFIG.tier2UnlockPerPath - 1) {
+    if (
+      def.path !== 'digestion' &&
+      def.tier === 1 &&
+      status.tier1OwnedCount === CONFIG.tier2UnlockPerPath - 1
+    ) {
       rawValue += def.path === preferredPath ? 4 : 2;
     }
 
@@ -2188,6 +2211,80 @@ export function planRivalTurnActions(
           });
         }
         current = afterEnzyme;
+        steps.push(current);
+      }
+    }
+  }
+
+  // Tier 3 Mutations: once per turn before other Spore spending, buy the cheapest worth-it affordable mutation.
+  if (!current.isGameOver) {
+    const turnsLeft = Math.max(1, CONFIG.turnLimit - current.turn + 1);
+    const touchesPlayer =
+      countColonyHexesTouchingEnemy(current.hexes, 'rival') > 0;
+    const preferredPath = MOLD_DEFAULT_PATH[current.rival.mold];
+
+    let bestMutation: MutationPath | null = null;
+    let bestCost = Infinity;
+    let bestMatchesPreferred = false;
+    const mutationCandidates: RivalCandidateDecisionSummary[] = [];
+
+    for (const mPath of MUTATION_PATH_ORDER) {
+      if (!canBuyMutationForColony(current, 'rival', mPath)) continue;
+      const lvl = getMutationLevel(current, 'rival', mPath);
+      const cost = getMutationCost(lvl);
+
+      const worthIt =
+        mPath === 'spread'
+          ? turnsLeft >= 10
+          : mPath === 'invade'
+            ? touchesPlayer
+            : CONFIG.sporulationSpores * turnsLeft > cost;
+
+      if (!worthIt) continue;
+
+      const matchesPreferred =
+        mutationPathToTraitPath(mPath) === preferredPath;
+      const score = 100 - cost + (matchesPreferred ? 1 : 0);
+      mutationCandidates.push({
+        kind: 'buy_mutation',
+        tieKey: `mutation:${mPath}`,
+        score,
+        sugarCost: 0,
+      });
+
+      if (
+        cost < bestCost ||
+        (cost === bestCost && matchesPreferred && !bestMatchesPreferred)
+      ) {
+        bestCost = cost;
+        bestMutation = mPath;
+        bestMatchesPreferred = matchesPreferred;
+      }
+    }
+
+    if (bestMutation !== null) {
+      const afterMutation = buyMutationForColony(current, 'rival', bestMutation);
+      if (afterMutation !== current) {
+        if (onDecision) {
+          const tieKey = `mutation:${bestMutation}`;
+          const chosenSummary = mutationCandidates.find(
+            (c) => c.tieKey === tieKey
+          ) ?? {
+            kind: 'buy_mutation' as const,
+            tieKey,
+            score: 100 - bestCost,
+            sugarCost: 0,
+          };
+          onDecision({
+            stepIndex: steps.length,
+            chosen: chosenSummary,
+            considered: mutationCandidates.map((c) => ({
+              ...c,
+              ...(c.tieKey === tieKey ? { chosen: true } : {}),
+            })),
+          });
+        }
+        current = afterMutation;
         steps.push(current);
       }
     }

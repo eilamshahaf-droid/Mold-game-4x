@@ -92,7 +92,7 @@ export const AdminExportPage: React.FC<AdminExportPageProps> = ({ onExit }) => {
         <div className="flex items-start justify-between gap-3 border-b border-white/10 pb-4">
           <div>
             <p className="text-xs font-medium text-emerald-300">
-              Mold City · Owner Export
+              MoldX · Owner Export
             </p>
             <h1 className="mt-1 text-2xl font-bold tracking-tight text-white">
               Playtest Data Export

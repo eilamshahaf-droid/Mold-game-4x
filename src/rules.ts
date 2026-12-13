@@ -33,6 +33,8 @@ export type DifficultyId = 'easy' | 'normal' | 'hard';
 export type MapTypeId = 'bread_slice' | 'leftovers' | 'cutting_board';
 
 export type TraitPath = 'mycelium' | 'chemistry' | 'fermentation' | 'digestion';
+export type WinTraitPath = 'mycelium' | 'fermentation' | 'chemistry';
+export type MutationPath = 'spread' | 'invade' | 'endure';
 export type TraitCategory = TraitPath;
 export type TraitTier = 1 | 2;
 
@@ -56,6 +58,23 @@ export type TraitId =
   | 'rhizomorph_cords';
 
 export type EnzymeId = 'lipase' | 'pectinase' | 'halotolerance' | 'amylase';
+
+export interface ColonyMutations {
+  spread: number;
+  invade: number;
+  endure: number;
+}
+
+export interface MutationDefinition {
+  id: MutationPath;
+  traitPath: WinTraitPath;
+  name: string;
+  shortText: string;
+  effectPerLevel: string;
+  fact: string;
+  icon: string;
+  color: string;
+}
 
 export type YeastStrain = 'leech' | 'dry';
 
@@ -281,6 +300,8 @@ export interface RivalState {
   traits: TraitId[];
   enzymes?: EnzymeId[];
   enzymesBoughtThisTurn?: number;
+  mutations?: ColonyMutations;
+  mutationsBoughtThisTurn?: number;
   hexesLostToConquest: number;
   hexesLostToBacteria: number;
   hexesLostTotal: number;
@@ -307,6 +328,8 @@ export interface GameState {
   playerTraits: TraitId[];
   enzymes?: EnzymeId[];
   enzymesBoughtThisTurn?: number;
+  mutations?: ColonyMutations;
+  mutationsBoughtThisTurn?: number;
   playerHexesLostToConquest: number;
   playerHexesLostToBacteria: number;
   playerHexesLostTotal: number;
@@ -367,6 +390,7 @@ export interface ConquestBreakdown {
   pressureSourceKeys: string[];
   leechCount: number;
   yeastBonus: number;
+  siegeBonus: number;
   support: number;
   baseMargin: number;
   overextendDiscount: number;
@@ -398,7 +422,7 @@ export interface HabitableControlSummary {
   rivalHabitable: number;
 }
 
-export type TraitLockReason = 'need_tier1' | 'chose_other' | null;
+export type TraitLockReason = 'need_core' | 'need_tier1' | 'chose_other' | null;
 
 export interface TraitStatusInfo {
   id: TraitId;
@@ -426,70 +450,85 @@ export const DISTRICT_ORDER: readonly DistrictType[] = [
 ];
 
 export const TRAIT_PATH_ORDER: readonly TraitPath[] = [
-  'mycelium',
-  'chemistry',
-  'fermentation',
   'digestion',
+  'mycelium',
+  'fermentation',
+  'chemistry',
+];
+
+export const WIN_PATH_ORDER: readonly WinTraitPath[] = [
+  'mycelium',
+  'fermentation',
+  'chemistry',
+];
+
+export const MUTATION_PATH_ORDER: readonly MutationPath[] = [
+  'spread',
+  'invade',
+  'endure',
 ];
 
 export const TRAIT_CATEGORY_ORDER: readonly TraitPath[] = TRAIT_PATH_ORDER;
 
 export const TRAIT_PATHS: Record<TraitPath, TraitPathDefinition> = {
+  digestion: {
+    id: 'digestion',
+    name: 'Core',
+    subtitle: 'Buy one to open the paths',
+    color: '#fbbf24',
+    tier1: ['amylase_burst'],
+    tier2: [],
+  },
   mycelium: {
     id: 'mycelium',
-    name: 'Mycelium',
-    subtitle: 'Grow and take',
+    name: 'Spread',
+    subtitle: 'Win by territory',
     color: '#34d399',
-    tier1: ['apical_growth', 'hyphal_fusion'],
+    tier1: ['hyphal_fusion', 'airborne_conidia'],
+    tier2: ['citric_etch'],
+  },
+  fermentation: {
+    id: 'fermentation',
+    name: 'Invade',
+    subtitle: 'Win by taking the Capital',
+    color: '#fb7185',
+    tier1: ['apical_growth', 'dimorphic_switch', 'osmotic_yeast'],
     tier2: ['invasive_hyphae', 'fairy_ring'],
   },
   chemistry: {
     id: 'chemistry',
-    name: 'Chemistry',
-    subtitle: 'Defend and poison',
+    name: 'Endure',
+    subtitle: 'Win on points at turn 50',
     color: '#c084fc',
-    tier1: ['antibiotic_halo', 'melanin_wall'],
-    tier2: ['mycotoxin', 'antibiotic_surge'],
-  },
-  fermentation: {
-    id: 'fermentation',
-    name: 'Fermentation',
-    subtitle: 'Yeast warfare',
-    color: '#fb7185',
-    tier1: ['dimorphic_switch', 'osmotic_yeast'],
-    tier2: ['killer_yeast', 'ferment'],
-  },
-  digestion: {
-    id: 'digestion',
-    name: 'Digestion',
-    subtitle: 'Open new food',
-    color: '#fbbf24',
-    tier1: ['amylase_burst', 'osmotolerance', 'airborne_conidia'],
-    tier2: ['citric_etch', 'rhizomorph_cords'],
+    tier1: ['melanin_wall', 'antibiotic_halo', 'rhizomorph_cords'],
+    tier2: ['mycotoxin', 'ferment'],
   },
 };
 
+export const REMOVED_TRAITS: readonly TraitId[] = [
+  'antibiotic_surge',
+  'killer_yeast',
+  'osmotolerance',
+];
+
 export const TIER1_TRAIT_ORDER: readonly TraitId[] = [
-  'apical_growth',
+  'amylase_burst',
   'hyphal_fusion',
-  'antibiotic_halo',
-  'melanin_wall',
+  'airborne_conidia',
+  'apical_growth',
   'dimorphic_switch',
   'osmotic_yeast',
-  'amylase_burst',
-  'osmotolerance',
-  'airborne_conidia',
+  'melanin_wall',
+  'antibiotic_halo',
+  'rhizomorph_cords',
 ];
 
 export const TIER2_TRAIT_ORDER: readonly TraitId[] = [
+  'citric_etch',
   'invasive_hyphae',
   'fairy_ring',
   'mycotoxin',
-  'antibiotic_surge',
-  'killer_yeast',
   'ferment',
-  'citric_etch',
-  'rhizomorph_cords',
 ];
 
 export const TRAIT_ORDER: readonly TraitId[] = [
@@ -604,6 +643,13 @@ export const CONFIG = {
     moisture: 0,
     spores: 0,
   },
+  mutationBaseCost: 40,
+  mutationStepCost: 20,
+  mutationMaxLevel: 3,
+  mutationsPerTurn: 1,
+  matClaimDiscount: 1,
+  siegeSupport: 1,
+  sporulationSpores: 2,
   melaninConquestMargin: 3,
   baseBrushRange: 1,
   antibioticHaloRange: 2,
@@ -993,8 +1039,8 @@ export const CONFIG = {
     apical_growth: {
       id: 'apical_growth',
       tier: 1,
-      path: 'mycelium',
-      category: 'mycelium',
+      path: 'fermentation',
+      category: 'fermentation',
       name: 'Apical Growth',
       effectText:
         'Your pressure gets stronger: every 5 of your hexes 2 steps from a target give 2 support (instead of every 3 giving 1).',
@@ -1028,8 +1074,8 @@ export const CONFIG = {
     invasive_hyphae: {
       id: 'invasive_hyphae',
       tier: 2,
-      path: 'mycelium',
-      category: 'mycelium',
+      path: 'fermentation',
+      category: 'fermentation',
       name: 'Invasive Hyphae',
       effectText: 'Conquer 2 hexes per turn, and conquests cost 25% less.',
       shortText: '2 conquests a turn',
@@ -1043,8 +1089,8 @@ export const CONFIG = {
     fairy_ring: {
       id: 'fairy_ring',
       tier: 2,
-      path: 'mycelium',
-      category: 'mycelium',
+      path: 'fermentation',
+      category: 'fermentation',
       name: 'Fairy Ring',
       effectText:
         'Your hexes 3 steps away also add pressure: every 4 of them give 1 support.',
@@ -1187,8 +1233,8 @@ export const CONFIG = {
     ferment: {
       id: 'ferment',
       tier: 2,
-      path: 'fermentation',
-      category: 'fermentation',
+      path: 'chemistry',
+      category: 'chemistry',
       name: 'Ferment',
       effectText: 'Once per turn: turn 20 Sugar into 8 Spores.',
       shortText: 'Sugar into Spores',
@@ -1236,8 +1282,8 @@ export const CONFIG = {
     airborne_conidia: {
       id: 'airborne_conidia',
       tier: 1,
-      path: 'digestion',
-      category: 'digestion',
+      path: 'mycelium',
+      category: 'mycelium',
       name: 'Airborne Conidia',
       effectText:
         'You can claim free hexes 2 steps away, for +2 extra Sugar.',
@@ -1252,8 +1298,8 @@ export const CONFIG = {
     citric_etch: {
       id: 'citric_etch',
       tier: 2,
-      path: 'digestion',
-      category: 'digestion',
+      path: 'mycelium',
+      category: 'mycelium',
       name: 'Citric Etch',
       effectText:
         'You can claim Crust for +2 extra Sugar. It turns into Crumb.',
@@ -1270,9 +1316,9 @@ export const CONFIG = {
     },
     rhizomorph_cords: {
       id: 'rhizomorph_cords',
-      tier: 2,
-      path: 'digestion',
-      category: 'digestion',
+      tier: 1,
+      path: 'chemistry',
+      category: 'chemistry',
       name: 'Rhizomorph Cords',
       effectText: '+1 yield from every Pin Forest, Dew Tap and Spore Head.',
       shortText: '+1 per building',
@@ -1464,6 +1510,40 @@ export const CONFIG = {
       cost: 15,
     },
   } as Record<EnzymeId, EnzymeDefinition>,
+
+  mutations: {
+    spread: {
+      id: 'spread',
+      traitPath: 'mycelium',
+      name: 'Mycelial Mat',
+      shortText: '−1 claim cost per level',
+      effectPerLevel: 'Claiming an empty hex costs 1 less Sugar (min 1)',
+      fact: 'Mycelium can cover a surface as one thick mat.',
+      icon: 'Layers',
+      color: '#34d399',
+    },
+    invade: {
+      id: 'invade',
+      traitPath: 'fermentation',
+      name: 'Siege Hyphae',
+      shortText: '+1 support near Capital',
+      effectPerLevel:
+        '+1 support when conquering the enemy Capital or a hex next to it',
+      fact: "Some fungi push hyphae straight through a host's defenses.",
+      icon: 'Swords',
+      color: '#fb7185',
+    },
+    endure: {
+      id: 'endure',
+      traitPath: 'chemistry',
+      name: 'Sporulation',
+      shortText: '+2 Spores/turn per level',
+      effectPerLevel: '+2 Spores per turn',
+      fact: 'A mature colony releases millions of spores.',
+      icon: 'Sprout',
+      color: '#c084fc',
+    },
+  } as Record<MutationPath, MutationDefinition>,
 } as const;
 
 export const ENZYME_ORDER: readonly EnzymeId[] = [
@@ -1661,16 +1741,82 @@ export function getEnzymesBoughtThisTurn(
   );
 }
 
+export function getMutationDefinition(path: MutationPath): MutationDefinition {
+  return CONFIG.mutations[path];
+}
+
+export function traitPathToMutationPath(path: TraitPath): MutationPath | null {
+  if (path === 'mycelium') return 'spread';
+  if (path === 'fermentation') return 'invade';
+  if (path === 'chemistry') return 'endure';
+  return null;
+}
+
+export function mutationPathToTraitPath(path: MutationPath): WinTraitPath {
+  if (path === 'spread') return 'mycelium';
+  if (path === 'invade') return 'fermentation';
+  return 'chemistry';
+}
+
+export function getColonyMutations(
+  state: Pick<GameState, 'mutations' | 'rival'>,
+  colony: ColonyId
+): ColonyMutations {
+  const raw = colony === 'player' ? state.mutations : state.rival.mutations;
+  return {
+    spread: raw?.spread ?? 0,
+    invade: raw?.invade ?? 0,
+    endure: raw?.endure ?? 0,
+  };
+}
+
+export function getMutationLevel(
+  state: Pick<GameState, 'mutations' | 'rival'>,
+  colony: ColonyId,
+  path: MutationPath
+): number {
+  return getColonyMutations(state, colony)[path];
+}
+
+export function getMutationsBoughtThisTurn(
+  state: Pick<GameState, 'mutationsBoughtThisTurn' | 'rival'>,
+  colony: ColonyId
+): number {
+  return (
+    (colony === 'player'
+      ? state.mutationsBoughtThisTurn
+      : state.rival.mutationsBoughtThisTurn) ?? 0
+  );
+}
+
+export function getMutationCost(levelOwned: number): number {
+  return CONFIG.mutationBaseCost + levelOwned * CONFIG.mutationStepCost;
+}
+
+export function hasColonyCoreUnlocked(
+  state: Pick<GameState, 'playerTraits' | 'enzymes' | 'rival'>,
+  colony: ColonyId
+): boolean {
+  return (
+    hasColonyTrait(state, colony, 'amylase_burst') ||
+    getColonyEnzymes(state, colony).length > 0
+  );
+}
+
+export function isTraitRemovedFromTree(trait: TraitId): boolean {
+  return REMOVED_TRAITS.includes(trait);
+}
+
 export function countPathTier1TraitsOwned(
   state: Pick<GameState, 'playerTraits' | 'rival'>,
   colony: ColonyId,
   path: TraitPath
 ): number {
   const traits = getColonyTraits(state, colony);
+  const activeTier1 = TRAIT_PATHS[path].tier1;
   let count = 0;
   for (const t of traits) {
-    const def = CONFIG.traits[t];
-    if (def && def.path === path && def.tier === 1) {
+    if (activeTier1.includes(t)) {
       count++;
     }
   }
@@ -1682,7 +1828,16 @@ export function isPathTier2Unlocked(
   colony: ColonyId,
   path: TraitPath
 ): boolean {
+  if (path === 'digestion') return false;
   return countPathTier1TraitsOwned(state, colony, path) >= CONFIG.tier2UnlockPerPath;
+}
+
+export function isMutationUnlocked(
+  state: Pick<GameState, 'playerTraits' | 'rival'>,
+  colony: ColonyId,
+  path: MutationPath
+): boolean {
+  return isPathTier2Unlocked(state, colony, mutationPathToTraitPath(path));
 }
 
 export function getOppositeTier2Trait(trait: TraitId): TraitId | null {
@@ -1703,10 +1858,10 @@ export function getLockedByTier2Trait(
   const def = CONFIG.traits[trait];
   if (def.tier !== 2) return null;
   if (hasColonyTrait(state, colony, trait)) return null;
+  const pathTier2 = TRAIT_PATHS[def.path].tier2;
   const traits = getColonyTraits(state, colony);
   for (const owned of traits) {
-    const ownedDef = CONFIG.traits[owned];
-    if (ownedDef && ownedDef.path === def.path && ownedDef.tier === 2 && owned !== trait) {
+    if (owned !== trait && pathTier2.includes(owned)) {
       return owned;
     }
   }
@@ -1990,7 +2145,8 @@ export function getTraitAdaptationProgress(
         getColonyTraits(state, colony),
         getColonyMold(state, colony),
         state.yeastCells,
-        getColonyEnzymes(state, colony)
+        getColonyEnzymes(state, colony),
+        getColonyMutations(state, colony)
       );
       return income.sugar;
     }
@@ -2038,7 +2194,13 @@ export function getTraitStatusInfo(
 ): TraitStatusInfo {
   const def = CONFIG.traits[trait];
   const owned = hasColonyTrait(state, colony, trait);
+  const removed = isTraitRemovedFromTree(trait);
   const pathTier1Owned = countPathTier1TraitsOwned(state, colony, def.path);
+  const needsCore =
+    !owned &&
+    def.tier === 1 &&
+    def.path !== 'digestion' &&
+    !hasColonyCoreUnlocked(state, colony);
   const lockedByTrait =
     def.tier === 2 && !owned ? getLockedByTier2Trait(state, colony, trait) : null;
   const needsTier1 =
@@ -2046,12 +2208,14 @@ export function getTraitStatusInfo(
     !owned &&
     !lockedByTrait &&
     pathTier1Owned < CONFIG.tier2UnlockPerPath;
-  const lockedReason: TraitLockReason = lockedByTrait
-    ? 'chose_other'
-    : needsTier1
-      ? 'need_tier1'
-      : null;
-  const locked = lockedReason !== null;
+  const lockedReason: TraitLockReason = needsCore
+    ? 'need_core'
+    : lockedByTrait
+      ? 'chose_other'
+      : needsTier1
+        ? 'need_tier1'
+        : null;
+  const locked = removed || lockedReason !== null;
   const progress = getTraitAdaptationProgress(state, colony, trait);
   const halfPrice = progress >= def.adaptTarget;
   const currentCost = halfPrice
@@ -2074,7 +2238,8 @@ export function getTraitStatusInfo(
     isHalfPrice: halfPrice,
     progress,
     target: def.adaptTarget,
-    affordable: !owned && !locked && !state.isGameOver && spores >= currentCost,
+    affordable:
+      !owned && !removed && !locked && !state.isGameOver && spores >= currentCost,
   };
 }
 
@@ -2085,6 +2250,11 @@ export function hasAnyAffordableTrait(
   if (state.isGameOver) return false;
   for (const trait of TRAIT_ORDER) {
     if (getTraitStatusInfo(state, colony, trait).affordable) {
+      return true;
+    }
+  }
+  for (const mutPath of MUTATION_PATH_ORDER) {
+    if (canBuyMutationForColony(state, colony, mutPath)) {
       return true;
     }
   }
@@ -2362,7 +2532,9 @@ export function getClaimCostForHex(
     mold
   );
   const identityMult = getMoldClaimMultiplier(state, colony, hex);
-  return Math.max(1, Math.round(baseCost * identityMult));
+  const matDiscount =
+    getMutationLevel(state, colony, 'spread') * CONFIG.matClaimDiscount;
+  return Math.max(1, Math.round(baseCost * identityMult) - matDiscount);
 }
 
 export function getConquestMultiplier(
@@ -3070,6 +3242,7 @@ export function getConquestBreakdown(
       pressureSourceKeys: [],
       leechCount: 0,
       yeastBonus: 0,
+      siegeBonus: 0,
       support: 0,
       baseMargin,
       overextendDiscount,
@@ -3101,6 +3274,7 @@ export function getConquestBreakdown(
       pressureSourceKeys: [],
       leechCount: 0,
       yeastBonus: 0,
+      siegeBonus: 0,
       support: 0,
       baseMargin,
       overextendDiscount,
@@ -3146,8 +3320,17 @@ export function getConquestBreakdown(
     countAdjacentColonyYeastByStrain(state.yeastCells, attacker, hex, 'leech')
   );
   const yeastBonus = getLeechYeastBonus(leechCount, attackerTraits);
+  const defenderCap = getColonyCapitalCoord(state, defender);
+  const isNearDefenderCapital = hex.isCapital || hexDistance(hex, defenderCap) <= 1;
+  const siegeBonus = isNearDefenderCapital
+    ? getMutationLevel(state, attacker, 'invade') * CONFIG.siegeSupport
+    : 0;
   const support =
-    attackerNeighbors - defenderNeighbors + pressureInfo.pressure + yeastBonus;
+    attackerNeighbors -
+    defenderNeighbors +
+    pressureInfo.pressure +
+    yeastBonus +
+    siegeBonus;
   const hasEnoughSupport = touching && support >= needed;
 
   const cost = getConquestCostForHex(state, attacker, key);
@@ -3178,9 +3361,10 @@ export function getConquestBreakdown(
         ? `${attackerNeighbors} ${attackerNeighbors === 1 ? 'neighbour' : 'neighbours'}`
         : `${attackerNeighbors}−${defenderNeighbors} neighbours`;
     const yeastPart = yeastBonus > 0 ? `, +${yeastBonus} yeast` : '';
+    const siegePart = siegeBonus > 0 ? `, +${siegeBonus} siege` : '';
     const settlingPart =
       settlingExtra > 0 ? ` (+${settlingExtra} Settling)` : '';
-    blockedReason = `Need ${needed} support${settlingPart}, you have ${support} (${nbPart}, ${pressureInfo.pressure} pressure${yeastPart}).`;
+    blockedReason = `Need ${needed} support${settlingPart}, you have ${support} (${nbPart}, ${pressureInfo.pressure} pressure${yeastPart}${siegePart}).`;
   } else if (currentSugar < cost) {
     blockedCode = 'sugar';
     blockedReason = `Not enough Sugar (need ${cost}).`;
@@ -3195,6 +3379,7 @@ export function getConquestBreakdown(
     pressureSourceKeys: pressureInfo.sourceKeys,
     leechCount,
     yeastBonus,
+    siegeBonus,
     support,
     baseMargin,
     overextendDiscount,
@@ -3440,7 +3625,8 @@ export function calculateTurnIncomeForColony(
   traits: readonly TraitId[] = [],
   mold: MoldId = defaultMoldForColony(colony),
   yeastCells: readonly YeastCell[] = [],
-  enzymes: readonly EnzymeId[] = []
+  enzymes: readonly EnzymeId[] = [],
+  mutations?: ColonyMutations
 ): ResourceYield {
   let sugar = 0;
   let moisture = 0;
@@ -3486,6 +3672,8 @@ export function calculateTurnIncomeForColony(
     spores += hexSpores;
   }
 
+  spores += (mutations?.endure ?? 0) * CONFIG.sporulationSpores;
+
   return { sugar, moisture, spores };
 }
 
@@ -3494,7 +3682,8 @@ export function calculateTurnIncome(
   playerTraits: readonly TraitId[] = [],
   playerMold: MoldId = 'penicillium',
   yeastCells: readonly YeastCell[] = [],
-  playerEnzymes: readonly EnzymeId[] = []
+  playerEnzymes: readonly EnzymeId[] = [],
+  playerMutations?: ColonyMutations
 ): ResourceYield {
   return calculateTurnIncomeForColony(
     hexes,
@@ -3502,7 +3691,8 @@ export function calculateTurnIncome(
     playerTraits,
     playerMold,
     yeastCells,
-    playerEnzymes
+    playerEnzymes,
+    playerMutations
   );
 }
 
@@ -3783,7 +3973,8 @@ export function applyStartOfTurn(state: GameState): GameState {
     state.playerTraits,
     state.playerMold,
     nextYeastCells,
-    getColonyEnzymes(state, 'player')
+    getColonyEnzymes(state, 'player'),
+    getColonyMutations(state, 'player')
   );
 
   const grossSugar = state.resources.sugar + income.sugar;
@@ -3882,6 +4073,7 @@ export function applyStartOfTurn(state: GameState): GameState {
     playerYeastSpreadThisTurn: 0,
     playerFermentedThisTurn: false,
     enzymesBoughtThisTurn: 0,
+    mutationsBoughtThisTurn: 0,
     playerHexesLostTotal: state.playerHexesLostTotal + lostCountDelta,
     playerYeastTurnMetrics: {
       upkeepPaid: yeastUpkeepRes.upkeepPaid,
@@ -3921,7 +4113,8 @@ export function applyRivalStartOfTurn(state: GameState): GameState {
     state.rival.traits,
     state.rival.mold,
     nextYeastCells,
-    getColonyEnzymes(state, 'rival')
+    getColonyEnzymes(state, 'rival'),
+    getColonyMutations(state, 'rival')
   );
 
   const diffDef = getDifficultyDefinition(state.difficulty);
@@ -4024,6 +4217,7 @@ export function applyRivalStartOfTurn(state: GameState): GameState {
       yeastSpreadThisTurn: 0,
       fermentedThisTurn: false,
       enzymesBoughtThisTurn: 0,
+      mutationsBoughtThisTurn: 0,
       hexesLostTotal: state.rival.hexesLostTotal + lostCountDelta,
       resources: { sugar, moisture, spores },
     },
@@ -4071,6 +4265,8 @@ export function createInitialGameState(
     playerTraits: playerStartTrait ? [playerStartTrait] : [],
     enzymes: [],
     enzymesBoughtThisTurn: 0,
+    mutations: { spread: 0, invade: 0, endure: 0 },
+    mutationsBoughtThisTurn: 0,
     playerHexesLostToConquest: 0,
     playerHexesLostToBacteria: 0,
     playerHexesLostTotal: 0,
@@ -4103,6 +4299,8 @@ export function createInitialGameState(
       traits: rivalStartTrait ? [rivalStartTrait] : [],
       enzymes: [],
       enzymesBoughtThisTurn: 0,
+      mutations: { spread: 0, invade: 0, endure: 0 },
+      mutationsBoughtThisTurn: 0,
       hexesLostToConquest: 0,
       hexesLostToBacteria: 0,
       hexesLostTotal: 0,
@@ -4158,8 +4356,16 @@ export function buyTraitForColony(
   trait: TraitId
 ): GameState {
   if (state.isGameOver) return state;
+  if (isTraitRemovedFromTree(trait)) return state;
   if (hasColonyTrait(state, colony, trait)) return state;
   const traitDef = CONFIG.traits[trait];
+  if (
+    traitDef.tier === 1 &&
+    traitDef.path !== 'digestion' &&
+    !hasColonyCoreUnlocked(state, colony)
+  ) {
+    return state;
+  }
   if (traitDef.tier === 2) {
     if (getLockedByTier2Trait(state, colony, trait) !== null) {
       return state;
@@ -4275,6 +4481,78 @@ export function buyEnzymeForColony(
 
 export function buyEnzyme(state: GameState, enzyme: EnzymeId): GameState {
   return buyEnzymeForColony(state, 'player', enzyme);
+}
+
+export function canBuyMutationForColony(
+  state: GameState,
+  colony: ColonyId,
+  path: MutationPath
+): boolean {
+  if (state.isGameOver) return false;
+  if (!isMutationUnlocked(state, colony, path)) return false;
+  const level = getMutationLevel(state, colony, path);
+  if (level >= CONFIG.mutationMaxLevel) return false;
+  if (getMutationsBoughtThisTurn(state, colony) >= CONFIG.mutationsPerTurn) {
+    return false;
+  }
+  const cost = getMutationCost(level);
+  const spores =
+    colony === 'player' ? state.resources.spores : state.rival.resources.spores;
+  return spores >= cost;
+}
+
+export function canBuyMutation(state: GameState, path: MutationPath): boolean {
+  return canBuyMutationForColony(state, 'player', path);
+}
+
+export function buyMutationForColony(
+  state: GameState,
+  colony: ColonyId,
+  path: MutationPath
+): GameState {
+  if (!canBuyMutationForColony(state, colony, path)) return state;
+  const def = CONFIG.mutations[path];
+  const currentMutations = getColonyMutations(state, colony);
+  const currentLevel = currentMutations[path];
+  const nextLevel = currentLevel + 1;
+  const cost = getMutationCost(currentLevel);
+  const boughtThisTurn = getMutationsBoughtThisTurn(state, colony);
+  const nextMutations: ColonyMutations = {
+    ...currentMutations,
+    [path]: nextLevel,
+  };
+
+  if (colony === 'player') {
+    return {
+      ...state,
+      mutations: nextMutations,
+      mutationsBoughtThisTurn: boughtThisTurn + 1,
+      resources: {
+        ...state.resources,
+        spores: state.resources.spores - cost,
+      },
+      lastEvent: `Mutated: ${def.name} ${nextLevel}`,
+    };
+  }
+
+  const rivalName = CONFIG.molds[state.rival.mold].name;
+  return {
+    ...state,
+    rival: {
+      ...state.rival,
+      mutations: nextMutations,
+      mutationsBoughtThisTurn: boughtThisTurn + 1,
+      resources: {
+        ...state.rival.resources,
+        spores: state.rival.resources.spores - cost,
+      },
+    },
+    lastEvent: `${rivalName} mutated: ${def.name} ${nextLevel}`,
+  };
+}
+
+export function buyMutation(state: GameState, path: MutationPath): GameState {
+  return buyMutationForColony(state, 'player', path);
 }
 
 export function claimHexForColony(
@@ -5222,7 +5500,8 @@ export function runBacteriaPhase(
     state.lastEvent === `${rivalName} destroyed a nest` ||
     (state.lastEvent !== null &&
       (state.lastEvent.startsWith(`${rivalName} evolved `) ||
-        state.lastEvent.startsWith(`${rivalName} released `)));
+        state.lastEvent.startsWith(`${rivalName} released `) ||
+        state.lastEvent.startsWith(`${rivalName} mutated: `)));
 
   return {
     ...state,
