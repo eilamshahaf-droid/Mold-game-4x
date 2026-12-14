@@ -527,11 +527,11 @@ export const EvolutionModal: React.FC<EvolutionModalProps> = ({
                     owned
                       ? 'font-bold text-emerald-300'
                       : affordable
-                        ? 'font-semibold text-yellow-200'
+                        ? 'font-semibold text-amber-300'
                         : 'text-slate-500'
                   }`}
                 >
-                  {owned ? '✓' : `${CONFIG.enzymeCost} Sugar`}
+                  {owned ? '✓' : `${CONFIG.enzymeCost} Spores`}
                 </span>
               </button>
             );
@@ -710,13 +710,13 @@ export const EvolutionModal: React.FC<EvolutionModalProps> = ({
           ? 'can_buy'
           : 'unaffordable';
 
-      let btnLabel = `Release · ${CONFIG.enzymeCost} Sugar`;
+      let btnLabel = `Release · ${CONFIG.enzymeCost} Spores`;
       if (owned) {
         btnLabel = 'Owned ✓';
       } else if (limitReached) {
         btnLabel = '1 enzyme per turn (used)';
-      } else if (gameState.resources.sugar < CONFIG.enzymeCost) {
-        btnLabel = `Need ${CONFIG.enzymeCost} Sugar`;
+      } else if (gameState.resources.spores < CONFIG.enzymeCost) {
+        btnLabel = `Need ${CONFIG.enzymeCost} Spores`;
       }
 
       return (
@@ -737,7 +737,7 @@ export const EvolutionModal: React.FC<EvolutionModalProps> = ({
                   className="truncate text-xs font-semibold"
                   style={{ color: enzDef.color }}
                 >
-                  Core Enzyme · {CONFIG.enzymeCost} Sugar
+                  Core Enzyme · {CONFIG.enzymeCost} Spores
                 </p>
               </div>
             </div>
@@ -747,7 +747,7 @@ export const EvolutionModal: React.FC<EvolutionModalProps> = ({
                 {enzDef.shortText}
               </p>
               <p className="text-[11px] leading-snug text-slate-400">
-                Max 1 enzyme per turn · paid in Sugar · opens the 3 win paths.
+                Max 1 enzyme per turn · paid in Spores · opens the 3 win paths.
               </p>
             </div>
 

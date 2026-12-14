@@ -418,7 +418,7 @@ export const HowToPlayGuide: React.FC<HowToPlayGuideProps> = ({
               <strong className="text-white">Locked food &amp; obstacles:</strong>{' '}
               Butter Plains, Jam Sea, and Salt Field unlock with{' '}
               <strong className="text-amber-200">Enzymes</strong> ({CONFIG.enzymeCost}{' '}
-              Sugar in Core). Crust blocks movement and Counter needs a +
+              Spores in Core). Crust blocks movement and Counter needs a +
               {CONFIG.bridgeExtra} Sugar bridge. Open the{' '}
               <strong className="text-emerald-300">Field Guide</strong> anytime
               for the full list.
@@ -475,7 +475,7 @@ export const HowToPlayGuide: React.FC<HowToPlayGuideProps> = ({
             <p className="text-sm leading-relaxed text-slate-300">
               Tap <strong className="text-white">EVOLVE</strong> to unlock{' '}
               <strong className="text-amber-200">Core</strong> first (Amylase or
-              any {CONFIG.enzymeCost}-Sugar Enzyme), then follow the three win
+              any {CONFIG.enzymeCost}-Spore Enzyme), then follow the three win
               paths:
             </p>
             <div className="space-y-2 rounded-xl border border-white/10 bg-[#0d1320] p-3 text-xs leading-relaxed text-slate-200">
@@ -597,13 +597,14 @@ export const HowToPlayGuide: React.FC<HowToPlayGuideProps> = ({
               <li>
                 • <strong className="text-sky-300">Dry</strong> (unlocked by
                 Osmotic Yeast): drains {CONFIG.yeastDryDrain} Moisture per
-                adjacent enemy hex each turn (stacks up to 3).
+                adjacent enemy hex each turn (max {CONFIG.yeastDryDrainCapPerTurn}{' '}
+                Moisture/turn total).
               </li>
               <li>
                 • Every Yeast has {CONFIG.yeastMaxHp} HP: attack an enemy Yeast
                 touching your colony for{' '}
                 <strong className="font-mono text-white">
-                  {CONFIG.attackCost} Sugar
+                  {CONFIG.yeastKillCost} Sugar
                 </strong>{' '}
                 (1 damage), or wear it down with a Brush ({CONFIG.brushDamage}{' '}
                 dmg/turn).

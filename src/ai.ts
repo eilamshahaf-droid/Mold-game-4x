@@ -903,6 +903,7 @@ function generateYeastCandidates(
   // Precompute player's Moisture trajectory for Dry yeast evaluation
   const rivalHasOsmotic = hasColonyTrait(state, 'rival', 'osmotic_yeast');
   let playerBaseNetMoisture = 0;
+  let playerExistingDryDrain = 0;
   if (rivalHasOsmotic) {
     const playerIncome = calculateTurnIncomeForColony(
       state.hexes,
@@ -914,14 +915,14 @@ function generateYeastCandidates(
       getColonyMutations(state, 'player')
     );
     const playerUpkeep = getNextUpkeep(ctx.playerOwnedCount);
-    const existingDryDrain = getTotalDryMoistureDrainForColony(
+    playerExistingDryDrain = getTotalDryMoistureDrainForColony(
       state.hexes,
       state.yeastCells,
       'player',
       state.rival.traits
     );
     playerBaseNetMoisture =
-      playerIncome.moisture - playerUpkeep - existingDryDrain;
+      playerIncome.moisture - playerUpkeep - playerExistingDryDrain;
   }
 
   for (const hex of state.hexes.values()) {
@@ -1033,8 +1034,16 @@ function generateYeastCandidates(
         }
       }
 
-      if (addedDrain > 0) {
-        const netAfter = playerBaseNetMoisture - addedDrain;
+      const effectiveAddedDrain = Math.max(
+        0,
+        Math.min(
+          CONFIG.yeastDryDrainCapPerTurn,
+          playerExistingDryDrain + addedDrain
+        ) - playerExistingDryDrain
+      );
+
+      if (effectiveAddedDrain > 0) {
+        const netAfter = playerBaseNetMoisture - effectiveAddedDrain;
         if (netAfter < 0) {
           const turnsToZero =
             state.resources.moisture <= 0
@@ -1043,7 +1052,7 @@ function generateYeastCandidates(
           if (turnsToZero <= 8) {
             const dryValue =
               17 +
-              addedDrain * 2.4 +
+              effectiveAddedDrain * 2.4 +
               Math.max(0, 9 - turnsToZero) * 1.6;
             const score = dryValue - totalPlacementCostPenalty;
             if (score > 0) {
@@ -2143,10 +2152,10 @@ export function planRivalTurnActions(
 
   // At the start of the rival's turn plan (before other spending), check if an enzyme
   // unlocks or boosts at least 2 unowned food hexes within 2 hexes of rival territory
-  // while keeping at least 5 Sugar after paying.
+  // using Spores (keeping its Sugar for expansion).
   if (
     !current.isGameOver &&
-    current.rival.resources.sugar - CONFIG.enzymeCost >= 5
+    current.rival.resources.spores >= CONFIG.enzymeCost
   ) {
     const rivalHexes: HexTile[] = [];
     for (const h of current.hexes.values()) {
@@ -2182,7 +2191,7 @@ export function planRivalTurnActions(
           kind: 'buy_enzyme',
           tieKey: `enzyme:${enzyme}`,
           score: count,
-          sugarCost: CONFIG.enzymeCost,
+          sugarCost: 0,
         });
         if (count > bestCount) {
           bestCount = count;
@@ -2202,7 +2211,7 @@ export function planRivalTurnActions(
               kind: 'buy_enzyme',
               tieKey,
               score: bestCount,
-              sugarCost: CONFIG.enzymeCost,
+              sugarCost: 0,
             },
             considered: enzymeCandidates.map((c) => ({
               ...c,

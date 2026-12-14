@@ -699,10 +699,11 @@ export const CONFIG = {
   yeastLeechDiscount: 2,
   yeastLeechExtraDiscount: 1,
   yeastMaxStack: 3,
-  yeastDryDrain: 3,
+  yeastDryDrain: 1,
+  yeastDryDrainCapPerTurn: 4,
   yeastSpreadCost: 4,
   yeastUpkeepCost: 1,
-  yeastKillCost: 4,
+  yeastKillCost: 2,
   yeastSpreadTurns: 0,
   yeastMaxAlive: 3,
   yeastLeechFactor: 0.5,
@@ -1202,11 +1203,11 @@ export const CONFIG = {
       category: 'fermentation',
       name: 'Osmotic Yeast',
       effectText:
-        'Unlocks Dry yeast: every enemy hex touching it loses 3 Moisture per turn.',
+        'Unlocks Dry yeast: every enemy hex touching it loses 1 Moisture per turn (max 4 total).',
       shortText: 'Dry yeast drains water',
       detailLines: [
         'Unlocks Dry yeast',
-        'Enemy hexes touching it lose 3 Moisture a turn',
+        'Enemy hexes touching it lose 1 Moisture a turn (cap 4)',
       ],
       fact: 'Yeast full of sugar pulls water out of what it touches.',
       icon: 'DropletOff',
@@ -2755,7 +2756,7 @@ export function getBacteriaAttackCostForColony(
 }
 
 export function getYeastAttackCost(): number {
-  return CONFIG.attackCost;
+  return CONFIG.yeastKillCost;
 }
 
 export function getYeastAttackDamage(
@@ -2776,7 +2777,7 @@ export function getYeastAttackDamageForColony(
 export function getKillEnemyYeastCost(
   _traits: readonly TraitId[] = []
 ): number {
-  return CONFIG.attackCost;
+  return CONFIG.yeastKillCost;
 }
 
 export function getColonyYeastUpkeep(
@@ -2888,7 +2889,7 @@ export function getTotalDryMoistureDrainForColony(
     if (hex.owner !== victimColony) continue;
     total += getDryMoistureDrainForHex(yeastCells, victimColony, hex, enemyTraits);
   }
-  return total;
+  return Math.min(CONFIG.yeastDryDrainCapPerTurn, total);
 }
 
 export function getAttackerPressure(
@@ -3560,7 +3561,7 @@ export function canAttackEnemyYeastForColony(
   if (!isAdjacentToColony(state.hexes, cell, colony)) return false;
   const sugar =
     colony === 'player' ? state.resources.sugar : state.rival.resources.sugar;
-  return sugar >= CONFIG.attackCost;
+  return sugar >= getYeastAttackCost();
 }
 
 export function canAttackEnemyYeast(state: GameState, key: string): boolean {
@@ -4430,9 +4431,9 @@ export function canBuyEnzymeForColony(
   if (getEnzymesBoughtThisTurn(state, colony) >= CONFIG.enzymesPerTurn) {
     return false;
   }
-  const currentSugar =
-    colony === 'player' ? state.resources.sugar : state.rival.resources.sugar;
-  return currentSugar >= CONFIG.enzymeCost;
+  const currentSpores =
+    colony === 'player' ? state.resources.spores : state.rival.resources.spores;
+  return currentSpores >= CONFIG.enzymeCost;
 }
 
 export function canBuyEnzyme(state: GameState, enzyme: EnzymeId): boolean {
@@ -4457,7 +4458,7 @@ export function buyEnzymeForColony(
       enzymesBoughtThisTurn: boughtThisTurn + 1,
       resources: {
         ...state.resources,
-        sugar: state.resources.sugar - cost,
+        spores: state.resources.spores - cost,
       },
       lastEvent: `Released ${def.name}`,
     };
@@ -4472,7 +4473,7 @@ export function buyEnzymeForColony(
       enzymesBoughtThisTurn: boughtThisTurn + 1,
       resources: {
         ...state.rival.resources,
-        sugar: state.rival.resources.sugar - cost,
+        spores: state.rival.resources.spores - cost,
       },
     },
     lastEvent: `${rivalName} released ${def.name}`,

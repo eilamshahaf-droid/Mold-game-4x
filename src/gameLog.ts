@@ -651,7 +651,7 @@ export function buildRivalActionLogEntries(
     }
 
     const sporeCost =
-      type === 'trait' || type === 'mutation'
+      type === 'trait' || type === 'mutation' || type === 'enzyme'
         ? Math.max(0, prev.rival.resources.spores - next.rival.resources.spores)
         : 0;
     const moistureCost = Math.max(

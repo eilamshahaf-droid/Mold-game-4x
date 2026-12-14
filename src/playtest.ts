@@ -1101,7 +1101,7 @@ export function diffGameStatesForEvents(
     }
   }
 
-  // 2a. Enzymes bought (Digestion path)
+  // 2a. Enzymes bought (Core)
   const beforePlayerEnzymes = new Set(getColonyEnzymes(before, 'player'));
   for (const enz of getColonyEnzymes(after, 'player')) {
     if (!beforePlayerEnzymes.has(enz)) {
@@ -1113,7 +1113,7 @@ export function diffGameStatesForEvents(
         type: 'enzyme_bought',
         enzyme: enz,
         detail: enz,
-        costPaid: spent.sugar > 0 ? spent.sugar : CONFIG.enzymeCost,
+        costPaid: spent.spores > 0 ? spent.spores : CONFIG.enzymeCost,
         resourcesSpent: spent,
         ...(msSinceTurnStart !== undefined ? { msSinceTurnStart } : {}),
       });
@@ -1131,7 +1131,7 @@ export function diffGameStatesForEvents(
         type: 'enzyme_bought',
         enzyme: enz,
         detail: enz,
-        costPaid: spent.sugar > 0 ? spent.sugar : CONFIG.enzymeCost,
+        costPaid: spent.spores > 0 ? spent.spores : CONFIG.enzymeCost,
         resourcesSpent: spent,
         aiReasoning: attachReasoningOnce(),
       });

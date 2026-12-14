@@ -3112,9 +3112,9 @@ export default function App() {
         turn: current.turn,
         type: 'enzyme',
         detail: enzyme,
-        sugarCost: Math.max(0, current.resources.sugar - next.resources.sugar),
+        sugarCost: 0,
         moistureCost: 0,
-        sporeCost: 0,
+        sporeCost: Math.max(0, current.resources.spores - next.resources.spores),
       });
       setGameState(next);
     },
@@ -3839,13 +3839,13 @@ export default function App() {
     );
     if (!habitableForPlayer && selectedHex.owner === null) {
       if (selectedHex.terrain === 'butter_plains') {
-        return `Needs Lipase (${CONFIG.enzymeCost} Sugar)`;
+        return `Needs Lipase (${CONFIG.enzymeCost} Spores)`;
       }
       if (selectedHex.terrain === 'jam_sea') {
-        return `Needs Pectinase (${CONFIG.enzymeCost} Sugar)`;
+        return `Needs Pectinase (${CONFIG.enzymeCost} Spores)`;
       }
       if (selectedHex.terrain === 'salt_field') {
-        return `Needs Halotolerance (${CONFIG.enzymeCost} Sugar)`;
+        return `Needs Halotolerance (${CONFIG.enzymeCost} Spores)`;
       }
       if (selectedHex.terrain === 'burnt_lands') {
         return hasFireWaker(gameState.rival.mold)
@@ -4020,6 +4020,17 @@ export default function App() {
 
   const seedChanged = seedDraft.trim() !== String(gameState.seed);
   const netMoisture = turnIncome.moisture - nextUpkeep - playerDryDrain;
+  const turnsUntilZeroMoisture =
+    netMoisture < 0
+      ? gameState.resources.moisture <= 0
+        ? 1
+        : Math.ceil(gameState.resources.moisture / Math.abs(netMoisture))
+      : null;
+  const showDroughtSoonWarning =
+    !gameState.isDrought &&
+    !gameState.isGameOver &&
+    turnsUntilZeroMoisture !== null &&
+    turnsUntilZeroMoisture <= 3;
 
   // Contextual tutorial tips (only evaluate AFTER the 7-step guided tutorial finishes)
   useEffect(() => {
@@ -5098,11 +5109,13 @@ export default function App() {
 
               <div
                 ref={moistureRef}
-                className="flex flex-col sm:flex-row sm:items-baseline sm:gap-1.5 whitespace-nowrap"
+                className="flex flex-col sm:flex-row sm:items-baseline sm:gap-1.5"
               >
-                <span className="text-[10px] text-slate-400 sm:text-xs">Moisture</span>
+                <span className="text-[10px] text-slate-400 sm:text-xs whitespace-nowrap">
+                  Moisture
+                </span>
                 <span
-                  className={`font-mono font-semibold tabular-nums ${
+                  className={`font-mono font-semibold tabular-nums whitespace-nowrap ${
                     gameState.isDrought || netMoisture < 0
                       ? 'text-amber-300'
                       : 'text-sky-300'
@@ -5110,10 +5123,14 @@ export default function App() {
                 >
                   {gameState.resources.moisture}{' '}
                   <span className="font-normal text-slate-400">
-                    (+{turnIncome.moisture}/-{nextUpkeep}
-                    {playerDryDrain > 0 ? ` −${playerDryDrain} dry` : ''})
+                    (+{turnIncome.moisture}/-{nextUpkeep})
                   </span>
                 </span>
+                {playerDryDrain > 0 && (
+                  <span className="font-sans text-[10px] font-semibold leading-tight text-sky-400 sm:text-xs sm:whitespace-nowrap">
+                    −{playerDryDrain} Moisture/turn (Dry yeast)
+                  </span>
+                )}
               </div>
 
               <div className="flex flex-col sm:flex-row sm:items-baseline sm:gap-1.5 whitespace-nowrap">
@@ -5323,22 +5340,28 @@ export default function App() {
           );
         })()}
 
+        {/* Drought Soon Warning */}
+        {showDroughtSoonWarning && (
+          <div
+            role="status"
+            className="pointer-events-auto border-b border-amber-400/30 bg-amber-950/85 px-3 py-1 text-center text-xs font-medium text-amber-200 backdrop-blur-sm"
+          >
+            Drought soon: claims will cost double.
+          </div>
+        )}
+
         {/* DROUGHT Banner */}
         {gameState.isDrought && !gameState.isGameOver && (
           <div
             role="status"
-            className="pointer-events-auto border-b border-amber-400/35 bg-amber-950/92 px-3 py-1.5 text-center backdrop-blur-sm"
+            className="pointer-events-auto border-b border-amber-400/35 bg-amber-950/92 px-3 py-1.5 text-center text-xs font-medium text-amber-200 backdrop-blur-sm sm:text-sm"
           >
-            <span className="text-xs font-bold tracking-wider text-amber-200 sm:text-sm">
-              DROUGHT
+            <span className="font-bold text-amber-100">
+              Drought – claims cost double and you can lose hexes. Kill the dry yeast or build Dew Taps.
             </span>
-            <span className="mx-2 text-amber-400/60" aria-hidden="true">
-              ·
-            </span>
-            <span className="text-xs text-amber-200/90">
-              Claim costs doubled
-              {gameState.lastDroughtLostKey ? ' · 1 outer hex lost' : ''}
-            </span>
+            {gameState.lastDroughtLostKey && (
+              <span className="ml-2 text-amber-300/90">· 1 outer hex lost</span>
+            )}
           </div>
         )}
 

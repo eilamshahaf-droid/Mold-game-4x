@@ -401,19 +401,19 @@ export const FieldGuide: React.FC<FieldGuideProps> = ({
     if (terrain === 'butter_plains') {
       return {
         gives: formatYieldList(def.yield),
-        requirement: `Needs Lipase enzyme (${CONFIG.enzymeCost} Sugar)`,
+        requirement: `Needs Lipase enzyme (${CONFIG.enzymeCost} Spores)`,
       };
     }
     if (terrain === 'jam_sea') {
       return {
         gives: `${formatYieldList(CONFIG.glycerolJamSeaYield)} (unlocked)`,
-        requirement: `Needs Pectinase enzyme (${CONFIG.enzymeCost} Sugar)`,
+        requirement: `Needs Pectinase enzyme (${CONFIG.enzymeCost} Spores)`,
       };
     }
     if (terrain === 'salt_field') {
       return {
         gives: `${formatYieldList(CONFIG.saltPumpSaltFieldYield)} (unlocked)`,
-        requirement: `Needs Halotolerance enzyme (${CONFIG.enzymeCost} Sugar)`,
+        requirement: `Needs Halotolerance enzyme (${CONFIG.enzymeCost} Spores)`,
       };
     }
     if (terrain === 'burnt_lands') {
@@ -749,7 +749,7 @@ export const FieldGuide: React.FC<FieldGuideProps> = ({
               <div className="space-y-2 rounded-xl border border-white/10 bg-[#111622] p-4 text-sm leading-relaxed text-slate-300">
                 <p>
                   Start in <strong className="text-amber-300">Core</strong> (buy
-                  Amylase or any {CONFIG.enzymeCost}-Sugar Enzyme) to open the
+                  Amylase or any {CONFIG.enzymeCost}-Spore Enzyme) to open the
                   three win paths:
                 </p>
                 <ul className="space-y-1 text-xs text-slate-200">
@@ -847,8 +847,8 @@ export const FieldGuide: React.FC<FieldGuideProps> = ({
                                     Enzyme
                                   </span>
                                 </span>
-                                <span className="font-mono text-[11px] font-semibold text-yellow-200">
-                                  {CONFIG.enzymeCost} Sugar
+                                <span className="font-mono text-[11px] font-semibold text-amber-300">
+                                  {CONFIG.enzymeCost} Spores
                                 </span>
                               </div>
                               <p className="text-xs leading-snug text-slate-200">
@@ -913,10 +913,11 @@ export const FieldGuide: React.FC<FieldGuideProps> = ({
                     to 3).{' '}
                     <strong className="text-sky-300">Dry</strong> (Osmotic Yeast
                     trait) drains {CONFIG.yeastDryDrain} Moisture per adjacent
-                    enemy hex each turn. Every Yeast has {CONFIG.yeastMaxHp} HP:
-                    attack enemy Yeast touching your colony for{' '}
-                    {CONFIG.attackCost} Sugar (1 damage), or damage it with
-                    Brushes and Capitals ({CONFIG.brushDamage} damage/turn).
+                    enemy hex each turn (max {CONFIG.yeastDryDrainCapPerTurn}{' '}
+                    total). Every Yeast has {CONFIG.yeastMaxHp} HP: attack enemy
+                    Yeast touching your colony for {CONFIG.yeastKillCost} Sugar
+                    (1 damage), or damage it with Brushes and Capitals (
+                    {CONFIG.brushDamage} damage/turn).
                   </p>
                 </div>
               </div>
