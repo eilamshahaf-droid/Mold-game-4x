@@ -24,7 +24,9 @@ import {
   RivalState,
   TraitId,
   YeastCell,
+  YeastStrain,
   countColonyHexes,
+  getYeastMaxLifespan,
   hexKey,
 } from './rules';
 
@@ -405,6 +407,21 @@ export function deserializeGameState(raw: unknown): GameState | null {
               .map((t) => Math.floor(t)),
           }
         : {}),
+      ...(typeof h.lostToPlayerTurn === 'number' &&
+      Number.isFinite(h.lostToPlayerTurn)
+        ? { lostToPlayerTurn: Math.floor(h.lostToPlayerTurn) }
+        : {}),
+      ...(typeof h.conqueredByRivalTurn === 'number' &&
+      Number.isFinite(h.conqueredByRivalTurn)
+        ? { conqueredByRivalTurn: Math.floor(h.conqueredByRivalTurn) }
+        : {}),
+      ...(typeof h.biofilmDiedTurn === 'number' &&
+      Number.isFinite(h.biofilmDiedTurn)
+        ? { biofilmDiedTurn: Math.floor(h.biofilmDiedTurn) }
+        : {}),
+      ...(h.biofilmDiedBy === 'player' || h.biofilmDiedBy === 'rival'
+        ? { biofilmDiedBy: h.biofilmDiedBy }
+        : {}),
     });
   }
 
@@ -485,27 +502,44 @@ export function deserializeGameState(raw: unknown): GameState | null {
             typeof obj.r === 'number'
           );
         })
-        .map((y, idx) => ({
-          id: y.id as string,
-          owner: y.owner as ColonyId,
-          strain: y.strain === 'dry' ? ('dry' as const) : ('leech' as const),
-          q: y.q as number,
-          r: y.r as number,
-          key: typeof y.key === 'string' ? y.key : hexKey(y.q as number, y.r as number),
-          hp:
-            typeof y.hp === 'number' && Number.isFinite(y.hp)
-              ? Math.max(1, Math.floor(y.hp))
-              : CONFIG.yeastMaxHp,
-          maxHp:
-            typeof y.maxHp === 'number' && Number.isFinite(y.maxHp)
-              ? Math.max(1, Math.floor(y.maxHp))
-              : CONFIG.yeastMaxHp,
-          turnsLeft: 0,
-          createdSeq:
-            typeof y.createdSeq === 'number' && Number.isFinite(y.createdSeq)
-              ? Math.floor(y.createdSeq)
-              : idx + 1,
-        }))
+        .map((y, idx) => {
+          const strain: YeastStrain =
+            y.strain === 'biofilm'
+              ? 'biofilm'
+              : y.strain === 'dry'
+                ? 'dry'
+                : 'leech';
+          const turnsLeft =
+            typeof y.turnsLeft === 'number' &&
+            Number.isFinite(y.turnsLeft) &&
+            y.turnsLeft > 0
+              ? Math.floor(y.turnsLeft)
+              : getYeastMaxLifespan(strain);
+          return {
+            id: y.id as string,
+            owner: y.owner as ColonyId,
+            strain,
+            q: y.q as number,
+            r: y.r as number,
+            key:
+              typeof y.key === 'string'
+                ? y.key
+                : hexKey(y.q as number, y.r as number),
+            hp:
+              typeof y.hp === 'number' && Number.isFinite(y.hp)
+                ? Math.max(1, Math.floor(y.hp))
+                : CONFIG.yeastMaxHp,
+            maxHp:
+              typeof y.maxHp === 'number' && Number.isFinite(y.maxHp)
+                ? Math.max(1, Math.floor(y.maxHp))
+                : CONFIG.yeastMaxHp,
+            turnsLeft,
+            createdSeq:
+              typeof y.createdSeq === 'number' && Number.isFinite(y.createdSeq)
+                ? Math.floor(y.createdSeq)
+                : idx + 1,
+          };
+        })
     : [];
 
   const validReasons: readonly GameOverReason[] = [

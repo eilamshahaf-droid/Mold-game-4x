@@ -14,6 +14,7 @@ import {
   YeastCell,
   getDistrictYield,
   getTerrainYieldForColony,
+  getYeastMaxLifespan,
   hexDistance,
   hexKey,
   isHexLeechedByEnemy,
@@ -4365,9 +4366,9 @@ export function drawDistrictStructure(
 }
 
 /**
- * Draws a Yeast cell (Leech or Dry strain) as a soft 3D blob with an attached daughter bud,
- * grounded bottom-right shadow, subtle owner-colour collar, pulsing strain ring,
- * and a small crisp strain tag ABOVE ('L' for Leech, 'D' for Dry).
+ * Draws a Yeast cell (Leech, Biofilm, or legacy Dry strain) as a soft 3D blob with an attached daughter bud,
+ * grounded bottom-right shadow, subtle owner-colour collar, strain ring (or shiny hex film ring for Biofilm,
+ * blinking on its last turn), strain tag ABOVE ('L', 'B', or 'D'), HP pips, and remaining-turn dots underneath.
  */
 export function drawYeastCell(
   ctx: CanvasRenderingContext2D,
@@ -4378,27 +4379,117 @@ export function drawYeastCell(
   ownerMold: MoldId,
   now: number,
   prefersReducedMotion: boolean,
-  ownerTraits: readonly TraitId[] = []
+  ownerTraits: readonly TraitId[] = [],
+  isBlocked: boolean = false
 ): void {
   const ownerColor = CONFIG.molds[ownerMold].color;
   const isDry = cell.strain === 'dry';
+  const isBiofilm = cell.strain === 'biofilm';
   const hasDimorphic = ownerTraits.includes('dimorphic_switch');
   const hasKiller = ownerTraits.includes('killer_yeast');
+  const maxTurns = getYeastMaxLifespan(cell.strain);
+  const turnsLeft =
+    typeof cell.turnsLeft === 'number' && cell.turnsLeft > 0
+      ? Math.min(maxTurns, Math.round(cell.turnsLeft))
+      : maxTurns;
+  const isBiofilmLastTurn = isBiofilm && turnsLeft === 1;
 
   const bob = prefersReducedMotion
     ? 0
     : Math.sin(now * 0.0036 + cell.q * 1.7 + cell.r * 2.3) * 1.2;
 
   const mainX = cx;
-  const mainY = cy + size * 0.03 + bob;
-  const rx = size * 0.31;
-  const ry = size * 0.26;
+  const mainY = cy + size * 0.01 + bob;
+  const rx = size * 0.30;
+  const ry = size * 0.25;
 
   const budX = mainX + rx * 0.84;
   const budY = mainY - ry * 0.66;
-  const budR = size * 0.14;
+  const budR = size * 0.135;
 
   ctx.save();
+
+  // Biofilm: shiny translucent film ring spanning the hex (blinks in its last turn)
+  if (isBiofilm) {
+    const blinkFactor = isBiofilmLastTurn
+      ? prefersReducedMotion
+        ? 0.55
+        : 0.2 + 0.8 * (0.5 + 0.5 * Math.sin(now * 0.013))
+      : 1;
+    const shimmerAngle = prefersReducedMotion ? 0.6 : (now * 0.0014) % (Math.PI * 2);
+    const filmR = size * 0.82;
+
+    ctx.save();
+    ctx.globalAlpha = blinkFactor;
+
+    // Subtle glassy film wash inside the hex
+    const filmWash = ctx.createRadialGradient(
+      cx - size * 0.24,
+      cy - size * 0.24,
+      size * 0.08,
+      cx,
+      cy,
+      filmR
+    );
+    filmWash.addColorStop(0, 'rgba(255, 255, 255, 0.20)');
+    filmWash.addColorStop(0.55, 'rgba(45, 212, 191, 0.12)');
+    filmWash.addColorStop(1, 'rgba(153, 246, 228, 0.28)');
+    ctx.beginPath();
+    for (let i = 0; i < 6; i++) {
+      const px = cx + UNIT_CORNERS[i].x * filmR;
+      const py = cy + UNIT_CORNERS[i].y * filmR;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fillStyle = filmWash;
+    ctx.fill();
+
+    // Outer dark grounding border for contrast on bright terrains
+    ctx.strokeStyle = 'rgba(10, 14, 22, 0.72)';
+    ctx.lineWidth = Math.max(4.4, size * 0.135);
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+
+    // Shiny iridescent biofilm ring
+    const ringGrad = ctx.createLinearGradient(
+      cx + Math.cos(shimmerAngle) * filmR,
+      cy + Math.sin(shimmerAngle) * filmR,
+      cx - Math.cos(shimmerAngle) * filmR,
+      cy - Math.sin(shimmerAngle) * filmR
+    );
+    if (isBiofilmLastTurn) {
+      ringGrad.addColorStop(0, '#fef08a');
+      ringGrad.addColorStop(0.35, '#ffffff');
+      ringGrad.addColorStop(0.7, '#2dd4bf');
+      ringGrad.addColorStop(1, '#fbbf24');
+    } else {
+      ringGrad.addColorStop(0, '#ffffff');
+      ringGrad.addColorStop(0.28, '#99f6e4');
+      ringGrad.addColorStop(0.6, '#2dd4bf');
+      ringGrad.addColorStop(0.85, '#e0f2fe');
+      ringGrad.addColorStop(1, '#ffffff');
+    }
+    ctx.strokeStyle = ringGrad;
+    ctx.lineWidth = Math.max(2.6, size * 0.082);
+    ctx.stroke();
+
+    // Crisp inner specular sheen highlight arc
+    const innerR = size * 0.73;
+    ctx.beginPath();
+    for (let i = 0; i < 6; i++) {
+      const px = cx + UNIT_CORNERS[i].x * innerR;
+      const py = cy + UNIT_CORNERS[i].y * innerR;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+    ctx.lineWidth = 1.0;
+    ctx.stroke();
+
+    ctx.restore();
+  }
 
   // Bottom-right directional cast shadow + soft contact shadow underneath
   ctx.fillStyle = 'rgba(8, 6, 8, 0.44)';
@@ -4430,14 +4521,24 @@ export function drawYeastCell(
     ctx.quadraticCurveTo(ctrlX, ctrlY, tx, ty);
     ctx.stroke();
 
-    ctx.strokeStyle = isDry ? '#e0f2fe' : '#fef3c7';
+    ctx.strokeStyle = isBiofilm ? '#ccfbf1' : isDry ? '#e0f2fe' : '#fef3c7';
     ctx.lineWidth = Math.max(2.0, size * 0.062);
     ctx.stroke();
   }
 
-  // Strain pulsing ring (red for Leech, icy sky-blue for Dry)
+  // Strain pulsing ring (red for Leech, teal for Biofilm, icy sky-blue for legacy Dry; dashed & muted if blocked)
   const ringPulse = prefersReducedMotion ? 1 : 0.94 + 0.06 * Math.sin(now * 0.006);
-  ctx.strokeStyle = isDry ? CONFIG.colors.yeastDryRing : CONFIG.colors.yeastLeechRing;
+  ctx.save();
+  if (isBlocked) {
+    ctx.setLineDash([4, 3]);
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.75)';
+  } else {
+    ctx.strokeStyle = isBiofilm
+      ? CONFIG.colors.yeastBiofilmRing
+      : isDry
+        ? CONFIG.colors.yeastDryRing
+        : CONFIG.colors.yeastLeechRing;
+  }
   ctx.lineWidth = Math.max(1.8, size * 0.056);
   ctx.beginPath();
   ctx.ellipse(
@@ -4450,6 +4551,7 @@ export function drawYeastCell(
     Math.PI * 2
   );
   ctx.stroke();
+  ctx.restore();
 
   // Subtle dark + owner-colour outline so ownership is unmistakable on every terrain
   ctx.strokeStyle = 'rgba(11, 13, 18, 0.82)';
@@ -4470,7 +4572,7 @@ export function drawYeastCell(
   ctx.arc(budX, budY, budR, 0, Math.PI * 2);
   ctx.stroke();
 
-  // Soft 3D main blob (warm cream for Leech, pale crystalline frost for Dry)
+  // Soft 3D main blob (warm cream for Leech, pearlescent teal for Biofilm, pale frost for Dry)
   const mainGrad = ctx.createRadialGradient(
     mainX - rx * 0.34,
     mainY - ry * 0.36,
@@ -4479,7 +4581,12 @@ export function drawYeastCell(
     mainY + ry * 0.24,
     rx * 1.18
   );
-  if (isDry) {
+  if (isBiofilm) {
+    mainGrad.addColorStop(0, '#ffffff');
+    mainGrad.addColorStop(0.45, CONFIG.colors.yeastBiofilmFill);
+    mainGrad.addColorStop(0.84, '#5eead4');
+    mainGrad.addColorStop(1, '#0f766e');
+  } else if (isDry) {
     mainGrad.addColorStop(0, '#ffffff');
     mainGrad.addColorStop(0.45, '#e0f2fe');
     mainGrad.addColorStop(0.84, '#bae6fd');
@@ -4534,7 +4641,11 @@ export function drawYeastCell(
     budY + budR * 0.2,
     budR * 1.08
   );
-  if (isDry) {
+  if (isBiofilm) {
+    budGrad.addColorStop(0, '#ffffff');
+    budGrad.addColorStop(0.55, '#ccfbf1');
+    budGrad.addColorStop(1, '#2dd4bf');
+  } else if (isDry) {
     budGrad.addColorStop(0, '#ffffff');
     budGrad.addColorStop(0.55, '#e0f2fe');
     budGrad.addColorStop(1, '#7dd3fc');
@@ -4553,16 +4664,22 @@ export function drawYeastCell(
   ctx.arc(budX - budR * 0.3, budY - budR * 0.3, budR * 0.28, 0, Math.PI * 2);
   ctx.fill();
 
-  // Small crisp strain tag ABOVE the yeast cell ('L' = Leech, 'D' = Dry)
-  const tagText = isDry ? 'D' : 'L';
-  const tagY = mainY - ry - size * 0.18;
+  // Small crisp strain tag ABOVE the yeast cell ('L' = Leech, 'B' = Biofilm, 'D' = Dry)
+  const tagText = isBiofilm ? 'B' : isDry ? 'D' : 'L';
+  const tagY = mainY - ry - size * 0.17;
   const tagW = size * 0.34;
-  const tagH = size * 0.25;
+  const tagH = size * 0.24;
   const tagR = tagH * 0.45;
   const tagX = mainX - tagW * 0.5;
 
   ctx.fillStyle = 'rgba(12, 13, 18, 0.9)';
-  ctx.strokeStyle = isDry ? CONFIG.colors.yeastDryRing : CONFIG.colors.yeastLeechRing;
+  ctx.strokeStyle = isBlocked
+    ? '#94a3b8'
+    : isBiofilm
+      ? CONFIG.colors.yeastBiofilmRing
+      : isDry
+        ? CONFIG.colors.yeastDryRing
+        : CONFIG.colors.yeastLeechRing;
   ctx.lineWidth = 1.2;
   ctx.beginPath();
   ctx.moveTo(tagX + tagR, tagY - tagH * 0.5);
@@ -4578,11 +4695,27 @@ export function drawYeastCell(
   ctx.fill();
   ctx.stroke();
 
-  ctx.font = `800 ${Math.round(size * 0.22)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+  ctx.font = `800 ${Math.round(size * 0.21)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillStyle = isDry ? '#bae6fd' : '#fef6d8';
+  ctx.fillStyle = isBlocked
+    ? '#cbd5e1'
+    : isBiofilm
+      ? '#99f6e4'
+      : isDry
+        ? '#bae6fd'
+        : '#fef6d8';
   ctx.fillText(tagText, mainX, tagY + 0.4);
+
+  // Blocked slash across Leech tag so blocked state is immediately legible
+  if (isBlocked) {
+    ctx.strokeStyle = '#f87171';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(tagX + 3, tagY + tagH * 0.42);
+    ctx.lineTo(tagX + tagW - 3, tagY - tagH * 0.42);
+    ctx.stroke();
+  }
 
   // Show HP pips underneath the yeast cell (matching swarms)
   const yeastHp = typeof cell.hp === 'number' ? cell.hp : CONFIG.yeastMaxHp;
@@ -4591,14 +4724,63 @@ export function drawYeastCell(
   drawHpPips(
     ctx,
     mainX,
-    mainY + ry + size * 0.2,
+    mainY + ry + size * 0.17,
     yeastHp,
     yeastMaxHp,
-    isDry ? CONFIG.colors.yeastDryRing : CONFIG.colors.yeastFill,
+    isBiofilm
+      ? CONFIG.colors.yeastBiofilmRing
+      : isDry
+        ? CONFIG.colors.yeastDryRing
+        : CONFIG.colors.yeastFill,
+    size
+  );
+
+  // Show remaining turns as small dots right beneath the HP pips
+  drawYeastTurnDots(
+    ctx,
+    mainX,
+    mainY + ry + size * 0.34,
+    turnsLeft,
+    maxTurns,
+    isBiofilmLastTurn
+      ? '#fde047'
+      : isBiofilm
+        ? '#99f6e4'
+        : isDry
+          ? '#bae6fd'
+          : '#fde68a',
     size
   );
 
   ctx.restore();
+}
+
+function drawYeastTurnDots(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  turnsLeft: number,
+  maxTurns: number,
+  dotColor: string,
+  size: number
+): void {
+  const count = Math.max(1, maxTurns);
+  const dotR = Math.max(1.8, size * 0.056);
+  const spacing = dotR * 2.9;
+  const startX = cx - ((count - 1) * spacing) / 2;
+
+  for (let i = 0; i < count; i++) {
+    const px = startX + i * spacing;
+    ctx.beginPath();
+    ctx.arc(px, cy, dotR + 1.0, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(11, 13, 18, 0.88)';
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(px, cy, dotR, 0, Math.PI * 2);
+    ctx.fillStyle = i < turnsLeft ? dotColor : 'rgba(148, 163, 184, 0.25)';
+    ctx.fill();
+  }
 }
 
 function drawHpPips(
@@ -4610,8 +4792,8 @@ function drawHpPips(
   pipColor: string,
   size: number
 ): void {
-  const pipR = size * 0.085;
-  const spacing = pipR * 2.6;
+  const pipR = size * 0.08;
+  const spacing = pipR * 2.55;
   const startX = cx - ((maxHp - 1) * spacing) / 2;
 
   for (let i = 0; i < maxHp; i++) {
@@ -5049,7 +5231,11 @@ export function updateAndDrawSporeParticles(
       hexSpore += getDistrictYield(hex.district, hex.terrain, traits).spores;
     }
     if (isHexLeechedByEnemy(yeastCells, hex.owner, hex)) {
-      hexSpore = Math.floor(hexSpore * CONFIG.yeastLeechFactor);
+      const enemyTraits = isPlayer ? rivalTraits : playerTraits;
+      const factor = enemyTraits.includes('osmotic_yeast')
+        ? CONFIG.yeastStrongLeechFactor
+        : CONFIG.yeastLeechFactor;
+      hexSpore = Math.floor(hexSpore * factor);
     }
     sporeYield += hexSpore;
 

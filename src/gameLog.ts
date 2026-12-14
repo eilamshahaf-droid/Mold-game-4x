@@ -525,6 +525,7 @@ function buildColonySnapshot(
   const mold = isPlayer ? state.playerMold : state.rival.mold;
   const enzymes = (isPlayer ? state.enzymes : state.rival.enzymes) ?? [];
   const mutations = getColonyMutations(state, colony);
+  const enemyTraits = isPlayer ? state.rival.traits : state.playerTraits;
   const income = calculateTurnIncomeForColony(
     state.hexes,
     colony,
@@ -532,7 +533,8 @@ function buildColonySnapshot(
     mold,
     state.yeastCells,
     enzymes,
-    mutations
+    mutations,
+    enemyTraits
   );
 
   return {

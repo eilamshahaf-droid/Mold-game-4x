@@ -564,45 +564,50 @@ export const HowToPlayGuide: React.FC<HowToPlayGuideProps> = ({
             <MiniHexDiagram
               hexes={[
                 { q: -1, r: 0, kind: 'you' },
-                { q: 0, r: 0, kind: 'you', yeast: true },
+                { q: 0, r: 0, kind: 'you' },
                 { q: 0, r: -1, kind: 'you' },
-                { q: 1, r: 0, kind: 'rival', target: true },
+                { q: 1, r: 0, kind: 'rival', yeast: true, target: true },
                 { q: 1, r: -1, kind: 'rival', target: true },
                 { q: 0, r: 1, kind: 'rival', target: true },
                 { q: 2, r: 0, kind: 'rival' },
               ]}
-              caption="Leech weakens borders (stacks up to 3) · Dry drains Moisture"
+              caption="Leech attacks enemy hexes (4 turns) · Biofilm shields your hex (3 turns)"
             />
             <p className="text-sm leading-relaxed text-slate-300">
-              Tap <strong className="text-[#f3e2b3]">YEAST</strong>, pick a
-              strain, then tap one of your border hexes touching the rival.
+              Tap <strong className="text-[#f3e2b3]">YEAST</strong> and choose{' '}
+              <strong className="text-rose-300">Leech (attack)</strong> or{' '}
+              <strong className="text-teal-300">Biofilm (defend)</strong>.
             </p>
             <ul className="space-y-1 text-xs leading-relaxed text-slate-200">
               <li>
-                • Costs{' '}
-                <strong className="font-mono text-amber-200">
-                  {CONFIG.yeastSpreadCost} Sugar
-                </strong>{' '}
-                to place and{' '}
+                • <strong className="text-amber-200">Free to place</strong> (0
+                Sugar), costs{' '}
                 <strong className="font-mono text-amber-200">
                   {CONFIG.yeastUpkeepCost} Sugar/turn
                 </strong>{' '}
-                upkeep (max {CONFIG.yeastMaxAlive} alive, 1 new/turn).
+                upkeep (oldest starves if unpaid; max {CONFIG.yeastMaxAlive}{' '}
+                alive, 1 new/turn).
               </li>
               <li>
-                • <strong className="text-rose-300">Leech:</strong> halves
-                adjacent enemy yields and gives −2/−3/−4 conquest margin (stacks
-                up to 3).
+                • <strong className="text-rose-300">Leech (attack):</strong>{' '}
+                placed on an enemy border hex; lives {CONFIG.yeastLeechLifespan}{' '}
+                turns, halves adjacent enemy yields (¼ with Osmotic Yeast), and
+                gives −2/−3/−4 conquest margin. Removed if you take its hex.
               </li>
               <li>
-                • <strong className="text-sky-300">Dry</strong> (unlocked by
-                Osmotic Yeast): drains {CONFIG.yeastDryDrain} Moisture per
-                adjacent enemy hex each turn (max {CONFIG.yeastDryDrainCapPerTurn}{' '}
-                Moisture/turn total).
+                • <strong className="text-teal-300">Biofilm (defend):</strong>{' '}
+                placed on your own non-Capital border hex; blocks conquest for{' '}
+                {CONFIG.yeastBiofilmLifespan} turns and dies at the end of your
+                turn so the enemy always gets an open turn.
+              </li>
+              <li>
+                • <strong className="text-slate-100">Blocking:</strong> a Leech
+                touching an enemy yeast has no effect and loses 1 extra turn of
+                life each turn. Biofilm is not weakened by touching.
               </li>
               <li>
                 • Every Yeast has {CONFIG.yeastMaxHp} HP: attack an enemy Yeast
-                touching your colony for{' '}
+                for{' '}
                 <strong className="font-mono text-white">
                   {CONFIG.yeastKillCost} Sugar
                 </strong>{' '}
@@ -610,6 +615,9 @@ export const HowToPlayGuide: React.FC<HowToPlayGuideProps> = ({
                 dmg/turn).
               </li>
             </ul>
+            <p className="text-[11px] italic text-teal-200/85">
+              Yeasts build a sticky biofilm that shields them, then break it up and spread.
+            </p>
           </>
         );
 

@@ -89,7 +89,7 @@ export const TUTORIAL_TIPS: readonly TutorialTipDef[] = [
   {
     id: 11,
     title: 'Spread Yeast',
-    text: `Spread Yeast on your border (${CONFIG.yeastSpreadCost} Sugar, ${CONFIG.yeastUpkeepCost} Sugar/turn upkeep, max ${CONFIG.yeastMaxAlive}). Leech weakens enemy borders (stacks up to 3); Dry drains enemy Moisture.`,
+    text: `Place Yeast for free (${CONFIG.yeastUpkeepCost} Sugar/turn upkeep, max ${CONFIG.yeastMaxAlive}). Leech attacks enemy borders for ${CONFIG.yeastLeechLifespan} turns; Biofilm shields your border hex for ${CONFIG.yeastBiofilmLifespan} turns.`,
   },
 ];
 

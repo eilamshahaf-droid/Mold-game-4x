@@ -355,37 +355,28 @@ export const TraitDiagram: React.FC<TraitDiagramProps> = ({
         );
 
       case 'osmotic_yeast':
-        // Enemy hex with a dry yeast circle next to it, a water drop with "−3"
+        // Enemy hex with a Leech yeast circle next to it and "¼" yield label
         return (
           <>
-            <MiniHex cx={32} cy={48} r={13} stroke={ENEMY_COLOR} fill={ENEMY_COLOR} fillOpacity={0.2} />
+            <MiniHex cx={32} cy={48} r={14} stroke={ENEMY_COLOR} fill={ENEMY_COLOR} fillOpacity={0.2} />
             <circle
               cx={56}
               cy={48}
-              r={7}
-              fill={DRY_YEAST_COLOR}
-              fillOpacity={0.22}
-              stroke={DRY_YEAST_COLOR}
+              r={7.5}
+              fill={YEAST_COLOR}
+              fillOpacity={0.28}
+              stroke={ENEMY_COLOR}
               strokeWidth={SW}
-            />
-            {/* Water drop */}
-            <path
-              d="M80 30 C80 30 72 41 72 46.5 C72 51 75.6 54.5 80 54.5 C84.4 54.5 88 51 88 46.5 C88 41 80 30 80 30 Z"
-              fill={DRY_YEAST_COLOR}
-              fillOpacity={0.22}
-              stroke={DRY_YEAST_COLOR}
-              strokeWidth={SW}
-              strokeLinejoin="round"
             />
             <text
-              x={80}
-              y={71}
+              x={81}
+              y={53}
               textAnchor="middle"
-              fill="#f8fafc"
-              fontSize="11"
-              fontWeight="700"
+              fill={color}
+              fontSize="16"
+              fontWeight="800"
             >
-              −3
+              ¼
             </text>
           </>
         );

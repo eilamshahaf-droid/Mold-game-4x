@@ -31,8 +31,10 @@ import {
   getTraitCurrentCost,
   hexDistance,
   isColonyOverextended,
+  isHexExemptFromWorn,
   isHexLeechedByEnemy,
   isTraitHalfPrice,
+  isYeastBlocked,
 } from './rules';
 import type {
   RivalActionDecisionRecord,
@@ -129,6 +131,7 @@ export interface PlaytestColonyTurnSnapshot {
   yeastByStrain: {
     leech: number;
     dry: number;
+    biofilm?: number;
   };
   yeastUpkeepPaid: number;
   yeastStarved: number;
@@ -166,6 +169,10 @@ export type PlaytestEventType =
   | 'yeast_attacked'
   | 'yeast_killed'
   | 'yeast_starved'
+  | 'yeast_expired'
+  | 'yeast_blocked'
+  | 'biofilm_placed'
+  | 'biofilm_broken'
   | 'conquest_blocked'
   | 'attack'
   | 'hex_lost'
@@ -767,6 +774,7 @@ function buildColonySnapshot(
   const enzymes = getColonyEnzymes(state, colony);
   const mutations = getColonyMutations(state, colony);
   const mold = isPlayer ? state.playerMold : state.rival.mold;
+  const enemyTraits = isPlayer ? state.rival.traits : state.playerTraits;
   const income = calculateTurnIncomeForColony(
     state.hexes,
     colony,
@@ -774,7 +782,8 @@ function buildColonySnapshot(
     mold,
     state.yeastCells,
     enzymes,
-    mutations
+    mutations,
+    enemyTraits
   );
 
   const yeastMetrics = isPlayer
@@ -917,7 +926,9 @@ export function diffGameStatesForEvents(
           attackerTraits,
           defenderTraits
         ).pressure;
-        const worn = getHexWornLevel(beforeHex, turn);
+        const worn = isHexExemptFromWorn(before, beforeHex)
+          ? 0
+          : getHexWornLevel(beforeHex, turn);
         events.push({
           turn,
           side: attacker,
@@ -948,7 +959,9 @@ export function diffGameStatesForEvents(
           beforeHex.damagedTurn !== afterHex.damagedTurn)
       ) {
         const attacker = afterHex.damagedBy;
-        const worn = getHexWornLevel(beforeHex, turn);
+        const worn = isHexExemptFromWorn(before, beforeHex)
+          ? 0
+          : getHexWornLevel(beforeHex, turn);
         events.push({
           turn,
           side: attacker,
@@ -1225,13 +1238,17 @@ export function diffGameStatesForEvents(
     primaryActionEmitted = true;
   }
 
-  // 3. Yeast placed, killed, or starved
+  // 3. Yeast placed, blocked, expired, killed, or starved
   const beforeYeastById = new Map(before.yeastCells.map((y) => [y.id, y]));
   const afterYeastById = new Map(after.yeastCells.map((y) => [y.id, y]));
+  let placedNewYeast = false;
 
   for (const y of after.yeastCells) {
     if (!beforeYeastById.has(y.id)) {
+      placedNewYeast = true;
       const tile = after.hexes.get(y.key);
+      const spent = spentFor(y.owner);
+      const reasoning = y.owner === 'rival' ? attachReasoningOnce() : undefined;
       events.push({
         turn,
         side: y.owner,
@@ -1240,15 +1257,81 @@ export function diffGameStatesForEvents(
         strain: y.strain,
         detail: y.strain,
         terrain: tile?.terrain,
-        resourcesSpent: spentFor(y.owner),
+        resourcesSpent: spent,
         ...(y.owner === 'player' && msSinceTurnStart !== undefined
           ? { msSinceTurnStart }
           : {}),
-        ...(y.owner === 'rival' ? { aiReasoning: attachReasoningOnce() } : {}),
+        ...(reasoning ? { aiReasoning: reasoning } : {}),
       });
+      if (y.strain === 'biofilm') {
+        events.push({
+          turn,
+          side: y.owner,
+          type: 'biofilm_placed',
+          key: y.key,
+          strain: 'biofilm',
+          detail: 'biofilm',
+          terrain: tile?.terrain,
+          resourcesSpent: spent,
+          ...(y.owner === 'player' && msSinceTurnStart !== undefined
+            ? { msSinceTurnStart }
+            : {}),
+        });
+      }
       primaryActionEmitted = true;
     }
   }
+
+  // Emit yeast_blocked when start-of-turn ticked a blocked Leech or a new yeast immediately blocked one
+  const emittedBlocked = new Set<string>();
+  const blockedTickEntries =
+    after.lastBlockedYeast !== before.lastBlockedYeast
+      ? (after.lastBlockedYeast ?? [])
+      : [];
+  for (const entry of blockedTickEntries) {
+    const dedup = `${entry.owner}:${entry.key}`;
+    if (emittedBlocked.has(dedup)) continue;
+    emittedBlocked.add(dedup);
+    const tile = after.hexes.get(entry.key) ?? before.hexes.get(entry.key);
+    events.push({
+      turn,
+      side: entry.owner,
+      type: 'yeast_blocked',
+      key: entry.key,
+      strain: entry.strain,
+      detail: 'blocked',
+      terrain: tile?.terrain,
+      resourcesSpent: zeroSpent,
+    });
+  }
+  if (placedNewYeast) {
+    for (const cell of after.yeastCells) {
+      if (cell.strain !== 'leech') continue;
+      if (!isYeastBlocked(after.yeastCells, cell)) continue;
+      const prevCell = beforeYeastById.get(cell.id);
+      if (prevCell && isYeastBlocked(before.yeastCells, prevCell)) continue;
+      const dedup = `${cell.owner}:${cell.key}`;
+      if (emittedBlocked.has(dedup)) continue;
+      emittedBlocked.add(dedup);
+      const tile = after.hexes.get(cell.key);
+      events.push({
+        turn,
+        side: cell.owner,
+        type: 'yeast_blocked',
+        key: cell.key,
+        strain: 'leech',
+        detail: 'blocked',
+        terrain: tile?.terrain,
+        resourcesSpent: zeroSpent,
+      });
+    }
+  }
+
+  const expiredYeastEntries =
+    after.lastExpiredYeast !== before.lastExpiredYeast
+      ? (after.lastExpiredYeast ?? [])
+      : [];
+  const remainingExpired = [...expiredYeastEntries];
 
   const playerStarvedKeys =
     after.playerYeastTurnMetrics !== before.playerYeastTurnMetrics
@@ -1297,6 +1380,26 @@ export function diffGameStatesForEvents(
     if (afterYeastById.has(id)) continue;
     const tile = after.hexes.get(by.key);
     const beforeTile = before.hexes.get(by.key);
+
+    // Check expiration FIRST so Biofilms expiring at end of turn aren't misclassified as rival attacks
+    const expIdx = remainingExpired.findIndex(
+      (e) => e.key === by.key && e.owner === by.owner && e.strain === by.strain
+    );
+    if (expIdx >= 0) {
+      remainingExpired.splice(expIdx, 1);
+      events.push({
+        turn,
+        side: by.owner,
+        type: 'yeast_expired',
+        key: by.key,
+        strain: by.strain,
+        detail: by.strain,
+        terrain: tile?.terrain,
+        resourcesSpent: zeroSpent,
+      });
+      continue;
+    }
+
     const wasStarved =
       (by.owner === 'player' && playerStarvedKeys.has(by.key)) ||
       (by.owner === 'rival' && rivalStarvedKeys.has(by.key));
@@ -1324,6 +1427,20 @@ export function diffGameStatesForEvents(
         terrain: tile?.terrain,
         resourcesSpent: zeroSpent,
       });
+      if (by.strain === 'biofilm') {
+        events.push({
+          turn,
+          side: by.owner,
+          type: 'biofilm_broken',
+          by: by.owner,
+          how: 'starved',
+          key: by.key,
+          strain: 'biofilm',
+          detail: 'starved',
+          terrain: tile?.terrain,
+          resourcesSpent: zeroSpent,
+        });
+      }
       continue;
     }
 
@@ -1341,6 +1458,20 @@ export function diffGameStatesForEvents(
         terrain: tile?.terrain,
         resourcesSpent: zeroSpent,
       });
+      if (by.strain === 'biofilm') {
+        events.push({
+          turn,
+          side: killerSide,
+          type: 'biofilm_broken',
+          by: killerSide,
+          how: 'brush',
+          key: by.key,
+          strain: 'biofilm',
+          detail: 'brush',
+          terrain: tile?.terrain,
+          resourcesSpent: zeroSpent,
+        });
+      }
       continue;
     }
 
@@ -1358,6 +1489,20 @@ export function diffGameStatesForEvents(
         terrain: tile.terrain,
         resourcesSpent: zeroSpent,
       });
+      if (by.strain === 'biofilm') {
+        events.push({
+          turn,
+          side: tile.owner ?? (actorSide ?? 'bacteria'),
+          type: 'biofilm_broken',
+          by: 'conquest',
+          how: 'conquest',
+          key: by.key,
+          strain: 'biofilm',
+          detail: 'conquest',
+          terrain: tile.terrain,
+          resourcesSpent: zeroSpent,
+        });
+      }
       continue;
     }
 
@@ -1393,6 +1538,20 @@ export function diffGameStatesForEvents(
         terrain: tile?.terrain,
         resourcesSpent: zeroSpent,
       });
+      if (by.strain === 'biofilm') {
+        events.push({
+          turn,
+          side: actorSide,
+          type: 'biofilm_broken',
+          by: actorSide,
+          how: 'attack',
+          key: by.key,
+          strain: 'biofilm',
+          detail: 'attack',
+          terrain: tile?.terrain,
+          resourcesSpent: zeroSpent,
+        });
+      }
       primaryActionEmitted = true;
     }
   }

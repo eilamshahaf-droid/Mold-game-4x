@@ -268,7 +268,7 @@ const UnitArtCanvas: React.FC<{
         key: '0,0',
         hp: CONFIG.yeastMaxHp,
         maxHp: CONFIG.yeastMaxHp,
-        turnsLeft: 0,
+        turnsLeft: CONFIG.yeastLeechLifespan,
         createdSeq: 1,
       };
       drawYeastCell(
@@ -905,19 +905,25 @@ export const FieldGuide: React.FC<FieldGuideProps> = ({
                 <div className="min-w-0 flex-1">
                   <h3 className="text-base font-bold text-white">Yeast</h3>
                   <p className="mt-1.5 text-sm leading-relaxed text-slate-300">
-                    Place Yeast on your border ({CONFIG.yeastSpreadCost} Sugar,{' '}
-                    {CONFIG.yeastUpkeepCost} Sugar/turn upkeep, max{' '}
-                    {CONFIG.yeastMaxAlive} alive, or 4 with Dimorphic Switch).{' '}
-                    <strong className="text-rose-300">Leech</strong> halves
-                    enemy yields and reduces conquest margin by 2/3/4 (stacks up
-                    to 3).{' '}
-                    <strong className="text-sky-300">Dry</strong> (Osmotic Yeast
-                    trait) drains {CONFIG.yeastDryDrain} Moisture per adjacent
-                    enemy hex each turn (max {CONFIG.yeastDryDrainCapPerTurn}{' '}
-                    total). Every Yeast has {CONFIG.yeastMaxHp} HP: attack enemy
-                    Yeast touching your colony for {CONFIG.yeastKillCost} Sugar
-                    (1 damage), or damage it with Brushes and Capitals (
-                    {CONFIG.brushDamage} damage/turn).
+                    Free to place (0 Sugar),{' '}
+                    {CONFIG.yeastUpkeepCost} Sugar/turn upkeep (oldest starves
+                    if unpaid; max {CONFIG.yeastMaxAlive} alive, or 4 with
+                    Dimorphic Switch, 1 new/turn).{' '}
+                    <strong className="text-rose-300">Leech (attack)</strong>{' '}
+                    sits on an enemy border hex for {CONFIG.yeastLeechLifespan}{' '}
+                    turns, cuts adjacent enemy yields in half (¼ with Osmotic
+                    Yeast), and reduces conquest margin by 2/3/4.{' '}
+                    <strong className="text-teal-300">Biofilm (defend)</strong>{' '}
+                    sits on your own non-Capital border hex for{' '}
+                    {CONFIG.yeastBiofilmLifespan} turns, blocking conquest until
+                    it expires at the end of your turn. A Leech touching an
+                    enemy yeast has no effect and loses 1 extra turn each turn;
+                    Biofilm is not weakened. Every Yeast has {CONFIG.yeastMaxHp}{' '}
+                    HP: attack for {CONFIG.yeastKillCost} Sugar (1 damage) or
+                    damage it with Brushes ({CONFIG.brushDamage} damage/turn).
+                  </p>
+                  <p className="mt-1.5 text-xs italic text-teal-200/85">
+                    Yeasts build a sticky biofilm that shields them, then break it up and spread.
                   </p>
                 </div>
               </div>

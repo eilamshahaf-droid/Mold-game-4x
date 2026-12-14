@@ -219,6 +219,7 @@ import {
   getYeastAtKey,
   getYeastAttackCost,
   getYeastAttackDamage,
+  getYeastMaxLifespan,
   hasAnyAffordableTrait,
   hasColonyTrait,
   hasFireWaker,
@@ -231,6 +232,8 @@ import {
   isHexDamagedBy,
   isHexLeechedByEnemy,
   isHexSettlingAgainst,
+  isYeastBlocked,
+  isYeastReachableByColony,
   killEnemyYeast,
   resolveRivalMold,
   spreadYeast,
@@ -361,13 +364,15 @@ function extractRivalAlertsFromSteps(
       }
     }
 
-    // 3. Spread Leech Yeast
+    // 3. Placed Yeast (Leech or Biofilm)
     const prevYeastIds = new Set(prev.yeastCells.map((c) => c.id));
     for (const cell of next.yeastCells) {
       if (cell.owner === 'rival' && !prevYeastIds.has(cell.id)) {
+        const label =
+          cell.strain === 'biofilm' ? 'Biofilm' : 'Leech Yeast';
         alerts.push({
           id: nextAlertSeq++,
-          text: `${rivalName} spread Leech Yeast`,
+          text: `${rivalName} placed ${label}`,
           coord: { q: cell.q, r: cell.r },
           key: cell.key,
         });
@@ -1826,7 +1831,8 @@ export default function App() {
         gameState.playerMold,
         gameState.yeastCells,
         gameState.enzymes,
-        gameState.mutations
+        gameState.mutations,
+        gameState.rival.traits
       ),
     [
       gameState.hexes,
@@ -1835,6 +1841,7 @@ export default function App() {
       gameState.yeastCells,
       gameState.enzymes,
       gameState.mutations,
+      gameState.rival.traits,
     ]
   );
   const playerYeastCount = useMemo(
@@ -1893,7 +1900,7 @@ export default function App() {
     [gameState]
   );
   const activeYeastStrain: YeastStrain =
-    selectedYeastStrain === 'dry' && playerHasOsmoticYeast ? 'dry' : 'leech';
+    selectedYeastStrain === 'biofilm' ? 'biofilm' : 'leech';
   const playerOverextended = useMemo(
     () => isColonyOverextended(gameState.hexes, 'player'),
     [gameState.hexes]
@@ -2053,7 +2060,8 @@ export default function App() {
         if (previewTrait === 'dimorphic_switch') {
           summary = 'Max 4 Yeast alive, 1st Yeast costs 0 upkeep, 1st Leech gives +3 support';
         } else if (previewTrait === 'osmotic_yeast') {
-          summary = `Unlocks Dry Yeast (drains ${CONFIG.yeastDryDrain} Moisture/turn per adjacent enemy hex)`;
+          summary =
+            'Strong Leech: enemy hexes next to your Leech yeast produce a quarter instead of half.';
         } else {
           summary = `Yeast stacks up to ${CONFIG.killerYeastMaxStack} (+5 support) and your attacks on enemy yeast deal ${CONFIG.killerYeastAttackDamage} damage`;
         }
@@ -2263,19 +2271,30 @@ export default function App() {
     gameState.playerMold,
     gameState.enzymes,
   ]);
-  const spreadableYeastKeys = useMemo(
+  const spreadableLeechKeys = useMemo(
     () =>
       isRivalTurn || gameState.isGameOver
         ? EMPTY_KEY_SET
-        : getSpreadableYeastHexKeys(gameState, activeYeastStrain),
-    [gameState, isRivalTurn, activeYeastStrain]
+        : getSpreadableYeastHexKeys(gameState, 'leech'),
+    [gameState, isRivalTurn]
   );
+  const spreadableBiofilmKeys = useMemo(
+    () =>
+      isRivalTurn || gameState.isGameOver
+        ? EMPTY_KEY_SET
+        : getSpreadableYeastHexKeys(gameState, 'biofilm'),
+    [gameState, isRivalTurn]
+  );
+  const spreadableYeastKeys =
+    activeYeastStrain === 'biofilm' ? spreadableBiofilmKeys : spreadableLeechKeys;
+  const hasAnySpreadableYeast =
+    spreadableLeechKeys.size > 0 || spreadableBiofilmKeys.size > 0;
 
   useEffect(() => {
-    if (spreadYeastMode && spreadableYeastKeys.size === 0) {
+    if (spreadYeastMode && !hasAnySpreadableYeast) {
       setSpreadYeastMode(false);
     }
-  }, [spreadYeastMode, spreadableYeastKeys]);
+  }, [spreadYeastMode, hasAnySpreadableYeast]);
 
   // Animate Race Bar counts whenever territory totals change
   useEffect(() => {
@@ -2853,6 +2872,14 @@ export default function App() {
     setSpreadYeastMode((prev) => {
       const next = !prev;
       if (next) {
+        const cur = gameStateRef.current;
+        const leechValid = getSpreadableYeastHexKeys(cur, 'leech').size > 0;
+        const biofilmValid = getSpreadableYeastHexKeys(cur, 'biofilm').size > 0;
+        if (selectedYeastStrain === 'biofilm' && !biofilmValid && leechValid) {
+          setSelectedYeastStrain('leech');
+        } else if (selectedYeastStrain !== 'biofilm' && !leechValid && biofilmValid) {
+          setSelectedYeastStrain('biofilm');
+        }
         setSelectedKey(null);
         setShowEvolve(false);
         setTutorial((t) =>
@@ -2863,7 +2890,7 @@ export default function App() {
       }
       return next;
     });
-  }, [isRivalTurn, notePlayerActivity, triggerGuidedWrongTap]);
+  }, [isRivalTurn, notePlayerActivity, triggerGuidedWrongTap, selectedYeastStrain]);
 
   const handleKillSelectedYeast = useCallback(() => {
     if (!selectedKey || isRivalTurn || gameStateRef.current.isGameOver) return;
@@ -3786,6 +3813,9 @@ export default function App() {
         'rival',
         selectedHex
       );
+      const leechTag = gameState.playerTraits.includes('osmotic_yeast')
+        ? 'Leeched (¼)'
+        : 'Leeched (½)';
       const parts = formatYieldParts(
         selectedHex,
         gameState.playerTraits,
@@ -3798,15 +3828,15 @@ export default function App() {
       );
       if (selectedHex.isCapital) {
         return leeched
-          ? `${parts.join(', ')} · Leeched (½) · Acts as Brush (${rivalBrushDmg} dmg/turn)`
+          ? `${parts.join(', ')} · ${leechTag} · Acts as Brush (${rivalBrushDmg} dmg/turn)`
           : `${parts.join(', ')} · Acts as Brush (${rivalBrushDmg} dmg/turn)`;
       }
       if (selectedHex.district) {
         const distDef = getDistrictDefinition(selectedHex.district);
         const baseText = leeched
           ? parts.length > 0
-            ? `${parts.join(', ')} · Leeched (½)`
-            : 'Leeched (½) · No yield'
+            ? `${parts.join(', ')} · ${leechTag}`
+            : `${leechTag} · No yield`
           : parts.length > 0
             ? parts.join(', ')
             : 'No yield';
@@ -3817,8 +3847,8 @@ export default function App() {
       }
       if (leeched) {
         return parts.length > 0
-          ? `${parts.join(', ')} · Leeched (½)`
-          : 'Leeched (½) · No yield';
+          ? `${parts.join(', ')} · ${leechTag}`
+          : `${leechTag} · No yield`;
       }
       return parts.length > 0 ? parts.join(', ') : 'No yield';
     }
@@ -3871,6 +3901,9 @@ export default function App() {
     const playerLeeched =
       selectedHex.owner === 'player' &&
       isHexLeechedByEnemy(gameState.yeastCells, 'player', selectedHex);
+    const playerLeechTag = gameState.rival.traits.includes('osmotic_yeast')
+      ? 'Leeched (¼)'
+      : 'Leeched (½)';
     const parts = formatYieldParts(
       selectedHex,
       gameState.playerTraits,
@@ -3883,15 +3916,15 @@ export default function App() {
     );
     if (selectedHex.isCapital) {
       return playerLeeched
-        ? `${parts.join(', ')} · Leeched (½) · Acts as Brush (${playerBrushDmg} dmg/turn)`
+        ? `${parts.join(', ')} · ${playerLeechTag} · Acts as Brush (${playerBrushDmg} dmg/turn)`
         : `${parts.join(', ')} · Acts as Brush (${playerBrushDmg} dmg/turn)`;
     }
     if (selectedHex.district) {
       const distDef = getDistrictDefinition(selectedHex.district);
       const baseText = playerLeeched
         ? parts.length > 0
-          ? `${parts.join(', ')} · Leeched (½)`
-          : 'Leeched (½) · No yield'
+          ? `${parts.join(', ')} · ${playerLeechTag}`
+          : `${playerLeechTag} · No yield`
         : parts.length > 0
           ? parts.join(', ')
           : 'No yield';
@@ -3902,8 +3935,8 @@ export default function App() {
     }
     if (playerLeeched) {
       return parts.length > 0
-        ? `${parts.join(', ')} · Leeched (½)`
-        : 'Leeched (½) · No yield';
+        ? `${parts.join(', ')} · ${playerLeechTag}`
+        : `${playerLeechTag} · No yield`;
     }
     if (selectedHex.terrain === 'flour_dunes') {
       return parts.length > 0
@@ -5501,52 +5534,76 @@ export default function App() {
           </div>
         )}
 
-        {/* Thin top banner while choosing a border hex & strain for Spread Yeast */}
+        {/* Top banner while choosing a border hex & strain for Spread Yeast */}
         {spreadYeastMode && !gameState.isGameOver && (
           <div className="pointer-events-none flex justify-center px-3 pt-2">
-            <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-2xl border border-[#f3e2b3]/40 bg-[#101624]/95 px-3 py-1.5 text-xs font-medium text-slate-100 shadow-lg backdrop-blur-md">
-              <div className="flex items-center gap-1 rounded-lg border border-white/10 bg-[#0b101b] p-0.5">
+            <div className="pointer-events-auto flex flex-col items-center gap-1.5 rounded-2xl border border-[#f3e2b3]/40 bg-[#101624]/95 px-3 py-2 text-xs font-medium text-slate-100 shadow-lg backdrop-blur-md">
+              <div className="flex flex-wrap items-stretch justify-center gap-1.5">
                 <button
                   type="button"
+                  disabled={spreadableLeechKeys.size === 0}
                   onClick={() => setSelectedYeastStrain('leech')}
-                  className={`rounded-md px-2 py-0.5 text-[11px] font-bold transition-colors ${
-                    activeYeastStrain === 'leech'
-                      ? 'bg-[#f3e2b3] text-[#17120a]'
-                      : 'text-slate-300 hover:text-white'
+                  className={`flex flex-col items-start rounded-xl border px-2.5 py-1.5 text-left transition-colors ${
+                    spreadableLeechKeys.size === 0
+                      ? 'cursor-not-allowed border-white/10 bg-white/5 text-slate-500'
+                      : activeYeastStrain === 'leech'
+                        ? 'border-[#f3e2b3] bg-[#f3e2b3] text-[#17120a]'
+                        : 'border-white/15 bg-[#0b101b] text-slate-200 hover:border-[#f3e2b3]/50 hover:text-white'
                   }`}
                 >
-                  Leech
+                  <span className="text-[11px] font-bold">Leech (attack)</span>
+                  <span
+                    className={`text-[10px] ${
+                      activeYeastStrain === 'leech' && spreadableLeechKeys.size > 0
+                        ? 'text-[#3a2c14]'
+                        : 'text-slate-400'
+                    }`}
+                  >
+                    {playerHasOsmoticYeast
+                      ? 'Enemy border · ¼ yield & helps conquer · 4 turns'
+                      : 'Enemy border · ½ yield & helps conquer · 4 turns'}
+                  </span>
                 </button>
                 <button
                   type="button"
-                  disabled={!playerHasOsmoticYeast}
-                  onClick={() => setSelectedYeastStrain('dry')}
-                  title={
-                    playerHasOsmoticYeast
-                      ? 'Dry yeast: drains 2 Moisture per adjacent enemy hex'
-                      : 'Requires Osmotic Yeast trait (30 Spores)'
-                  }
-                  className={`rounded-md px-2 py-0.5 text-[11px] font-bold transition-colors ${
-                    !playerHasOsmoticYeast
-                      ? 'cursor-not-allowed text-slate-500'
-                      : activeYeastStrain === 'dry'
-                        ? 'bg-sky-300 text-slate-950'
-                        : 'text-sky-200/80 hover:text-white'
+                  disabled={spreadableBiofilmKeys.size === 0}
+                  onClick={() => setSelectedYeastStrain('biofilm')}
+                  className={`flex flex-col items-start rounded-xl border px-2.5 py-1.5 text-left transition-colors ${
+                    spreadableBiofilmKeys.size === 0
+                      ? 'cursor-not-allowed border-white/10 bg-white/5 text-slate-500'
+                      : activeYeastStrain === 'biofilm'
+                        ? 'border-teal-300 bg-teal-300 text-slate-950'
+                        : 'border-white/15 bg-[#0b101b] text-teal-100/90 hover:border-teal-300/50 hover:text-white'
                   }`}
                 >
-                  Dry{!playerHasOsmoticYeast ? ' (locked)' : ''}
+                  <span className="text-[11px] font-bold">Biofilm (defend)</span>
+                  <span
+                    className={`text-[10px] ${
+                      activeYeastStrain === 'biofilm' && spreadableBiofilmKeys.size > 0
+                        ? 'text-teal-950/80'
+                        : 'text-slate-400'
+                    }`}
+                  >
+                    Your border · blocks conquest · 3 turns
+                  </span>
                 </button>
               </div>
-              <span className="text-[11px] text-slate-200">
-                {isTouchDevice ? 'Tap' : 'Click'} border hex ({CONFIG.yeastSpreadCost} Sugar · {CONFIG.yeastUpkeepCost}/turn upkeep)
-              </span>
-              <button
-                type="button"
-                onClick={() => setSpreadYeastMode(false)}
-                className="font-bold text-slate-200 underline decoration-white/30 underline-offset-2 transition-colors hover:text-white"
-              >
-                Cancel
-              </button>
+              <div className="flex items-center gap-2 text-[11px] text-slate-300">
+                <span>
+                  {isTouchDevice ? 'Tap' : 'Click'}{' '}
+                  {activeYeastStrain === 'biofilm'
+                    ? 'your non-Capital border hex'
+                    : 'an enemy border hex'}{' '}
+                  (Free · {CONFIG.yeastUpkeepCost} Sugar/turn upkeep)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSpreadYeastMode(false)}
+                  className="font-bold text-slate-200 underline decoration-white/30 underline-offset-2 transition-colors hover:text-white"
+                >
+                  Cancel
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -5837,7 +5894,7 @@ export default function App() {
                   )}
                 </div>
 
-                {/* Compact info strip for a Yeast cell on the selected hex (+ KILL button for adjacent enemy yeast) */}
+                {/* Compact info strip for a Yeast cell on the selected hex (+ ATTACK button for reachable enemy yeast) */}
                 {selectedYeast && (() => {
                   const yeastOwnerDef =
                     selectedYeast.owner === 'player'
@@ -5848,71 +5905,140 @@ export default function App() {
                       ? 'Your Yeast'
                       : `${rivalMoldDef.name} Yeast`;
                   const isDry = selectedYeast.strain === 'dry';
+                  const isBiofilm = selectedYeast.strain === 'biofilm';
+                  const maxLife = getYeastMaxLifespan(selectedYeast.strain);
+                  const turnsLeft =
+                    typeof selectedYeast.turnsLeft === 'number' && selectedYeast.turnsLeft > 0
+                      ? selectedYeast.turnsLeft
+                      : maxLife;
+                  const isBiofilmLastTurn = isBiofilm && turnsLeft === 1;
+                  const isBlocked = isYeastBlocked(
+                    gameState.yeastCells,
+                    selectedYeast
+                  );
+                  const ownerHasStrongLeech = hasColonyTrait(
+                    gameState,
+                    selectedYeast.owner,
+                    'osmotic_yeast'
+                  );
                   const touchesPlayer =
                     selectedYeast.owner === 'rival' &&
-                    isAdjacentToColony(gameState.hexes, selectedYeast, 'player');
+                    isYeastReachableByColony(
+                      gameState.hexes,
+                      selectedYeast,
+                      'player'
+                    );
                   return (
-                    <div className="flex items-center justify-between gap-2 border-t border-white/10 pt-2">
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span
-                          className="relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full font-mono text-[11px] font-extrabold text-[#101620]"
-                          style={{
-                            backgroundColor: isDry
-                              ? CONFIG.colors.yeastDryFill
-                              : CONFIG.colors.yeastFill,
-                            boxShadow: `0 0 0 2px ${yeastOwnerDef.color}, 0 0 0 3.5px ${
-                              isDry
-                                ? CONFIG.colors.yeastDryRing
-                                : CONFIG.colors.yeastLeechRing
-                            }`,
-                          }}
-                          aria-hidden="true"
-                        >
-                          {isDry ? 'D' : 'L'}
-                        </span>
-                        <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 text-xs font-semibold text-white">
-                          <span style={{ color: yeastOwnerDef.textColor }}>
-                            {ownerLabel}
+                    <div className="flex flex-col gap-1.5 border-t border-white/10 pt-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span
+                            className="relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full font-mono text-[11px] font-extrabold text-[#101620]"
+                            style={{
+                              backgroundColor: isBiofilm
+                                ? CONFIG.colors.yeastBiofilmFill
+                                : isDry
+                                  ? CONFIG.colors.yeastDryFill
+                                  : CONFIG.colors.yeastFill,
+                              boxShadow: `0 0 0 2px ${yeastOwnerDef.color}, 0 0 0 3.5px ${
+                                isBiofilm
+                                  ? CONFIG.colors.yeastBiofilmRing
+                                  : isDry
+                                    ? CONFIG.colors.yeastDryRing
+                                    : CONFIG.colors.yeastLeechRing
+                              }`,
+                            }}
+                            aria-hidden="true"
+                          >
+                            {isBiofilm ? 'B' : isDry ? 'D' : 'L'}
                           </span>
-                          <span className="text-slate-500" aria-hidden="true">
-                            ·
-                          </span>
-                          <span className={isDry ? 'text-sky-300' : 'text-rose-300'}>
-                            {isDry ? 'DRY' : 'LEECH'}
-                          </span>
-                          <span className="text-slate-500" aria-hidden="true">
-                            ·
-                          </span>
-                          <span className="font-mono text-[11px] font-semibold tabular-nums text-amber-200">
-                            {selectedYeast.hp}/{selectedYeast.maxHp} HP
-                          </span>
-                          <span className="text-slate-500" aria-hidden="true">
-                            ·
-                          </span>
-                          <span className="font-mono text-[11px] font-normal tabular-nums text-slate-300">
-                            {CONFIG.yeastUpkeepCost} Sugar/turn ·{' '}
-                            {isDry
-                              ? `−${CONFIG.yeastDryDrain} Moisture/enemy hex`
-                              : '½ yield & easier to conquer'}
-                          </span>
+                          <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 text-xs font-semibold text-white">
+                            <span style={{ color: yeastOwnerDef.textColor }}>
+                              {ownerLabel}
+                            </span>
+                            <span className="text-slate-500" aria-hidden="true">
+                              ·
+                            </span>
+                            <span
+                              className={
+                                isBiofilm
+                                  ? 'text-teal-300'
+                                  : isDry
+                                    ? 'text-sky-300'
+                                    : 'text-rose-300'
+                              }
+                            >
+                              {isBiofilm ? 'BIOFILM' : isDry ? 'DRY' : 'LEECH'}
+                            </span>
+                            <span className="text-slate-500" aria-hidden="true">
+                              ·
+                            </span>
+                            <span className="font-mono text-[11px] font-semibold tabular-nums text-amber-200">
+                              {selectedYeast.hp}/{selectedYeast.maxHp} HP
+                            </span>
+                            <span className="text-slate-500" aria-hidden="true">
+                              ·
+                            </span>
+                            <span className="font-mono text-[11px] font-semibold tabular-nums text-slate-200">
+                              {turnsLeft}/{maxLife} {turnsLeft === 1 ? 'turn' : 'turns'}
+                            </span>
+                            {isBiofilmLastTurn && (
+                              <>
+                                <span className="text-slate-500" aria-hidden="true">
+                                  ·
+                                </span>
+                                <span className="font-semibold text-amber-300">
+                                  Open next turn
+                                </span>
+                              </>
+                            )}
+                            {isBlocked && (
+                              <>
+                                <span className="text-slate-500" aria-hidden="true">
+                                  ·
+                                </span>
+                                <span className="font-semibold text-rose-300">
+                                  Blocked (−1 extra turn)
+                                </span>
+                              </>
+                            )}
+                            <span className="text-slate-500" aria-hidden="true">
+                              ·
+                            </span>
+                            <span className="font-mono text-[11px] font-normal tabular-nums text-slate-300">
+                              {CONFIG.yeastUpkeepCost} Sugar/turn ·{' '}
+                              {isBiofilm
+                                ? 'Blocks conquest'
+                                : isDry
+                                  ? `−${CONFIG.yeastDryDrain} Moisture/enemy hex`
+                                  : ownerHasStrongLeech
+                                    ? '¼ yield & easier to conquer'
+                                    : '½ yield & easier to conquer'}
+                            </span>
+                          </div>
                         </div>
+                        {touchesPlayer && (
+                          <button
+                            type="button"
+                            onClick={handleKillSelectedYeast}
+                            disabled={!selectedCanKillEnemyYeast || isRivalTurn}
+                            className={`flex min-h-[34px] shrink-0 flex-col items-center justify-center rounded-lg px-2.5 py-1 text-[11px] font-bold tracking-wide transition-all active:scale-[0.97] whitespace-nowrap ${
+                              selectedCanKillEnemyYeast && !isRivalTurn
+                                ? 'bg-rose-500 text-white hover:bg-rose-400'
+                                : 'cursor-not-allowed border border-white/12 bg-white/6 text-slate-400'
+                            }`}
+                          >
+                            <span>ATTACK YEAST</span>
+                            <span className="font-mono text-[10px] font-semibold tabular-nums opacity-95">
+                              {playerYeastAttackCost} Sugar · {playerYeastAttackDamage} dmg
+                            </span>
+                          </button>
+                        )}
                       </div>
-                      {touchesPlayer && (
-                        <button
-                          type="button"
-                          onClick={handleKillSelectedYeast}
-                          disabled={!selectedCanKillEnemyYeast || isRivalTurn}
-                          className={`flex min-h-[34px] shrink-0 flex-col items-center justify-center rounded-lg px-2.5 py-1 text-[11px] font-bold tracking-wide transition-all active:scale-[0.97] whitespace-nowrap ${
-                            selectedCanKillEnemyYeast && !isRivalTurn
-                              ? 'bg-rose-500 text-white hover:bg-rose-400'
-                              : 'cursor-not-allowed border border-white/12 bg-white/6 text-slate-400'
-                          }`}
-                        >
-                          <span>ATTACK YEAST</span>
-                          <span className="font-mono text-[10px] font-semibold tabular-nums opacity-95">
-                            {playerYeastAttackCost} Sugar · {playerYeastAttackDamage} dmg
-                          </span>
-                        </button>
+                      {isBiofilm && (
+                        <p className="text-[11px] italic text-teal-200/80">
+                          Yeasts build a sticky biofilm that shields them, then break it up and spread.
+                        </p>
                       )}
                     </div>
                   );
@@ -6140,18 +6266,18 @@ export default function App() {
                 disabled={
                   !isGuidedLocked &&
                   (isRivalTurn ||
-                    (!spreadYeastMode && spreadableYeastKeys.size === 0))
+                    (!spreadYeastMode && !hasAnySpreadableYeast))
                 }
                 aria-disabled={isGuidedLocked || undefined}
                 title={
                   spreadYeastMode
-                    ? 'Cancel spreading Yeast'
-                    : `Spread Yeast on your border (${CONFIG.yeastSpreadCost} Sugar · ${playerYeastCount}/${playerMaxYeastAlive} alive)`
+                    ? 'Cancel placing Yeast'
+                    : `Place Yeast (Free · ${CONFIG.yeastUpkeepCost} Sugar/turn upkeep · ${playerYeastCount}/${playerMaxYeastAlive} alive)`
                 }
                 className={`flex h-12 shrink-0 flex-col items-center justify-center rounded-xl border px-3 text-xs font-bold tracking-wider transition-all active:scale-[0.98] whitespace-nowrap ${
                   isGuidedLocked ||
                   isRivalTurn ||
-                  (!spreadYeastMode && spreadableYeastKeys.size === 0)
+                  (!spreadYeastMode && !hasAnySpreadableYeast)
                     ? 'cursor-not-allowed border-white/10 bg-[#121722]/70 text-slate-500 opacity-55'
                     : spreadYeastMode
                       ? 'border-[#f3e2b3] bg-[#f3e2b3]/22 text-[#f3e2b3]'
@@ -6160,8 +6286,7 @@ export default function App() {
               >
                 <span>{spreadYeastMode ? 'CANCEL' : 'YEAST'}</span>
                 <span className="font-mono text-[10px] font-semibold tabular-nums opacity-85">
-                  {CONFIG.yeastSpreadCost}S · {playerYeastCount}/
-                  {playerMaxYeastAlive}
+                  Free · {playerYeastCount}/{playerMaxYeastAlive}
                 </span>
               </button>
 

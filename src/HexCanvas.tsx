@@ -20,6 +20,7 @@ import {
   getEnemyLeechStackCount,
   hexDistance,
   hexKey,
+  isYeastBlocked,
 } from './rules';
 import {
   SQRT3,
@@ -1704,7 +1705,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           ownerMold,
           now,
           disableAmbient,
-          ownerTraits
+          ownerTraits,
+          isYeastBlocked(currentYeastCells, cell)
         );
       }
 

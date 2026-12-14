@@ -76,7 +76,7 @@ export interface MutationDefinition {
   color: string;
 }
 
-export type YeastStrain = 'leech' | 'dry';
+export type YeastStrain = 'leech' | 'dry' | 'biofilm';
 
 export type GameOverReason = 'capture' | 'domination' | 'time_up' | 'consumed' | null;
 
@@ -202,6 +202,10 @@ export interface HexTile {
   damagedBy?: ColonyId | null;
   damagedTurn?: number;
   flipTurns?: number[];
+  lostToPlayerTurn?: number;
+  conqueredByRivalTurn?: number;
+  biofilmDiedTurn?: number;
+  biofilmDiedBy?: ColonyId | null;
 }
 
 export interface BacteriaNest {
@@ -234,7 +238,7 @@ export interface YeastCell {
   key: string;
   hp: number;
   maxHp: number;
-  /** Legacy turn counter kept as 0 for save compatibility; Yeast 2.0 uses Sugar upkeep. */
+  /** Remaining turns before expiration (Leech/Dry: 4, Biofilm: 3). */
   turnsLeft: number;
   createdSeq: number;
 }
@@ -244,6 +248,14 @@ export interface YeastTurnMetrics {
   starvedCount: number;
   starvedKeys: string[];
   dryMoistureDrained: number;
+  expiredKeys?: string[];
+  blockedKeys?: string[];
+}
+
+export interface YeastLifecycleEventInfo {
+  key: string;
+  owner: ColonyId;
+  strain: YeastStrain;
 }
 
 export interface BrushKilledYeastInfo {
@@ -346,6 +358,8 @@ export interface GameState {
   playerYeastTurnMetrics: YeastTurnMetrics;
   rivalYeastTurnMetrics: YeastTurnMetrics;
   lastBrushKilledYeast: BrushKilledYeastInfo[];
+  lastExpiredYeast?: YeastLifecycleEventInfo[];
+  lastBlockedYeast?: YeastLifecycleEventInfo[];
   nestsDestroyed: number;
   lastEvent: string | null;
   lastTurnEffects: TurnVisualEffects;
@@ -377,6 +391,7 @@ export type ConquestBlockedCode =
   | 'game_over'
   | 'not_enemy'
   | 'not_touching'
+  | 'biofilm'
   | 'limit'
   | 'support'
   | 'sugar';
@@ -405,6 +420,7 @@ export interface ConquestBreakdown {
   canConquerWithSugar: boolean;
   blockedCode: ConquestBlockedCode;
   blockedReason: string | null;
+  biofilmProtected?: boolean;
   isCladosporiumTwoHit: boolean;
   isDamagedByAttacker: boolean;
   wornLevel: number;
@@ -694,19 +710,22 @@ export const CONFIG = {
   aiActionDelayMs: 150,
   aiMaxActionsPerTurn: 60,
 
-  // Yeast 2.0 constants
+  // Yeast 3.0 constants
   yeastMaxHp: 2,
   yeastLeechDiscount: 2,
   yeastLeechExtraDiscount: 1,
   yeastMaxStack: 3,
   yeastDryDrain: 1,
   yeastDryDrainCapPerTurn: 4,
-  yeastSpreadCost: 4,
-  yeastUpkeepCost: 1,
+  yeastSpreadCost: 0,
+  yeastUpkeepCost: 2,
   yeastKillCost: 2,
-  yeastSpreadTurns: 0,
+  yeastSpreadTurns: 4,
+  yeastLeechLifespan: 4,
+  yeastBiofilmLifespan: 3,
   yeastMaxAlive: 3,
   yeastLeechFactor: 0.5,
+  yeastStrongLeechFactor: 0.25,
 
   // Start screen & match presentation constants
   matchStartBannerMs: 2000,
@@ -1034,6 +1053,8 @@ export const CONFIG = {
     yeastLeechRing: '#ef4444',
     yeastDryFill: '#bae6fd',
     yeastDryRing: '#38bdf8',
+    yeastBiofilmFill: '#ccfbf1',
+    yeastBiofilmRing: '#2dd4bf',
   },
 
   traits: {
@@ -1203,11 +1224,10 @@ export const CONFIG = {
       category: 'fermentation',
       name: 'Osmotic Yeast',
       effectText:
-        'Unlocks Dry yeast: every enemy hex touching it loses 1 Moisture per turn (max 4 total).',
-      shortText: 'Dry yeast drains water',
+        'Strong Leech: enemy hexes next to your Leech yeast produce a quarter instead of half.',
+      shortText: 'Strong Leech (¼ yield)',
       detailLines: [
-        'Unlocks Dry yeast',
-        'Enemy hexes touching it lose 1 Moisture a turn (cap 4)',
+        'Strong Leech: enemy hexes next to your Leech yeast produce a quarter instead of half.',
       ],
       fact: 'Yeast full of sugar pulls water out of what it touches.',
       icon: 'DropletOff',
@@ -2140,6 +2160,7 @@ export function getTraitAdaptationProgress(
     case 'killer_yeast':
       return countColonyYeastCells(state.yeastCells, colony);
     case 'ferment': {
+      const enemy: ColonyId = colony === 'player' ? 'rival' : 'player';
       const income = calculateTurnIncomeForColony(
         state.hexes,
         colony,
@@ -2147,7 +2168,8 @@ export function getTraitAdaptationProgress(
         getColonyMold(state, colony),
         state.yeastCells,
         getColonyEnzymes(state, colony),
-        getColonyMutations(state, colony)
+        getColonyMutations(state, colony),
+        getColonyTraits(state, enemy)
       );
       return income.sugar;
     }
@@ -2604,6 +2626,16 @@ export function getConquestCostForColony(
   return Math.ceil(claimCost * multiplier);
 }
 
+export function isHexExemptFromWorn(
+  state: Pick<GameState, 'playerCapitalCoord' | 'rival'>,
+  hex: AxialCoord
+): boolean {
+  return (
+    hexDistance(hex, state.playerCapitalCoord) <= 2 ||
+    hexDistance(hex, state.rival.capitalCoord) <= 2
+  );
+}
+
 export function getConquestCostForHex(
   state: GameState,
   attacker: ColonyId,
@@ -2628,7 +2660,10 @@ export function getConquestCostForHex(
     attackerMold
   );
   const identityMult = getMoldConquestMultiplier(state, attacker, hex);
-  const wornMult = getHexWornMultiplier(getHexWornLevel(hex, state.turn));
+  const effectiveWornLevel = isHexExemptFromWorn(state, hex)
+    ? 0
+    : getHexWornLevel(hex, state.turn);
+  const wornMult = getHexWornMultiplier(effectiveWornLevel);
   return Math.max(1, Math.round(baseCost * identityMult * wornMult));
 }
 
@@ -2713,15 +2748,17 @@ export function isHexInColonyAntibioticRange(
 export function countColonyYeastCellsByStrain(
   yeastCells: readonly YeastCell[],
   colony: ColonyId
-): { leech: number; dry: number } {
+): { leech: number; dry: number; biofilm: number } {
   let leech = 0;
   let dry = 0;
+  let biofilm = 0;
   for (const cell of yeastCells) {
     if (cell.owner !== colony) continue;
     if (cell.strain === 'dry') dry++;
+    else if (cell.strain === 'biofilm') biofilm++;
     else leech++;
   }
-  return { leech, dry };
+  return { leech, dry, biofilm };
 }
 
 export function getMaxYeastAlive(
@@ -2790,6 +2827,47 @@ export function getColonyYeastUpkeep(
   return Math.max(0, count - freeCount) * CONFIG.yeastUpkeepCost;
 }
 
+export function getYeastMaxLifespan(strain: YeastStrain): number {
+  return strain === 'biofilm'
+    ? CONFIG.yeastBiofilmLifespan
+    : CONFIG.yeastLeechLifespan;
+}
+
+export function isYeastBlocked(
+  yeastCells: readonly YeastCell[],
+  cell: YeastCell
+): boolean {
+  if (cell.strain !== 'leech') return false;
+  for (const other of yeastCells) {
+    if (other.owner === cell.owner) continue;
+    if (other.strain !== 'leech' && other.strain !== 'biofilm') continue;
+    if (hexDistance(cell, other) <= 1) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function hasLivingBiofilmOnHex(
+  yeastCells: readonly YeastCell[],
+  owner: ColonyId,
+  key: string
+): boolean {
+  return yeastCells.some(
+    (c) => c.key === key && c.owner === owner && c.strain === 'biofilm'
+  );
+}
+
+export function isYeastReachableByColony(
+  hexes: Map<string, HexTile>,
+  cell: Pick<YeastCell, 'q' | 'r' | 'key'>,
+  colony: ColonyId
+): boolean {
+  const standing = hexes.get(cell.key);
+  if (standing && standing.owner === colony) return true;
+  return isAdjacentToColony(hexes, cell, colony);
+}
+
 export function countAdjacentColonyYeastByStrain(
   yeastCells: readonly YeastCell[],
   colony: ColonyId,
@@ -2798,12 +2876,15 @@ export function countAdjacentColonyYeastByStrain(
 ): number {
   let count = 0;
   for (const cell of yeastCells) {
-    const cellStrain: YeastStrain = cell.strain === 'dry' ? 'dry' : 'leech';
-    if (
-      cell.owner === colony &&
-      cellStrain === strain &&
-      hexDistance(cell, coord) <= 1
-    ) {
+    const cellStrain: YeastStrain =
+      cell.strain === 'dry'
+        ? 'dry'
+        : cell.strain === 'biofilm'
+          ? 'biofilm'
+          : 'leech';
+    if (cell.owner !== colony || cellStrain !== strain) continue;
+    if (cellStrain === 'leech' && isYeastBlocked(yeastCells, cell)) continue;
+    if (hexDistance(cell, coord) <= 1) {
       count++;
     }
   }
@@ -3335,21 +3416,27 @@ export function getConquestBreakdown(
   const hasEnoughSupport = touching && support >= needed;
 
   const cost = getConquestCostForHex(state, attacker, key);
-  const wornLevel = getHexWornLevel(hex, state.turn);
+  const wornLevel = isHexExemptFromWorn(state, hex)
+    ? 0
+    : getHexWornLevel(hex, state.turn);
   const wornMultiplier = getHexWornMultiplier(wornLevel);
   const isCladosporiumTwoHit =
     getColonyMold(state, defender) === 'cladosporium' && !hex.isCapital;
   const isDamagedByAttacker =
     isCladosporiumTwoHit && isHexDamagedBy(state, hex, attacker);
+  const biofilmProtected = hasLivingBiofilmOnHex(state.yeastCells, defender, key);
 
   const canConquerIgnoringSugar =
-    touching && usedConquests < maxConquests && hasEnoughSupport;
+    !biofilmProtected && touching && usedConquests < maxConquests && hasEnoughSupport;
   const canConquerWithSugar = canConquerIgnoringSugar && currentSugar >= cost;
 
   let blockedCode: ConquestBlockedCode = 'none';
   let blockedReason: string | null = null;
 
-  if (!touching) {
+  if (biofilmProtected) {
+    blockedCode = 'biofilm';
+    blockedReason = 'Protected by Biofilm. Attack the Biofilm or wait for it to expire.';
+  } else if (!touching) {
     blockedCode = 'not_touching';
     blockedReason = 'Not touching your colony.';
   } else if (usedConquests >= maxConquests) {
@@ -3395,6 +3482,7 @@ export function getConquestBreakdown(
     canConquerWithSugar,
     blockedCode,
     blockedReason,
+    biofilmProtected,
     isCladosporiumTwoHit,
     isDamagedByAttacker,
     wornLevel,
@@ -3465,24 +3553,24 @@ export function canSpreadYeastForColony(
   strain: YeastStrain = 'leech'
 ): boolean {
   if (state.isGameOver) return false;
-  if (strain === 'dry' && !hasColonyTrait(state, colony, 'osmotic_yeast')) {
-    return false;
-  }
+  // Dry yeast is set aside and can no longer be placed by either side
+  if (strain === 'dry') return false;
+
   const hex = state.hexes.get(key);
-  if (!hex || hex.owner !== colony) {
-    return false;
-  }
+  if (!hex) return false;
 
   const enemy: ColonyId = colony === 'player' ? 'rival' : 'player';
-  let touchesEnemy = false;
-  for (const dir of HEX_DIRECTIONS) {
-    const nb = state.hexes.get(hexKey(hex.q + dir.q, hex.r + dir.r));
-    if (nb && nb.owner === enemy) {
-      touchesEnemy = true;
-      break;
-    }
+  if (strain === 'leech') {
+    // Leech: placed on an enemy hex next to your territory
+    if (hex.owner !== enemy) return false;
+    if (!isAdjacentToColony(state.hexes, hex, colony)) return false;
+  } else if (strain === 'biofilm') {
+    // Biofilm: placed on one of your own non-Capital hexes touching the enemy
+    if (hex.owner !== colony || hex.isCapital) return false;
+    if (!isAdjacentToColony(state.hexes, hex, enemy)) return false;
+  } else {
+    return false;
   }
-  if (!touchesEnemy) return false;
 
   const spreadThisTurn =
     colony === 'player'
@@ -3518,9 +3606,7 @@ export function getSpreadableYeastHexKeysForColony(
 ): Set<string> {
   const result = new Set<string>();
   if (state.isGameOver) return result;
-  if (strain === 'dry' && !hasColonyTrait(state, colony, 'osmotic_yeast')) {
-    return result;
-  }
+  if (strain === 'dry') return result;
 
   const spreadThisTurn =
     colony === 'player'
@@ -3558,7 +3644,7 @@ export function canAttackEnemyYeastForColony(
   if (state.isGameOver) return false;
   const cell = getYeastAtKey(state.yeastCells, key);
   if (!cell || cell.owner === colony) return false;
-  if (!isAdjacentToColony(state.hexes, cell, colony)) return false;
+  if (!isYeastReachableByColony(state.hexes, cell, colony)) return false;
   const sugar =
     colony === 'player' ? state.resources.sugar : state.rival.resources.sugar;
   return sugar >= getYeastAttackCost();
@@ -3627,11 +3713,15 @@ export function calculateTurnIncomeForColony(
   mold: MoldId = defaultMoldForColony(colony),
   yeastCells: readonly YeastCell[] = [],
   enzymes: readonly EnzymeId[] = [],
-  mutations?: ColonyMutations
+  mutations?: ColonyMutations,
+  enemyTraits: readonly TraitId[] = []
 ): ResourceYield {
   let sugar = 0;
   let moisture = 0;
   let spores = 0;
+  const leechFactor = enemyTraits.includes('osmotic_yeast')
+    ? CONFIG.yeastStrongLeechFactor
+    : CONFIG.yeastLeechFactor;
 
   for (const hex of hexes.values()) {
     if (hex.owner !== colony) continue;
@@ -3661,11 +3751,11 @@ export function calculateTurnIncomeForColony(
       hexSpores += distYield.spores;
     }
 
-    // Enemy hexes affected by a Leech cell produce HALF their normal output (rounded down per resource)
+    // Enemy hexes affected by an unblocked Leech cell produce HALF (or QUARTER with Osmotic Yeast)
     if (isHexLeechedByEnemy(yeastCells, colony, hex)) {
-      hexSugar = Math.floor(hexSugar * CONFIG.yeastLeechFactor);
-      hexMoisture = Math.floor(hexMoisture * CONFIG.yeastLeechFactor);
-      hexSpores = Math.floor(hexSpores * CONFIG.yeastLeechFactor);
+      hexSugar = Math.floor(hexSugar * leechFactor);
+      hexMoisture = Math.floor(hexMoisture * leechFactor);
+      hexSpores = Math.floor(hexSpores * leechFactor);
     }
 
     sugar += hexSugar;
@@ -3684,7 +3774,8 @@ export function calculateTurnIncome(
   playerMold: MoldId = 'penicillium',
   yeastCells: readonly YeastCell[] = [],
   playerEnzymes: readonly EnzymeId[] = [],
-  playerMutations?: ColonyMutations
+  playerMutations?: ColonyMutations,
+  rivalTraits: readonly TraitId[] = []
 ): ResourceYield {
   return calculateTurnIncomeForColony(
     hexes,
@@ -3693,7 +3784,8 @@ export function calculateTurnIncome(
     playerMold,
     yeastCells,
     playerEnzymes,
-    playerMutations
+    playerMutations,
+    rivalTraits
   );
 }
 
@@ -3876,17 +3968,16 @@ function findBfsNextStepTowardAnyColony(
 }
 
 /**
- * Processes start-of-turn Yeast lifecycle for a colony:
-/**
- * Yeast 2.0 start-of-turn cleanup:
- * - Drops any yeast whose standing hex is no longer owned by its colony.
- * - Yeast no longer expires by turn timer; Sugar upkeep is paid below.
+ * Yeast 3.0 start-of-turn cleanup:
+ * - Leech sits on an enemy hex (dropped if its hex is no longer owned by the enemy).
+ * - Biofilm and legacy Dry sit on an own hex (dropped if its hex is no longer owned by its colony).
  */
 function pruneOrphanedColonyYeast(
   yeastCells: readonly YeastCell[],
   hexes: Map<string, HexTile>,
   colony: ColonyId
 ): YeastCell[] {
+  const enemy: ColonyId = colony === 'player' ? 'rival' : 'player';
   const nextYeastCells: YeastCell[] = [];
   for (const raw of yeastCells) {
     if (raw.owner !== colony) {
@@ -3894,8 +3985,11 @@ function pruneOrphanedColonyYeast(
       continue;
     }
     const standingHex = hexes.get(raw.key);
-    if (!standingHex || standingHex.owner !== colony) {
-      continue;
+    if (!standingHex) continue;
+    if (raw.strain === 'leech') {
+      if (standingHex.owner !== enemy) continue;
+    } else {
+      if (standingHex.owner !== colony) continue;
     }
     nextYeastCells.push({ ...raw });
   }
@@ -3903,8 +3997,94 @@ function pruneOrphanedColonyYeast(
 }
 
 /**
- * Deducts Yeast 2.0 Sugar upkeep (1 Sugar per alive yeast).
- * If Sugar is insufficient, kills newest yeast cells first until affordable.
+ * Counts down Leech (and legacy Dry) lifespan at the START of its owner's turn.
+ * - Normal tick: -1 turn.
+ * - If a Leech touches an enemy Leech or Biofilm: loses 1 extra turn (-2 total) and is logged as blocked.
+ * - Removed when turnsLeft <= 0.
+ * - Biofilm does NOT count down at start of turn (it dies at END of its owner's turn).
+ */
+function tickColonyStartOfTurnYeast(
+  yeastCells: readonly YeastCell[],
+  colony: ColonyId
+): {
+  nextYeastCells: YeastCell[];
+  expired: YeastLifecycleEventInfo[];
+  blocked: YeastLifecycleEventInfo[];
+} {
+  const nextYeastCells: YeastCell[] = [];
+  const expired: YeastLifecycleEventInfo[] = [];
+  const blocked: YeastLifecycleEventInfo[] = [];
+
+  for (const raw of yeastCells) {
+    if (raw.owner !== colony || raw.strain === 'biofilm') {
+      nextYeastCells.push({ ...raw });
+      continue;
+    }
+    const baseTurns =
+      typeof raw.turnsLeft === 'number' && raw.turnsLeft > 0
+        ? raw.turnsLeft
+        : CONFIG.yeastLeechLifespan;
+    const isBlocked = raw.strain === 'leech' && isYeastBlocked(yeastCells, raw);
+    if (isBlocked) {
+      blocked.push({ key: raw.key, owner: raw.owner, strain: raw.strain });
+    }
+    const remaining = baseTurns - (isBlocked ? 2 : 1);
+    if (remaining <= 0) {
+      expired.push({ key: raw.key, owner: raw.owner, strain: raw.strain });
+      continue;
+    }
+    nextYeastCells.push({ ...raw, turnsLeft: remaining });
+  }
+
+  return { nextYeastCells, expired, blocked };
+}
+
+/**
+ * Counts down Biofilm lifespan at the END of its owner's turn.
+ * - Biofilm lives 3 turns and dies at the END of its owner's turn so the enemy always gets an open turn.
+ * - Biofilm is NOT weakened by touching enemy yeast.
+ * - When a Biofilm expires, records biofilmDiedTurn and biofilmDiedBy on its hex.
+ */
+function applyEndOfTurnBiofilmDecay(
+  yeastCells: readonly YeastCell[],
+  hexes: Map<string, HexTile>,
+  colony: ColonyId,
+  turn: number
+): {
+  nextYeastCells: YeastCell[];
+  expired: YeastLifecycleEventInfo[];
+} {
+  const nextYeastCells: YeastCell[] = [];
+  const expired: YeastLifecycleEventInfo[] = [];
+
+  for (const raw of yeastCells) {
+    if (raw.owner !== colony || raw.strain !== 'biofilm') {
+      nextYeastCells.push({ ...raw });
+      continue;
+    }
+    const baseTurns =
+      typeof raw.turnsLeft === 'number' && raw.turnsLeft > 0
+        ? raw.turnsLeft
+        : CONFIG.yeastBiofilmLifespan;
+    const remaining = baseTurns - 1;
+    if (remaining <= 0) {
+      expired.push({ key: raw.key, owner: raw.owner, strain: raw.strain });
+      const hex = hexes.get(raw.key);
+      if (hex) {
+        hex.biofilmDiedTurn = turn;
+        hex.biofilmDiedBy = colony;
+      }
+      continue;
+    }
+    nextYeastCells.push({ ...raw, turnsLeft: remaining });
+  }
+
+  return { nextYeastCells, expired };
+}
+
+/**
+ * Deducts Yeast Sugar upkeep (2 Sugar per alive yeast; 1st free with Dimorphic Switch).
+ * If Sugar is insufficient, kills OLDEST yeast cells first until affordable.
  */
 function applyColonyYeastUpkeep(
   yeastCells: YeastCell[],
@@ -3920,7 +4100,7 @@ function applyColonyYeastUpkeep(
   const freeCount = traits.includes('dimorphic_switch') ? 1 : 0;
   const ownYeasts = yeastCells
     .filter((c) => c.owner === colony)
-    .sort((a, b) => (b.createdSeq ?? 0) - (a.createdSeq ?? 0));
+    .sort((a, b) => (a.createdSeq ?? 0) - (b.createdSeq ?? 0));
   const starvedIds = new Set<string>();
   const starvedKeys: string[] = [];
 
@@ -3928,10 +4108,10 @@ function applyColonyYeastUpkeep(
     ownYeasts.length > freeCount &&
     availableSugar < Math.max(0, ownYeasts.length - freeCount) * CONFIG.yeastUpkeepCost
   ) {
-    const newest = ownYeasts.shift();
-    if (!newest) break;
-    starvedIds.add(newest.id || newest.key);
-    starvedKeys.push(newest.key);
+    const oldest = ownYeasts.shift();
+    if (!oldest) break;
+    starvedIds.add(oldest.id || oldest.key);
+    starvedKeys.push(oldest.key);
   }
 
   const upkeepPaid =
@@ -3952,14 +4132,17 @@ function applyColonyYeastUpkeep(
 
 /**
  * Executes the start-of-turn sequence for the player:
- * 0. Drop any orphaned player yeast
- * 1. Income (+ Capital bonus + Districts + Traits + Enemy Leech halving)
- * 2. Yeast upkeep: 1 Sugar per alive player yeast (first yeast free with Dimorphic Switch; newest starves if unable to pay)
+ * 0. Drop any orphaned player yeast and count down player Leech/Dry lifespan
+ * 1. Income (+ Capital bonus + Districts + Traits + Enemy Leech reduction)
+ * 2. Yeast upkeep: 2 Sugar per alive player yeast (first yeast free with Dimorphic Switch; oldest starves if unable to pay)
  * 3. Moisture upkeep + enemy Dry yeast drain: Moisture -= ceil(ownedHexCount / 5) + dryDrain
  * 4. Drought: if Moisture < 0 -> set 0, drought turn, lose farthest owned hex (and its district & yeast) if owned > 7
  * 5. Cap Moisture at 30
  */
-export function applyStartOfTurn(state: GameState): GameState {
+export function applyStartOfTurn(
+  state: GameState,
+  carryExpiredYeast: YeastLifecycleEventInfo[] = []
+): GameState {
   const nextHexes = cloneHexMap(state.hexes);
   const nextNests = state.nests.map((n) => ({ ...n }));
   let nextYeastCells = pruneOrphanedColonyYeast(
@@ -3967,6 +4150,9 @@ export function applyStartOfTurn(state: GameState): GameState {
     nextHexes,
     'player'
   );
+  const tickRes = tickColonyStartOfTurnYeast(nextYeastCells, 'player');
+  nextYeastCells = tickRes.nextYeastCells;
+  const allExpired = [...carryExpiredYeast, ...tickRes.expired];
 
   const income = calculateTurnIncomeForColony(
     nextHexes,
@@ -3975,7 +4161,8 @@ export function applyStartOfTurn(state: GameState): GameState {
     state.playerMold,
     nextYeastCells,
     getColonyEnzymes(state, 'player'),
-    getColonyMutations(state, 'player')
+    getColonyMutations(state, 'player'),
+    state.rival.traits
   );
 
   const grossSugar = state.resources.sugar + income.sugar;
@@ -4027,9 +4214,7 @@ export function applyStartOfTurn(state: GameState): GameState {
         if (lostHex) {
           setHexOwner(lostHex, null);
           lostHex.district = null;
-          nextYeastCells = nextYeastCells.filter(
-            (c) => !(c.key === lostKey && c.owner === 'player')
-          );
+          nextYeastCells = nextYeastCells.filter((c) => c.key !== lostKey);
           lastDroughtLostKey = lostKey;
           lostCountDelta = 1;
           if (!lastEvent) {
@@ -4081,7 +4266,11 @@ export function applyStartOfTurn(state: GameState): GameState {
       starvedCount: yeastUpkeepRes.starvedKeys.length,
       starvedKeys: yeastUpkeepRes.starvedKeys,
       dryMoistureDrained: dryDrain,
+      expiredKeys: tickRes.expired.map((e) => e.key),
+      blockedKeys: tickRes.blocked.map((b) => b.key),
     },
+    lastExpiredYeast: allExpired,
+    lastBlockedYeast: tickRes.blocked,
     lastEvent,
     resources: { sugar, moisture, spores },
     hexes: nextHexes,
@@ -4095,18 +4284,30 @@ export function applyStartOfTurn(state: GameState): GameState {
 }
 
 /**
- * Executes the start-of-turn sequence for the rival (same yeast upkeep, Dry drain, income, upkeep, drought & cap rules).
+ * Executes the end of the player's turn (Biofilm decay) and start-of-turn sequence for the rival
+ * (Leech/Dry countdown, yeast upkeep, Dry drain, income, upkeep, drought & cap rules).
  */
 export function applyRivalStartOfTurn(state: GameState): GameState {
   if (state.isGameOver) return state;
 
   const nextHexes = cloneHexMap(state.hexes);
   const nextNests = state.nests.map((n) => ({ ...n }));
-  let nextYeastCells = pruneOrphanedColonyYeast(
+
+  // Player's turn just ended: count down player's Biofilms (dies at END of owner's turn)
+  const playerBiofilmRes = applyEndOfTurnBiofilmDecay(
     state.yeastCells,
+    nextHexes,
+    'player',
+    state.turn
+  );
+  let nextYeastCells = pruneOrphanedColonyYeast(
+    playerBiofilmRes.nextYeastCells,
     nextHexes,
     'rival'
   );
+  const rivalTickRes = tickColonyStartOfTurnYeast(nextYeastCells, 'rival');
+  nextYeastCells = rivalTickRes.nextYeastCells;
+  const allExpired = [...playerBiofilmRes.expired, ...rivalTickRes.expired];
 
   const income = calculateTurnIncomeForColony(
     nextHexes,
@@ -4115,7 +4316,8 @@ export function applyRivalStartOfTurn(state: GameState): GameState {
     state.rival.mold,
     nextYeastCells,
     getColonyEnzymes(state, 'rival'),
-    getColonyMutations(state, 'rival')
+    getColonyMutations(state, 'rival'),
+    state.playerTraits
   );
 
   const diffDef = getDifficultyDefinition(state.difficulty);
@@ -4166,9 +4368,7 @@ export function applyRivalStartOfTurn(state: GameState): GameState {
         if (lostHex) {
           setHexOwner(lostHex, null);
           lostHex.district = null;
-          nextYeastCells = nextYeastCells.filter(
-            (c) => !(c.key === lostKey && c.owner === 'rival')
-          );
+          nextYeastCells = nextYeastCells.filter((c) => c.key !== lostKey);
           lastDroughtLostKey = lostKey;
           lostCountDelta = 1;
         }
@@ -4209,7 +4409,11 @@ export function applyRivalStartOfTurn(state: GameState): GameState {
       starvedCount: yeastUpkeepRes.starvedKeys.length,
       starvedKeys: yeastUpkeepRes.starvedKeys,
       dryMoistureDrained: dryDrain,
+      expiredKeys: rivalTickRes.expired.map((e) => e.key),
+      blockedKeys: rivalTickRes.blocked.map((b) => b.key),
     },
+    lastExpiredYeast: allExpired,
+    lastBlockedYeast: rivalTickRes.blocked,
     rival: {
       ...state.rival,
       isDrought,
@@ -4717,6 +4921,11 @@ export function conquerHexForColony(
   setHexOwner(nextTarget, attacker);
   nextTarget.settledBy = attacker;
   nextTarget.settledTurn = state.turn;
+  if (attacker === 'player') {
+    nextTarget.lostToPlayerTurn = state.turn;
+  } else {
+    nextTarget.conqueredByRivalTurn = state.turn;
+  }
   const prevFlips = nextTarget.flipTurns ?? [];
   nextTarget.flipTurns = [
     ...prevFlips.filter((t) => t >= state.turn - 12),
@@ -4724,9 +4933,9 @@ export function conquerHexForColony(
   ];
   nextTarget.district = null;
 
-  // If the conquered hex had a yeast cell on it, that yeast dies early.
+  // Remove any yeast cell on the conquered hex right away (e.g. attacker's Leech or legacy defender yeast)
   const nextYeastCells = state.yeastCells
-    .filter((c) => !(c.key === key && c.owner === defender))
+    .filter((c) => c.key !== key)
     .map((c) => ({ ...c }));
 
   const nextNests = state.nests.map((n) => ({ ...n }));
@@ -4891,11 +5100,16 @@ export function spreadYeastForColony(
     key: hex.key,
     hp: CONFIG.yeastMaxHp,
     maxHp: CONFIG.yeastMaxHp,
-    turnsLeft: 0,
+    turnsLeft: getYeastMaxLifespan(strain),
     createdSeq: state.nextYeastSeq,
   };
 
-  const strainLabel = strain === 'dry' ? 'Dry Yeast' : 'Leech Yeast';
+  const strainLabel =
+    strain === 'biofilm'
+      ? 'Biofilm'
+      : strain === 'dry'
+        ? 'Dry Yeast'
+        : 'Leech Yeast';
 
   if (colony === 'player') {
     return {
@@ -4907,7 +5121,10 @@ export function spreadYeastForColony(
       playerYeastSpreadThisTurn: state.playerYeastSpreadThisTurn + 1,
       yeastCells: [...state.yeastCells, newCell],
       nextYeastSeq: state.nextYeastSeq + 1,
-      lastEvent: `Spread ${strainLabel} on your border`,
+      lastEvent:
+        strain === 'biofilm'
+          ? 'Placed Biofilm on your border'
+          : `Placed ${strainLabel} on enemy border`,
     };
   }
 
@@ -4924,7 +5141,7 @@ export function spreadYeastForColony(
     },
     yeastCells: [...state.yeastCells, newCell],
     nextYeastSeq: state.nextYeastSeq + 1,
-    lastEvent: `${rivalName} spread ${strainLabel}`,
+    lastEvent: `${rivalName} placed ${strainLabel}`,
   };
 }
 
@@ -4957,7 +5174,12 @@ export function attackEnemyYeastForColony(
         c.id === targetCell.id ? { ...c, hp: nextHp } : { ...c }
       );
 
-  const strainLabel = targetCell.strain === 'dry' ? 'Dry' : 'Leech';
+  const strainLabel =
+    targetCell.strain === 'biofilm'
+      ? 'Biofilm'
+      : targetCell.strain === 'dry'
+        ? 'Dry Yeast'
+        : 'Leech Yeast';
   if (colony === 'player') {
     return {
       ...state,
@@ -4967,8 +5189,8 @@ export function attackEnemyYeastForColony(
       },
       yeastCells: nextYeastCells,
       lastEvent: killed
-        ? `Destroyed enemy ${strainLabel} Yeast`
-        : `Attacked enemy ${strainLabel} Yeast (${nextHp}/${targetCell.maxHp} HP)`,
+        ? `Destroyed enemy ${strainLabel}`
+        : `Attacked enemy ${strainLabel} (${nextHp}/${targetCell.maxHp} HP)`,
     };
   }
 
@@ -4984,8 +5206,8 @@ export function attackEnemyYeastForColony(
     },
     yeastCells: nextYeastCells,
     lastEvent: killed
-      ? `${rivalName} destroyed your yeast`
-      : `${rivalName} attacked your yeast (${nextHp}/${targetCell.maxHp} HP)`,
+      ? `${rivalName} destroyed your ${strainLabel}`
+      : `${rivalName} attacked your ${strainLabel} (${nextHp}/${targetCell.maxHp} HP)`,
   };
 }
 
@@ -5325,10 +5547,8 @@ export function runBacteriaPhase(
       const victimOwner = eatTarget.owner;
       setHexOwner(eatTarget, null);
       eatTarget.district = null;
-      // If the eaten hex had a yeast cell on it, it dies.
-      nextYeastCells = nextYeastCells.filter(
-        (c) => !(c.key === eatTarget.key && c.owner === victimOwner)
-      );
+      // If the eaten hex had any yeast cell on it, it dies.
+      nextYeastCells = nextYeastCells.filter((c) => c.key !== eatTarget.key);
 
       if (victimOwner === 'player') {
         playerHexesLostToBacteria += 1;
@@ -5548,12 +5768,30 @@ export function finishTurnAfterRival(
 ): GameState {
   if (state.isGameOver) return state;
 
+  // Rival's turn just ended: count down rival's Biofilms (dies at END of owner's turn)
+  const endHexes = cloneHexMap(state.hexes);
+  const rivalBiofilmRes = applyEndOfTurnBiofilmDecay(
+    state.yeastCells,
+    endHexes,
+    'rival',
+    state.turn
+  );
+  const stateAfterRivalBiofilm: GameState = {
+    ...state,
+    hexes: endHexes,
+    yeastCells: rivalBiofilmRes.nextYeastCells,
+    lastExpiredYeast: rivalBiofilmRes.expired,
+  };
+
   // On Leftovers and Cutting Board, check domination at the end of each full round (after the rival's turn)
-  if (CONFIG.maps[state.mapType].checkDominationAtRoundEnd) {
-    const domWinner = checkDominationWinner(state.hexes, state.mapType);
+  if (CONFIG.maps[stateAfterRivalBiofilm.mapType].checkDominationAtRoundEnd) {
+    const domWinner = checkDominationWinner(
+      stateAfterRivalBiofilm.hexes,
+      stateAfterRivalBiofilm.mapType
+    );
     if (domWinner !== null) {
       return {
-        ...state,
+        ...stateAfterRivalBiofilm,
         isGameOver: true,
         gameOverReason: 'domination',
         winner: domWinner,
@@ -5561,7 +5799,7 @@ export function finishTurnAfterRival(
     }
   }
 
-  const afterBacteria = runBacteriaPhase(state, options);
+  const afterBacteria = runBacteriaPhase(stateAfterRivalBiofilm, options);
   if (afterBacteria.isGameOver) {
     return afterBacteria;
   }
@@ -5578,10 +5816,13 @@ export function finishTurnAfterRival(
     };
   }
 
-  return applyStartOfTurn({
-    ...afterBacteria,
-    turn: afterBacteria.turn + 1,
-  });
+  return applyStartOfTurn(
+    {
+      ...afterBacteria,
+      turn: afterBacteria.turn + 1,
+    },
+    rivalBiofilmRes.expired
+  );
 }
 
 export function addDebugSugar(
@@ -5696,9 +5937,14 @@ export function formatYieldParts(
   }
 
   if (leeched) {
-    hexSugar = Math.floor(hexSugar * CONFIG.yeastLeechFactor);
-    hexMoisture = Math.floor(hexMoisture * CONFIG.yeastLeechFactor);
-    hexSpores = Math.floor(hexSpores * CONFIG.yeastLeechFactor);
+    const enemyTraits =
+      effectiveColony === 'rival' ? playerTraits : rivalTraits;
+    const factor = enemyTraits.includes('osmotic_yeast')
+      ? CONFIG.yeastStrongLeechFactor
+      : CONFIG.yeastLeechFactor;
+    hexSugar = Math.floor(hexSugar * factor);
+    hexMoisture = Math.floor(hexMoisture * factor);
+    hexSpores = Math.floor(hexSpores * factor);
   }
 
   sugar += hexSugar;
