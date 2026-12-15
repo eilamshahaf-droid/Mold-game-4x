@@ -13,7 +13,7 @@ interface PlaytestPanelProps {
   visible: boolean;
   isPlaying: boolean;
   statusVersion: number;
-  onOpenGuide: () => void;
+  onOpenGuide?: () => void;
   onDataDeleted: () => void;
   onSyncComplete?: () => void;
 }
@@ -177,16 +177,18 @@ export const PlaytestPanel: React.FC<PlaytestPanelProps> = ({
 
               {/* Actions */}
               <div className="flex flex-col gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpen(false);
-                    onOpenGuide();
-                  }}
-                  className="flex min-h-[44px] w-full items-center justify-center rounded-xl border border-emerald-400/35 bg-emerald-500/12 px-4 text-xs font-semibold text-emerald-200 transition-colors hover:bg-emerald-500/20"
-                >
-                  How to play (guide)
-                </button>
+                {onOpenGuide && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpen(false);
+                      onOpenGuide();
+                    }}
+                    className="flex min-h-[44px] w-full items-center justify-center rounded-xl border border-emerald-400/35 bg-emerald-500/12 px-4 text-xs font-semibold text-emerald-200 transition-colors hover:bg-emerald-500/20"
+                  >
+                    How to play (guide)
+                  </button>
+                )}
 
                 <button
                   type="button"

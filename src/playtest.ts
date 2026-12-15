@@ -180,7 +180,9 @@ export type PlaytestEventType =
   | 'nest_woke'
   | 'nest_destroyed'
   | 'swarm_killed'
-  | 'swarm_spawned';
+  | 'swarm_spawned'
+  | 'test_ended'
+  | 'survey_completed';
 
 export interface PlaytestAiReasoning {
   chosen: {
@@ -251,12 +253,42 @@ export interface PlaytestFrictionMetrics {
 
 export type SurveyRivalDifficulty = 'too_easy' | 'about_right' | 'too_hard';
 
+export type SurveyKnewHowToWin = 'yes' | 'partly' | 'no';
+export type SurveyTutorialLength = 'too_long' | 'about_right' | 'too_short';
+export type SurveyClarityTopic =
+  | 'claiming'
+  | 'conquering'
+  | 'buildings'
+  | 'evolution'
+  | 'enzymes'
+  | 'yeast';
+
 export interface PlaytestSurveyResponse {
+  // v1 fields (kept so older records still parse)
   fun?: number;
   rivalDifficulty?: SurveyRivalDifficulty;
   confusing?: string;
   wouldChange?: string;
   playAgain?: boolean;
+  // v2 (paid playtest) fields
+  version?: 2;
+  endedBy?: 'game_over' | 'end_test';
+  enjoy?: number; // 1-7
+  playAgainLikelihood?: number; // 1-7
+  knewHowToWin?: SurveyKnewHowToWin;
+  howToWinText?: string;
+  clarity?: Partial<Record<SurveyClarityTopic, number | 'not_noticed'>>; // 1-5
+  stuckMoment?: string;
+  discovered?: string;
+  rivalFair?: number; // 1-5
+  unfairText?: string;
+  tutorialLength?: SurveyTutorialLength;
+  tutorialNotes?: string;
+  bestMoment?: string;
+  worstMoment?: string;
+  looks?: number; // 1-5
+  anythingElse?: string;
+  answeredCount?: number;
   skipped: boolean;
   submittedAt: string;
 }
@@ -2275,12 +2307,58 @@ export function abandonPlaytestGame(
   return wrapper !== null;
 }
 
+const SURVEY_DONE_KEY = 'moldx_playtest_survey_done_v2';
+let memSurveyDone = false;
+
+/** True once this tester has answered (not skipped) the post-game survey on this device. */
+export function hasCompletedPlaytestSurvey(): boolean {
+  if (memSurveyDone) return true;
+  try {
+    return getStorage()?.getItem(SURVEY_DONE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function markPlaytestSurveyCompleted(): void {
+  memSurveyDone = true;
+  try {
+    getStorage()?.setItem(SURVEY_DONE_KEY, '1');
+  } catch {
+    // storage blocked: the in-memory flag covers this session
+  }
+}
+
+/** Logs that the tester ended the test (game over, or the "End test" button mid-game). */
+export function recordPlaytestTestEnded(
+  gameId: string | null,
+  turn: number,
+  by: 'game_over' | 'end_test'
+): void {
+  mutateGame(gameId, (rec) => {
+    rec.events.push({
+      turn,
+      side: 'player',
+      type: 'test_ended',
+      detail: by,
+      resourcesSpent: { sugar: 0, moisture: 0, spores: 0 },
+    });
+  });
+}
+
 export function savePlaytestSurveyResponse(
   gameId: string | null,
   survey: PlaytestSurveyResponse
 ): boolean {
   const wrapper = mutateGame(gameId, (rec) => {
     rec.survey = survey;
+    rec.events.push({
+      turn: rec.endTurn ?? rec.turns.length,
+      side: 'player',
+      type: 'survey_completed',
+      detail: `answered=${survey.answeredCount ?? 0};skipped=${survey.skipped}`,
+      resourcesSpent: { sugar: 0, moisture: 0, spores: 0 },
+    });
   });
   return wrapper !== null;
 }
@@ -2485,12 +2563,14 @@ export function deleteLocalPlaytestData(): void {
   memConsent = { accepted: false, testerCode: '', acceptedAt: null };
   memGames = [];
   memGuideMetrics = createEmptyGuideMetrics();
+  memSurveyDone = false;
   const storage = getStorage();
   if (storage) {
     try {
       storage.removeItem(CONSENT_STORAGE_KEY);
       storage.removeItem(GAMES_STORAGE_KEY);
       storage.removeItem(GUIDE_STORAGE_KEY);
+      storage.removeItem(SURVEY_DONE_KEY);
     } catch {
       // ignore
     }
@@ -2574,4 +2654,130 @@ export function triggerAdminExportDownload(
   a.click();
   document.body.removeChild(a);
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+const SURVEY_CSV_COLUMNS = [
+  'testerCode',
+  'gameId',
+  'buildVersion',
+  'playerMold',
+  'rivalMold',
+  'difficulty',
+  'map',
+  'status',
+  'result',
+  'reason',
+  'endTurn',
+  'totalMinutes',
+  'endedBy',
+  'answeredCount',
+  'enjoy_1to7',
+  'playAgain_1to7',
+  'knewHowToWin',
+  'howToWinText',
+  'clear_claiming',
+  'clear_conquering',
+  'clear_buildings',
+  'clear_evolution',
+  'clear_enzymes',
+  'clear_yeast',
+  'stuckMoment',
+  'discovered',
+  'difficultyFelt',
+  'rivalFair_1to5',
+  'unfairText',
+  'tutorialLength',
+  'tutorialNotes',
+  'bestMoment',
+  'worstMoment',
+  'looks_1to5',
+  'anythingElse',
+  'submittedAt',
+] as const;
+
+function csvCell(value: unknown): string {
+  if (value === undefined || value === null) return '';
+  let text = String(value);
+  // Neutralise spreadsheet formulas typed into free-text answers
+  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+  return `"${text.replace(/"/g, '""')}"`;
+}
+
+/** One CSV row per game that has a survey (v2 answers; v1 answers map where they can). */
+export function buildSurveyCsv(docs: readonly AdminExportDocument[]): string {
+  const rows: string[] = [SURVEY_CSV_COLUMNS.join(',')];
+  for (const doc of docs) {
+    const rec = doc.data as Partial<PlaytestGameRecord> | null;
+    const sv = rec?.survey;
+    if (!rec || !sv) continue;
+    const result =
+      rec.winner === 'player'
+        ? 'win'
+        : rec.winner === 'rival'
+          ? 'loss'
+          : rec.winner === 'draw'
+            ? 'draw'
+            : '';
+    const clarity = sv.clarity ?? {};
+    const cells: unknown[] = [
+      rec.testerCode,
+      rec.gameId,
+      rec.buildVersion,
+      rec.playerMold,
+      rec.rivalMold,
+      rec.difficulty,
+      rec.map,
+      rec.status,
+      result,
+      rec.reason,
+      rec.endTurn,
+      rec.totalMinutes,
+      sv.endedBy,
+      sv.answeredCount,
+      sv.enjoy,
+      sv.playAgainLikelihood,
+      sv.knewHowToWin,
+      sv.howToWinText,
+      clarity.claiming,
+      clarity.conquering,
+      clarity.buildings,
+      clarity.evolution,
+      clarity.enzymes,
+      clarity.yeast,
+      sv.stuckMoment ?? sv.confusing,
+      sv.discovered,
+      sv.rivalDifficulty,
+      sv.rivalFair,
+      sv.unfairText,
+      sv.tutorialLength,
+      sv.tutorialNotes,
+      sv.bestMoment,
+      sv.worstMoment,
+      sv.looks,
+      sv.anythingElse ?? sv.wouldChange,
+      sv.submittedAt,
+    ];
+    rows.push(cells.map(csvCell).join(','));
+  }
+  return rows.join('\r\n');
+}
+
+export function triggerAdminSurveyCsvDownload(
+  docs: readonly AdminExportDocument[]
+): number {
+  if (typeof document === 'undefined' || typeof Blob === 'undefined') return 0;
+  const csv = buildSurveyCsv(docs);
+  const rowCount = csv.split('\r\n').length - 1;
+  const dateStr = new Date().toISOString().slice(0, 10);
+  // BOM so Excel and Google Sheets read UTF-8 answers correctly
+  const blob = new Blob(['\ufeff', csv], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `moldx-playtest-survey-${dateStr}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return rowCount;
 }

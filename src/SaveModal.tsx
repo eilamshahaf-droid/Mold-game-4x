@@ -28,6 +28,7 @@ import {
   testCloudSave,
 } from './gameLog';
 import { signInWithGoogle, signOutFromFirebase } from './firebase';
+import { CONFIG } from './rules';
 
 export interface CloudUserInfo {
   uid: string;
@@ -49,6 +50,7 @@ interface SaveModalProps {
   onOpenFeedback?: () => void;
   onOpenFieldGuide?: () => void;
   onOpenHowToPlay?: () => void;
+  onEndTest?: () => void;
   onOpenGameLog?: () => void;
   reduceEffects?: boolean;
   onToggleReduceEffects?: (enabled: boolean) => void;
@@ -85,11 +87,14 @@ export const SaveModal: React.FC<SaveModalProps> = ({
   onOpenFeedback,
   onOpenFieldGuide,
   onOpenHowToPlay,
+  onEndTest,
   onOpenGameLog,
   reduceEffects = false,
   onToggleReduceEffects,
   onClose,
 }) => {
+  // Paid playtest build: the in-game menu keeps only settings, the autosave and End test
+  const minimal = CONFIG.playtestMinimal && mode === 'ingame';
   const [store, setStore] = useState<SaveStoreMap>(() => loadSaveStore());
   const [saveNameDraft, setSaveNameDraft] = useState<string>('');
   const [confirmOverwriteSlot, setConfirmOverwriteSlot] =
@@ -408,9 +413,11 @@ export const SaveModal: React.FC<SaveModalProps> = ({
               {mode === 'ingame' ? 'Game Menu' : 'Saved Games'}
             </h2>
             <p className="text-[11px] text-slate-400">
-              {mode === 'ingame'
-                ? 'Save or load a match, open the Field Guide, or send feedback.'
-                : 'Resume a saved match or import a save file.'}
+              {minimal
+                ? ''
+                : mode === 'ingame'
+                  ? 'Save or load a match, open the Field Guide, or send feedback.'
+                  : 'Resume a saved match or import a save file.'}
             </p>
           </div>
           <button
@@ -478,115 +485,117 @@ export const SaveModal: React.FC<SaveModalProps> = ({
               </div>
             )}
 
-            <div className="flex flex-col gap-2.5 rounded-xl border border-white/10 bg-[#151b28] px-3 py-2.5">
-              <div className="flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="text-xs font-semibold text-slate-100">
-                    Cloud game log (Firebase)
-                  </div>
-                  <div className="text-[11px] text-slate-400">
-                    Saves completed and abandoned games automatically — no token needed.
-                    {queuedUploads > 0
-                      ? ` ${queuedUploads} queued to sync.`
-                      : ''}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-label="Save games to cloud automatically"
-                  aria-checked={cloudAutoUpload}
-                  onClick={handleToggleCloudAuto}
-                  className="relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors"
-                  style={{
-                    backgroundColor: cloudAutoUpload
-                      ? accentColor
-                      : 'rgba(255, 255, 255, 0.12)',
-                    borderColor: cloudAutoUpload
-                      ? accentColor
-                      : 'rgba(255, 255, 255, 0.2)',
-                  }}
-                >
-                  <span
-                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
-                      cloudAutoUpload ? 'translate-x-5.5' : 'translate-x-0.5'
-                    }`}
-                  />
-                </button>
-              </div>
-
-              {cloudUser ? (
-                <div className="flex flex-col gap-2">
-                  <div className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#0d111a] px-2.5 py-1.5">
-                    <div className="min-w-0 truncate text-[11px] text-emerald-300">
-                      Signed in as{' '}
-                      <span className="font-semibold text-slate-100">
-                        {cloudUser.email || cloudUser.displayName || 'Google user'}
-                      </span>
+            {!minimal && (
+              <div className="flex flex-col gap-2.5 rounded-xl border border-white/10 bg-[#151b28] px-3 py-2.5">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-slate-100">
+                      Cloud game log (Firebase)
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => void handleSignOut()}
-                      disabled={isAuthBusy}
-                      className="shrink-0 rounded border border-white/12 bg-white/5 px-2 py-0.5 text-[10px] font-semibold text-slate-300 transition-colors hover:border-white/25 hover:text-white disabled:opacity-50"
-                    >
-                      Sign out
-                    </button>
+                    <div className="text-[11px] text-slate-400">
+                      Saves completed and abandoned games automatically — no token needed.
+                      {queuedUploads > 0
+                        ? ` ${queuedUploads} queued to sync.`
+                        : ''}
+                    </div>
                   </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => void handleTestCloudSave()}
-                      disabled={isTestingCloud}
-                      className="rounded-lg border border-white/16 bg-white/8 px-3 py-1.5 text-xs font-semibold text-slate-100 transition-colors hover:bg-white/14 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      {isTestingCloud ? 'Testing…' : 'Test cloud save'}
-                    </button>
-                    {queuedUploads > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => void handleSyncQueued()}
-                        disabled={isSyncingQueue}
-                        className="rounded-lg border border-white/16 bg-white/6 px-3 py-1.5 text-xs font-semibold text-slate-100 transition-colors hover:bg-white/12 disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        {isSyncingQueue
-                          ? 'Syncing…'
-                          : `Sync queued (${queuedUploads})`}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ) : (
-                <div className="flex items-center gap-2 pt-0.5">
                   <button
                     type="button"
-                    onClick={() => void handleSignIn()}
-                    disabled={isAuthBusy}
-                    className="rounded-lg px-3.5 py-1.5 text-xs font-bold tracking-wide transition-all hover:brightness-110 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
+                    role="switch"
+                    aria-label="Save games to cloud automatically"
+                    aria-checked={cloudAutoUpload}
+                    onClick={handleToggleCloudAuto}
+                    className="relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors"
                     style={{
-                      backgroundColor: accentColor,
-                      color: accentContrastText,
+                      backgroundColor: cloudAutoUpload
+                        ? accentColor
+                        : 'rgba(255, 255, 255, 0.12)',
+                      borderColor: cloudAutoUpload
+                        ? accentColor
+                        : 'rgba(255, 255, 255, 0.2)',
                     }}
                   >
-                    {isAuthBusy ? 'Signing in…' : 'Sign in with Google'}
+                    <span
+                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                        cloudAutoUpload ? 'translate-x-5.5' : 'translate-x-0.5'
+                      }`}
+                    />
                   </button>
                 </div>
-              )}
 
-              {cloudStatus && (
-                <div
-                  role="status"
-                  className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-medium ${
-                    cloudStatus.kind === 'error'
-                      ? 'border-rose-400/45 bg-rose-500/15 text-rose-200'
-                      : 'border-emerald-400/35 bg-emerald-500/12 text-emerald-200'
-                  }`}
-                >
-                  {cloudStatus.text}
-                </div>
-              )}
-            </div>
+                {cloudUser ? (
+                  <div className="flex flex-col gap-2">
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#0d111a] px-2.5 py-1.5">
+                      <div className="min-w-0 truncate text-[11px] text-emerald-300">
+                        Signed in as{' '}
+                        <span className="font-semibold text-slate-100">
+                          {cloudUser.email || cloudUser.displayName || 'Google user'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleSignOut()}
+                        disabled={isAuthBusy}
+                        className="shrink-0 rounded border border-white/12 bg-white/5 px-2 py-0.5 text-[10px] font-semibold text-slate-300 transition-colors hover:border-white/25 hover:text-white disabled:opacity-50"
+                      >
+                        Sign out
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleTestCloudSave()}
+                        disabled={isTestingCloud}
+                        className="rounded-lg border border-white/16 bg-white/8 px-3 py-1.5 text-xs font-semibold text-slate-100 transition-colors hover:bg-white/14 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {isTestingCloud ? 'Testing…' : 'Test cloud save'}
+                      </button>
+                      {queuedUploads > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => void handleSyncQueued()}
+                          disabled={isSyncingQueue}
+                          className="rounded-lg border border-white/16 bg-white/6 px-3 py-1.5 text-xs font-semibold text-slate-100 transition-colors hover:bg-white/12 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {isSyncingQueue
+                            ? 'Syncing…'
+                            : `Sync queued (${queuedUploads})`}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleSignIn()}
+                      disabled={isAuthBusy}
+                      className="rounded-lg px-3.5 py-1.5 text-xs font-bold tracking-wide transition-all hover:brightness-110 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
+                      style={{
+                        backgroundColor: accentColor,
+                        color: accentContrastText,
+                      }}
+                    >
+                      {isAuthBusy ? 'Signing in…' : 'Sign in with Google'}
+                    </button>
+                  </div>
+                )}
+
+                {cloudStatus && (
+                  <div
+                    role="status"
+                    className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-medium ${
+                      cloudStatus.kind === 'error'
+                        ? 'border-rose-400/45 bg-rose-500/15 text-rose-200'
+                        : 'border-emerald-400/35 bg-emerald-500/12 text-emerald-200'
+                    }`}
+                  >
+                    {cloudStatus.text}
+                  </div>
+                )}
+              </div>
+            )}
           </section>
 
           {/* Autosave Slot */}
@@ -637,164 +646,168 @@ export const SaveModal: React.FC<SaveModalProps> = ({
           </section>
 
           {/* Manual Save Slots */}
-          <section className="flex flex-col gap-2">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                Save Slots
-              </h3>
-            </div>
-
-            {mode === 'ingame' && currentState && (
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  maxLength={48}
-                  value={saveNameDraft}
-                  onChange={(e) => setSaveNameDraft(e.target.value)}
-                  placeholder="Optional save label (e.g. Before attack)"
-                  aria-label="Optional save label"
-                  className="w-full rounded-lg border border-white/14 bg-[#0d111a] px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-white/40 focus:outline-none"
-                />
+          {!minimal && (
+            <section className="flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  Save Slots
+                </h3>
               </div>
-            )}
 
-            <div className="flex flex-col gap-2">
-              {MANUAL_SLOT_IDS.map((slotId) => {
-                const record = store[slotId];
-                const isConfirmOverwrite = confirmOverwriteSlot === slotId;
-                const isConfirmDelete = confirmDeleteSlot === slotId;
+              {mode === 'ingame' && currentState && (
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    maxLength={48}
+                    value={saveNameDraft}
+                    onChange={(e) => setSaveNameDraft(e.target.value)}
+                    placeholder="Optional save label (e.g. Before attack)"
+                    aria-label="Optional save label"
+                    className="w-full rounded-lg border border-white/14 bg-[#0d111a] px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-white/40 focus:outline-none"
+                  />
+                </div>
+              )}
 
-                return (
-                  <div
-                    key={slotId}
-                    className="flex flex-col gap-2 rounded-xl border border-white/10 bg-[#151b28] p-3"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <span
-                        className="shrink-0 rounded border border-white/10 bg-white/5 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider"
-                        style={{ color: record ? accentTextColor : '#94a3b8' }}
-                      >
-                        {MANUAL_SLOT_LABELS[slotId]}
-                      </span>
-                      {record ? (
-                        renderSlotMeta(record)
-                      ) : (
-                        <div className="flex-1 text-xs text-slate-400">
-                          Empty slot
-                        </div>
-                      )}
-                    </div>
+              <div className="flex flex-col gap-2">
+                {MANUAL_SLOT_IDS.map((slotId) => {
+                  const record = store[slotId];
+                  const isConfirmOverwrite = confirmOverwriteSlot === slotId;
+                  const isConfirmDelete = confirmDeleteSlot === slotId;
 
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {mode === 'ingame' && currentState && (
-                        <button
-                          type="button"
-                          onClick={() => handleSaveToSlot(slotId, record !== null)}
-                          className={`rounded-lg px-3 py-1.5 text-xs font-bold tracking-wide transition-all active:scale-[0.98] ${
-                            isConfirmOverwrite
-                              ? 'border border-amber-400/70 bg-amber-500/25 text-amber-100'
-                              : record
-                                ? 'border border-white/16 bg-white/8 text-slate-100 hover:bg-white/14'
-                                : 'hover:brightness-110'
-                          }`}
-                          style={
-                            !record && !isConfirmOverwrite
-                              ? {
-                                  backgroundColor: accentColor,
-                                  color: accentContrastText,
-                                }
-                              : undefined
-                          }
+                  return (
+                    <div
+                      key={slotId}
+                      className="flex flex-col gap-2 rounded-xl border border-white/10 bg-[#151b28] p-3"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <span
+                          className="shrink-0 rounded border border-white/10 bg-white/5 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider"
+                          style={{ color: record ? accentTextColor : '#94a3b8' }}
                         >
-                          {isConfirmOverwrite
-                            ? 'Confirm overwrite?'
-                            : record
-                              ? 'Overwrite'
-                              : 'Save here'}
-                        </button>
-                      )}
+                          {MANUAL_SLOT_LABELS[slotId]}
+                        </span>
+                        {record ? (
+                          renderSlotMeta(record)
+                        ) : (
+                          <div className="flex-1 text-xs text-slate-400">
+                            Empty slot
+                          </div>
+                        )}
+                      </div>
 
-                      {record && (
-                        <>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {mode === 'ingame' && currentState && (
                           <button
                             type="button"
-                            onClick={() => handleLoadRecord(record)}
-                            className="rounded-lg border px-3 py-1.5 text-xs font-semibold transition-all hover:brightness-115 active:scale-[0.98]"
-                            style={{
-                              borderColor: `${accentColor}66`,
-                              backgroundColor: `${accentColor}20`,
-                              color: accentTextColor,
-                            }}
-                          >
-                            Load
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleExportRecord(record)}
-                            className="rounded-lg border border-white/14 bg-white/5 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:bg-white/12"
-                          >
-                            Export
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteSlot(slotId)}
-                            className={`ml-auto rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                              isConfirmDelete
-                                ? 'border-rose-400/60 bg-rose-500/25 text-rose-200'
-                                : 'border-white/10 bg-transparent text-slate-400 hover:border-rose-400/35 hover:text-rose-200'
+                            onClick={() => handleSaveToSlot(slotId, record !== null)}
+                            className={`rounded-lg px-3 py-1.5 text-xs font-bold tracking-wide transition-all active:scale-[0.98] ${
+                              isConfirmOverwrite
+                                ? 'border border-amber-400/70 bg-amber-500/25 text-amber-100'
+                                : record
+                                  ? 'border border-white/16 bg-white/8 text-slate-100 hover:bg-white/14'
+                                  : 'hover:brightness-110'
                             }`}
+                            style={
+                              !record && !isConfirmOverwrite
+                                ? {
+                                    backgroundColor: accentColor,
+                                    color: accentContrastText,
+                                  }
+                                : undefined
+                            }
                           >
-                            {isConfirmDelete ? 'Confirm delete?' : 'Delete'}
+                            {isConfirmOverwrite
+                              ? 'Confirm overwrite?'
+                              : record
+                                ? 'Overwrite'
+                                : 'Save here'}
                           </button>
-                        </>
-                      )}
+                        )}
+
+                        {record && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleLoadRecord(record)}
+                              className="rounded-lg border px-3 py-1.5 text-xs font-semibold transition-all hover:brightness-115 active:scale-[0.98]"
+                              style={{
+                                borderColor: `${accentColor}66`,
+                                backgroundColor: `${accentColor}20`,
+                                color: accentTextColor,
+                              }}
+                            >
+                              Load
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleExportRecord(record)}
+                              className="rounded-lg border border-white/14 bg-white/5 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:bg-white/12"
+                            >
+                              Export
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteSlot(slotId)}
+                              className={`ml-auto rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                                isConfirmDelete
+                                  ? 'border-rose-400/60 bg-rose-500/25 text-rose-200'
+                                  : 'border-white/10 bg-transparent text-slate-400 hover:border-rose-400/35 hover:text-rose-200'
+                              }`}
+                            >
+                              {isConfirmDelete ? 'Confirm delete?' : 'Delete'}
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
-            </div>
-          </section>
+                  );
+                })}
+              </div>
+            </section>
+          )}
 
           {/* File Export / Import */}
-          <section className="flex flex-col gap-2 border-t border-white/10 pt-3">
-            <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-              Save File (.json)
-            </h3>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              {mode === 'ingame' && currentState && (
+          {!minimal && (
+            <section className="flex flex-col gap-2 border-t border-white/10 pt-3">
+              <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                Save File (.json)
+              </h3>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {mode === 'ingame' && currentState && (
+                  <button
+                    type="button"
+                    onClick={handleExportCurrent}
+                    className="flex min-h-[40px] items-center justify-center rounded-lg border border-white/14 bg-white/6 px-3 py-2 text-xs font-semibold text-slate-100 transition-colors hover:border-white/28 hover:bg-white/12 active:scale-[0.98]"
+                  >
+                    Export current match
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={handleExportCurrent}
-                  className="flex min-h-[40px] items-center justify-center rounded-lg border border-white/14 bg-white/6 px-3 py-2 text-xs font-semibold text-slate-100 transition-colors hover:border-white/28 hover:bg-white/12 active:scale-[0.98]"
+                  onClick={() => fileInputRef.current?.click()}
+                  className={`flex min-h-[40px] items-center justify-center rounded-lg border border-white/14 bg-white/6 px-3 py-2 text-xs font-semibold text-slate-100 transition-colors hover:border-white/28 hover:bg-white/12 active:scale-[0.98] ${
+                    mode === 'start' ? 'sm:col-span-2' : ''
+                  }`}
                 >
-                  Export current match
+                  Import save file
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className={`flex min-h-[40px] items-center justify-center rounded-lg border border-white/14 bg-white/6 px-3 py-2 text-xs font-semibold text-slate-100 transition-colors hover:border-white/28 hover:bg-white/12 active:scale-[0.98] ${
-                  mode === 'start' ? 'sm:col-span-2' : ''
-                }`}
-              >
-                Import save file
-              </button>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".json,application/json"
-                onChange={handleImportFileChange}
-                className="hidden"
-              />
-            </div>
-          </section>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={handleImportFileChange}
+                  className="hidden"
+                />
+              </div>
+            </section>
+          )}
         </div>
 
         {/* Footer */}
         {(mode === 'ingame' || onOpenGameLog) && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 bg-[#0e131e] px-4 py-2.5">
             <div className="flex flex-wrap items-center gap-2">
-              {mode === 'ingame' && onOpenFeedback && (
+              {mode === 'ingame' && onOpenFeedback && !minimal && (
                 <button
                   type="button"
                   onClick={() => {
@@ -835,7 +848,19 @@ export const SaveModal: React.FC<SaveModalProps> = ({
                   How to Play
                 </button>
               )}
-              {onOpenGameLog && (
+              {mode === 'ingame' && onEndTest && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onEndTest();
+                  }}
+                  className="rounded-lg border border-amber-400/40 bg-amber-500/12 px-3 py-1.5 text-xs font-bold text-amber-200 transition-colors hover:bg-amber-500/22"
+                >
+                  End test
+                </button>
+              )}
+              {onOpenGameLog && !minimal && (
                 <button
                   type="button"
                   onClick={() => {

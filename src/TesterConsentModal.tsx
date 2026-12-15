@@ -1,3 +1,4 @@
+import { CONFIG } from './rules';
 import React, { useState } from 'react';
 
 interface TesterConsentModalProps {
@@ -34,42 +35,60 @@ export const TesterConsentModal: React.FC<TesterConsentModalProps> = ({
             </h1>
           </div>
 
-          <div className="flex flex-col gap-5 border-t border-white/10 pt-5">
-            <section>
-              <h2 className="text-sm font-semibold text-white">What this is</h2>
-              <p className="mt-1.5 text-sm leading-relaxed text-slate-300">
-                MoldX is an early test of a turn-based strategy game. You
-                grow a mold colony on a kitchen map, compete with a computer
-                rival and survive bacteria. A game takes about 20–40 minutes and
-                you can stop any time.
-              </p>
-            </section>
+          {CONFIG.playtestMinimal ? (
+            <ul className="flex flex-col gap-3 border-t border-white/10 pt-5 text-sm leading-relaxed text-slate-300">
+              <li>
+                We record your moves, the board, timings and your answers to
+                the questions at the end.
+              </li>
+              <li>
+                It&apos;s anonymous: no name, email or device ID. You get a
+                random tester code.
+              </li>
+              <li>
+                Data is sent automatically to the developer&apos;s private test
+                database. To remove your games, send your tester code to whoever
+                gave you the game.
+              </li>
+            </ul>
+          ) : (
+            <div className="flex flex-col gap-5 border-t border-white/10 pt-5">
+              <section>
+                <h2 className="text-sm font-semibold text-white">What this is</h2>
+                <p className="mt-1.5 text-sm leading-relaxed text-slate-300">
+                  MoldX is an early test of a turn-based strategy game. You
+                  grow a mold colony on a kitchen map, compete with a computer
+                  rival and survive bacteria. A game takes about 20–40 minutes and
+                  you can stop any time.
+                </p>
+              </section>
 
-            <section className="border-t border-white/8 pt-4">
-              <h2 className="text-sm font-semibold text-white">
-                What we collect
-              </h2>
-              <p className="mt-1.5 text-sm leading-relaxed text-slate-300">
-                Only game data: the moves you make, the board, timings, which
-                tutorial pages you read, and your answers to the optional
-                questions after a game. No name, email, contacts, location,
-                photos or device identifiers. You get a random anonymous tester
-                code (e.g. <span className="font-mono text-emerald-300">T-7KQ3A</span>).
-                This data is sent automatically to the developer&apos;s private
-                test database at the end of each game and every few turns, so
-                you don&apos;t need to send anything. To have your games removed,
-                send your tester code to whoever shared the game with you.
-              </p>
-            </section>
+              <section className="border-t border-white/8 pt-4">
+                <h2 className="text-sm font-semibold text-white">
+                  What we collect
+                </h2>
+                <p className="mt-1.5 text-sm leading-relaxed text-slate-300">
+                  Only game data: the moves you make, the board, timings, which
+                  tutorial pages you read, and your answers to the optional
+                  questions after a game. No name, email, contacts, location,
+                  photos or device identifiers. You get a random anonymous tester
+                  code (e.g. <span className="font-mono text-emerald-300">T-7KQ3A</span>).
+                  This data is sent automatically to the developer&apos;s private
+                  test database at the end of each game and every few turns, so
+                  you don&apos;t need to send anything. To have your games removed,
+                  send your tester code to whoever shared the game with you.
+                </p>
+              </section>
 
-            <section className="border-t border-white/8 pt-4">
-              <h2 className="text-sm font-semibold text-white">What we ask</h2>
-              <p className="mt-1.5 text-sm leading-relaxed text-slate-300">
-                Read the short guide and play a few games on different
-                difficulties.
-              </p>
-            </section>
-          </div>
+              <section className="border-t border-white/8 pt-4">
+                <h2 className="text-sm font-semibold text-white">What we ask</h2>
+                <p className="mt-1.5 text-sm leading-relaxed text-slate-300">
+                  Read the short guide and play a few games on different
+                  difficulties.
+                </p>
+              </section>
+            </div>
+          )}
         </div>
 
         <div className="mt-7 flex flex-col gap-4 border-t border-white/10 pt-5">

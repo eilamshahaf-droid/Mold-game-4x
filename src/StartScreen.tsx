@@ -44,8 +44,8 @@ interface StartScreenProps {
   onSelectMapType: (mapType: MapTypeId) => void;
   onToggleTutorial: (enabled: boolean) => void;
   onToggleDevMode: (enabled: boolean) => void;
-  onOpenFieldGuide: () => void;
-  onOpenHowToPlay: () => void;
+  onOpenFieldGuide?: () => void;
+  onOpenHowToPlay?: () => void;
   onContinue: () => void;
   onOpenSaves: () => void;
   onStart: () => void;
@@ -520,21 +520,25 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                       {hasActiveAutosave ? 'NEW MATCH' : 'PLAY'}
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={onOpenFieldGuide}
-                      className="h-12 rounded-xl border border-white/15 bg-white/6 px-4 text-xs font-semibold text-slate-200 transition-colors hover:border-white/30 hover:bg-white/12 hover:text-white active:scale-[0.98]"
-                    >
-                      Field Guide
-                    </button>
+                    {onOpenFieldGuide && (
+                      <button
+                        type="button"
+                        onClick={onOpenFieldGuide}
+                        className="h-12 rounded-xl border border-white/15 bg-white/6 px-4 text-xs font-semibold text-slate-200 transition-colors hover:border-white/30 hover:bg-white/12 hover:text-white active:scale-[0.98]"
+                      >
+                        Field Guide
+                      </button>
+                    )}
 
-                    <button
-                      type="button"
-                      onClick={onOpenHowToPlay}
-                      className="h-12 rounded-xl border border-white/15 bg-white/6 px-4 text-xs font-semibold text-slate-200 transition-colors hover:border-white/30 hover:bg-white/12 hover:text-white active:scale-[0.98]"
-                    >
-                      How to Play
-                    </button>
+                    {onOpenHowToPlay && (
+                      <button
+                        type="button"
+                        onClick={onOpenHowToPlay}
+                        className="h-12 rounded-xl border border-white/15 bg-white/6 px-4 text-xs font-semibold text-slate-200 transition-colors hover:border-white/30 hover:bg-white/12 hover:text-white active:scale-[0.98]"
+                      >
+                        How to Play
+                      </button>
+                    )}
 
                     {hasAnySaves && (
                       <button
@@ -900,13 +904,15 @@ export const StartScreen: React.FC<StartScreenProps> = ({
             </button>
 
             <div className="flex flex-wrap items-center justify-end gap-1.5">
-              <button
-                type="button"
-                onClick={onOpenFieldGuide}
-                className="rounded-lg border border-white/15 bg-white/6 px-2.5 py-1.5 text-xs font-semibold text-slate-200 transition-colors hover:border-white/30 hover:bg-white/12 hover:text-white active:scale-[0.98]"
-              >
-                Field Guide
-              </button>
+              {onOpenFieldGuide && (
+                <button
+                  type="button"
+                  onClick={onOpenFieldGuide}
+                  className="rounded-lg border border-white/15 bg-white/6 px-2.5 py-1.5 text-xs font-semibold text-slate-200 transition-colors hover:border-white/30 hover:bg-white/12 hover:text-white active:scale-[0.98]"
+                >
+                  Field Guide
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onOpenSaves}
@@ -914,13 +920,15 @@ export const StartScreen: React.FC<StartScreenProps> = ({
               >
                 {hasAnySaves ? 'Saved games' : 'Import save'}
               </button>
-              <button
-                type="button"
-                onClick={onOpenHowToPlay}
-                className="rounded-lg border border-white/15 bg-white/6 px-2.5 py-1.5 text-xs font-semibold text-slate-200 transition-colors hover:border-white/30 hover:bg-white/12 hover:text-white active:scale-[0.98]"
-              >
-                How to Play
-              </button>
+              {onOpenHowToPlay && (
+                <button
+                  type="button"
+                  onClick={onOpenHowToPlay}
+                  className="rounded-lg border border-white/15 bg-white/6 px-2.5 py-1.5 text-xs font-semibold text-slate-200 transition-colors hover:border-white/30 hover:bg-white/12 hover:text-white active:scale-[0.98]"
+                >
+                  How to Play
+                </button>
+              )}
             </div>
           </div>
 

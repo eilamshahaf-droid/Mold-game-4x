@@ -746,14 +746,18 @@ export const EvolutionModal: React.FC<EvolutionModalProps> = ({
               <p className="text-sm font-bold leading-snug text-white">
                 {enzDef.shortText}
               </p>
-              <p className="text-[11px] leading-snug text-slate-400">
-                Max 1 enzyme per turn · paid in Spores · opens the 3 win paths.
-              </p>
+              {!CONFIG.playtestMinimal && (
+                <p className="text-[11px] leading-snug text-slate-400">
+                  Max 1 enzyme per turn · paid in Spores · opens the 3 win paths.
+                </p>
+              )}
             </div>
 
-            <p className="text-[11px] italic leading-snug text-slate-400">
-              {enzDef.fact}
-            </p>
+            {!CONFIG.playtestMinimal && (
+              <p className="text-[11px] italic leading-snug text-slate-400">
+                {enzDef.fact}
+              </p>
+            )}
           </div>
 
           <div className="mt-3 flex items-center gap-2 border-t border-slate-800/80 pt-2.5 lg:mt-5 lg:pt-3.5">
@@ -885,18 +889,22 @@ export const EvolutionModal: React.FC<EvolutionModalProps> = ({
                 </p>
               )}
 
-              <p className="text-[11px] leading-snug text-slate-400">
-                Repeatable Tier 3 ({CONFIG.mutationBaseCost} /{' '}
-                {CONFIG.mutationBaseCost + CONFIG.mutationStepCost} /{' '}
-                {CONFIG.mutationBaseCost + CONFIG.mutationStepCost * 2} Spores,
-                1 per turn). Opens after {CONFIG.tier2UnlockPerPath} Tier 1 in{' '}
-                {pathDef.name} (no Tier 2 needed).
-              </p>
+              {!CONFIG.playtestMinimal && (
+                <p className="text-[11px] leading-snug text-slate-400">
+                  Repeatable Tier 3 ({CONFIG.mutationBaseCost} /{' '}
+                  {CONFIG.mutationBaseCost + CONFIG.mutationStepCost} /{' '}
+                  {CONFIG.mutationBaseCost + CONFIG.mutationStepCost * 2} Spores,
+                  1 per turn). Opens after {CONFIG.tier2UnlockPerPath} Tier 1 in{' '}
+                  {pathDef.name} (no Tier 2 needed).
+                </p>
+              )}
             </div>
 
-            <p className="text-[11px] italic leading-snug text-slate-400">
-              {mutDef.fact}
-            </p>
+            {!CONFIG.playtestMinimal && (
+              <p className="text-[11px] italic leading-snug text-slate-400">
+                {mutDef.fact}
+              </p>
+            )}
           </div>
 
           <div className="mt-3 flex items-center gap-2 border-t border-slate-800/80 pt-2.5 lg:mt-5 lg:pt-3.5">
@@ -1015,9 +1023,11 @@ export const EvolutionModal: React.FC<EvolutionModalProps> = ({
             </div>
           </div>
 
-          <p className="text-[11px] italic leading-snug text-slate-400">
-            {selDef.fact}
-          </p>
+          {!CONFIG.playtestMinimal && (
+            <p className="text-[11px] italic leading-snug text-slate-400">
+              {selDef.fact}
+            </p>
+          )}
         </div>
 
         <div className="mt-3 flex items-center gap-2 border-t border-slate-800/80 pt-2.5 lg:mt-5 lg:pt-3.5">

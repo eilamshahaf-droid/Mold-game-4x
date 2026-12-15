@@ -8,6 +8,7 @@ import {
   AdminExportDocument,
   fetchAllPlaytestGamesForAdmin,
   triggerAdminExportDownload,
+  triggerAdminSurveyCsvDownload,
 } from './playtest';
 
 interface AdminExportPageProps {
@@ -86,6 +87,25 @@ export const AdminExportPage: React.FC<AdminExportPageProps> = ({ onExit }) => {
     }
   };
 
+  const handleDownloadSurveyCsv = async () => {
+    setBusyDownload(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const docs = lastDocs ?? (await fetchAllPlaytestGamesForAdmin());
+      setLastDocs(docs);
+      const rows = triggerAdminSurveyCsvDownload(docs);
+      setStatusMessage(
+        `Downloaded survey answers from ${rows} ${rows === 1 ? 'game' : 'games'}.`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMessage(`Survey export failed: ${msg}`);
+    } finally {
+      setBusyDownload(false);
+    }
+  };
+
   return (
     <div className="min-h-dvh w-full bg-[#0b0d12] px-4 py-8 text-slate-100">
       <div className="mx-auto flex w-full max-w-lg flex-col gap-5 rounded-2xl border border-white/14 bg-[#121722] p-6 shadow-2xl">
@@ -155,6 +175,14 @@ export const AdminExportPage: React.FC<AdminExportPageProps> = ({ onExit }) => {
                 className="flex h-12 w-full items-center justify-center rounded-xl bg-[#19e3c2] px-4 text-sm font-bold text-[#051d1a] shadow-lg transition-all hover:brightness-110 disabled:opacity-50"
               >
                 {busyDownload ? 'Downloading…' : 'Download all games'}
+              </button>
+              <button
+                type="button"
+                disabled={busyDownload}
+                onClick={() => void handleDownloadSurveyCsv()}
+                className="flex h-11 w-full items-center justify-center rounded-xl border border-white/16 bg-white/6 px-4 text-sm font-semibold text-white transition-colors hover:bg-white/12 disabled:opacity-50"
+              >
+                Download survey answers (CSV)
               </button>
             </>
           )}

@@ -736,6 +736,9 @@ export const CONFIG = {
   defaultDifficulty: 'easy' as DifficultyId,
   defaultMapType: 'bread_slice' as MapTypeId,
   defaultTutorialEnabled: true,
+  // Paid external playtest build: minimal text, the gated tutorial is the only teaching,
+  // and the survey opens after the first full game. Set to false to bring all texts back.
+  playtestMinimal: true,
 
   // Tutorial trigger thresholds
   tutorialBuildTipMaxTurns: 3,

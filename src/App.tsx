@@ -65,11 +65,13 @@ import {
   diffGameStatesForEvents,
   finalizePlaytestGame,
   grantPlaytestConsent,
+  hasCompletedPlaytestSurvey,
   hasCompletedTutorialOnce,
   hasPlaytestConsent,
   hasSeenOnboardingCards,
   isEndTurnNudgeDisabled,
   markOnboardingCardsSeen,
+  markPlaytestSurveyCompleted,
   markTutorialCompletedOnce,
   recordPlaytestConquestBlocked,
   recordPlaytestEndTurnNudge,
@@ -77,6 +79,7 @@ import {
   recordPlaytestLongPause,
   recordPlaytestNotice,
   recordPlaytestRaceBarTap,
+  recordPlaytestTestEnded,
   recordPlaytestTurn,
   recordPlaytestTutorialAutoHelped,
   recordPlaytestTutorialSkipped,
@@ -95,6 +98,7 @@ import { TesterConsentModal } from './TesterConsentModal';
 import { HowToPlayGuide } from './HowToPlayGuide';
 import { PlaytestPanel } from './PlaytestPanel';
 import { PostGameSurveyModal } from './PostGameSurveyModal';
+import { PlaytestSurveyV2Modal } from './PlaytestSurveyV2Modal';
 import { AdminExportPage } from './AdminExportPage';
 import { OnboardingCardsModal } from './OnboardingCardsModal';
 import {
@@ -833,7 +837,10 @@ export default function App() {
   const [reduceEffects, setReduceEffects] = useState<boolean>(() =>
     getInitialReduceEffects()
   );
-  const [startView, setStartView] = useState<'welcome' | 'setup'>('welcome');
+  // Minimal playtest build opens straight on mold setup (the landing page is mostly text)
+  const [startView, setStartView] = useState<'welcome' | 'setup'>(
+    CONFIG.playtestMinimal ? 'setup' : 'welcome'
+  );
   const [showWelcome, setShowWelcome] = useState<boolean>(false);
   const [welcomeOpenedByPlay, setWelcomeOpenedByPlay] = useState<boolean>(false);
   const [showFieldGuide, setShowFieldGuide] = useState<boolean>(false);
@@ -873,6 +880,11 @@ export default function App() {
   const [showHowToGuide, setShowHowToGuide] = useState<boolean>(false);
   const [howToGuideIsReopen, setHowToGuideIsReopen] = useState<boolean>(false);
   const [showPostGameSurvey, setShowPostGameSurvey] = useState<boolean>(false);
+  const [surveyEndedBy, setSurveyEndedBy] = useState<'game_over' | 'end_test'>(
+    'game_over'
+  );
+  const [returnToMenuAfterSurvey, setReturnToMenuAfterSurvey] =
+    useState<boolean>(false);
   const [playtestStatusVersion, setPlaytestStatusVersion] = useState<number>(0);
   const [uploadToast, setUploadToast] = useState<{
     kind: 'ok' | 'error';
@@ -1075,7 +1087,12 @@ export default function App() {
     setPlaytestConsented(true);
     setTutorialEnabled(true);
     startAfterOnboardingRef.current = false;
-    setShowOnboardingCards(true);
+    if (CONFIG.playtestMinimal) {
+      // Minimal playtest build: no intro cards, the gated tutorial is the only teaching
+      markOnboardingCardsSeen();
+    } else {
+      setShowOnboardingCards(true);
+    }
     setPlaytestStatusVersion((v) => v + 1);
   }, []);
 
@@ -1098,7 +1115,13 @@ export default function App() {
         savePlaytestSurveyResponse(ptId, response);
         syncPlaytestAndRefresh(ptId);
       }
+      if (CONFIG.playtestMinimal && !response.skipped) {
+        markPlaytestSurveyCompleted();
+      }
       showUploadToast('ok', 'Thanks! Your game was saved.');
+      if (response.endedBy === 'end_test') {
+        setReturnToMenuAfterSurvey(true);
+      }
     },
     [syncPlaytestAndRefresh, showUploadToast]
   );
@@ -1455,9 +1478,19 @@ export default function App() {
       }
       finalizePlaytestGame(ptId, gameState);
       finalizedPlaytestGameIdRef.current = ptId;
+      if (CONFIG.playtestMinimal) {
+        // Paid playtest: the survey opens after the first full game only
+        if (!hasCompletedPlaytestSurvey()) {
+          recordPlaytestTestEnded(ptId, gameState.turn, 'game_over');
+          surveyPlaytestGameIdRef.current = ptId;
+          setSurveyEndedBy('game_over');
+          setShowPostGameSurvey(true);
+        }
+      } else {
+        surveyPlaytestGameIdRef.current = ptId;
+        setShowPostGameSurvey(true);
+      }
       syncPlaytestAndRefresh(ptId);
-      surveyPlaytestGameIdRef.current = ptId;
-      setShowPostGameSurvey(true);
     }
 
     if (!turnLoggedForGameOverRef.current) {
@@ -1633,7 +1666,7 @@ export default function App() {
   ]);
 
   const handleStartFromStartScreen = useCallback(() => {
-    if (!hasSeenOnboardingCards()) {
+    if (!CONFIG.playtestMinimal && !hasSeenOnboardingCards()) {
       startAfterOnboardingRef.current = true;
       setShowOnboardingCards(true);
       return;
@@ -1704,7 +1737,7 @@ export default function App() {
         map: generateMap(nextSeed, CONFIG.mapRadius, selectedMapType),
       });
     }
-    setStartView('welcome');
+    setStartView(CONFIG.playtestMinimal ? 'setup' : 'welcome');
     setScreen('start');
   }, [
     abandonActiveGameIfUnfinished,
@@ -1712,6 +1745,28 @@ export default function App() {
     clearMatchBannerTimer,
     selectedMapType,
   ]);
+
+
+  // "End test" (in-game menu, minimal playtest build): close the game record and open the survey
+  const handleEndTest = useCallback(() => {
+    const ptId = activePlaytestGameIdRef.current;
+    setShowSaves(false);
+    if (!ptId || hasCompletedPlaytestSurvey()) {
+      setReturnToMenuAfterSurvey(true);
+      return;
+    }
+    recordPlaytestTestEnded(ptId, gameStateRef.current.turn, 'end_test');
+    abandonActiveGameIfUnfinished();
+    surveyPlaytestGameIdRef.current = ptId;
+    setSurveyEndedBy('end_test');
+    setShowPostGameSurvey(true);
+  }, [abandonActiveGameIfUnfinished]);
+
+  useEffect(() => {
+    if (!returnToMenuAfterSurvey) return;
+    setReturnToMenuAfterSurvey(false);
+    handleChangeMold();
+  }, [returnToMenuAfterSurvey, handleChangeMold]);
 
   const handleLoadSavedState = useCallback(
     (loaded: GameState, label: string) => {
@@ -3538,6 +3593,7 @@ export default function App() {
     }
     const nudgeTurnKey = `${activeGameLogIdRef.current ?? ''}:${gameStateRef.current.seed}:${gameStateRef.current.turn}`;
     if (
+      !CONFIG.playtestMinimal &&
       affordableClaimableKeys.size > 0 &&
       !isEndTurnNudgeDisabled() &&
       endTurnNudgeDismissedKeyRef.current !== nudgeTurnKey
@@ -4068,6 +4124,7 @@ export default function App() {
   // Contextual tutorial tips (only evaluate AFTER the 7-step guided tutorial finishes)
   useEffect(() => {
     if (
+      CONFIG.playtestMinimal ||
       screen !== 'playing' ||
       !tutorialEnabled ||
       tutorial.skipped ||
@@ -4345,7 +4402,8 @@ export default function App() {
     !showEndTurnNudge &&
     !showWinConditions &&
     !isRivalTurn &&
-    !gameState.isGameOver
+    !gameState.isGameOver &&
+    !CONFIG.playtestMinimal
       ? tutorial.activeTip
       : null;
 
@@ -4911,7 +4969,7 @@ export default function App() {
           onStart={handleFinishOnboardingCards}
         />
         <HowToPlayGuide
-          open={playtestConsented && showHowToGuide}
+          open={!CONFIG.playtestMinimal && playtestConsented && showHowToGuide}
           isReopen={howToGuideIsReopen}
           onClose={() => setShowHowToGuide(false)}
         />
@@ -4919,17 +4977,29 @@ export default function App() {
           visible={playtestConsented}
           isPlaying={screen === 'playing'}
           statusVersion={playtestStatusVersion}
-          onOpenGuide={() => {
-            setHowToGuideIsReopen(true);
-            setShowHowToGuide(true);
-          }}
+          onOpenGuide={
+            CONFIG.playtestMinimal
+              ? undefined
+              : () => {
+                  setHowToGuideIsReopen(true);
+                  setShowHowToGuide(true);
+                }
+          }
           onDataDeleted={handlePlaytestDataDeleted}
           onSyncComplete={() => setPlaytestStatusVersion((v) => v + 1)}
         />
-        <PostGameSurveyModal
-          open={playtestConsented && showPostGameSurvey}
-          onComplete={handleCompletePostGameSurvey}
-        />
+        {CONFIG.playtestMinimal ? (
+          <PlaytestSurveyV2Modal
+            open={playtestConsented && showPostGameSurvey}
+            endedBy={surveyEndedBy}
+            onComplete={handleCompletePostGameSurvey}
+          />
+        ) : (
+          <PostGameSurveyModal
+            open={playtestConsented && showPostGameSurvey}
+            onComplete={handleCompletePostGameSurvey}
+          />
+        )}
       </>
     );
   };
@@ -4973,11 +5043,17 @@ export default function App() {
           onSelectMapType={handleSelectMapType}
           onToggleTutorial={handleToggleTutorial}
           onToggleDevMode={handleToggleDevMode}
-          onOpenFieldGuide={() => setShowFieldGuide(true)}
-          onOpenHowToPlay={() => {
-            setHowToGuideIsReopen(true);
-            setShowHowToGuide(true);
-          }}
+          onOpenFieldGuide={
+            CONFIG.playtestMinimal ? undefined : () => setShowFieldGuide(true)
+          }
+          onOpenHowToPlay={
+            CONFIG.playtestMinimal
+              ? undefined
+              : () => {
+                  setHowToGuideIsReopen(true);
+                  setShowHowToGuide(true);
+                }
+          }
           onContinue={handleContinueAutosave}
           onOpenSaves={() => setShowSaves(true)}
           onStart={handleStartFromStartScreen}
@@ -5188,28 +5264,30 @@ export default function App() {
                   {gameState.turn} / {CONFIG.turnLimit}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  if (isGuidedLocked) {
-                    triggerGuidedWrongTap();
-                    return;
-                  }
-                  setShowEvolve(false);
-                  setShowSaves(false);
-                  setShowFieldGuide(true);
-                }}
-                aria-disabled={isGuidedLocked || undefined}
-                aria-label="Open Field Guide"
-                title="Field Guide"
-                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-white/18 bg-white/8 text-xs font-bold text-slate-100 transition-colors active:scale-95 ${
-                  isGuidedLocked
-                    ? 'cursor-not-allowed opacity-40'
-                    : 'hover:border-white/35 hover:bg-white/15'
-                }`}
-              >
-                ?
-              </button>
+              {!CONFIG.playtestMinimal && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isGuidedLocked) {
+                      triggerGuidedWrongTap();
+                      return;
+                    }
+                    setShowEvolve(false);
+                    setShowSaves(false);
+                    setShowFieldGuide(true);
+                  }}
+                  aria-disabled={isGuidedLocked || undefined}
+                  aria-label="Open Field Guide"
+                  title="Field Guide"
+                  className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-white/18 bg-white/8 text-xs font-bold text-slate-100 transition-colors active:scale-95 ${
+                    isGuidedLocked
+                      ? 'cursor-not-allowed opacity-40'
+                      : 'hover:border-white/35 hover:bg-white/15'
+                  }`}
+                >
+                  ?
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -6035,7 +6113,7 @@ export default function App() {
                           </button>
                         )}
                       </div>
-                      {isBiofilm && (
+                      {isBiofilm && !CONFIG.playtestMinimal && (
                         <p className="text-[11px] italic text-teal-200/80">
                           Yeasts build a sticky biofilm that shields them, then break it up and spread.
                         </p>
@@ -6492,12 +6570,23 @@ export default function App() {
             onSavesChanged={() => setSavesVersion((n) => n + 1)}
             onReturnToMenu={handleChangeMold}
             onOpenFeedback={() => setShowFeedback(true)}
-            onOpenFieldGuide={() => setShowFieldGuide(true)}
-            onOpenHowToPlay={() => {
-              setShowSaves(false);
-              setHowToGuideIsReopen(true);
-              setShowHowToGuide(true);
-            }}
+            onOpenFieldGuide={
+              CONFIG.playtestMinimal ? undefined : () => setShowFieldGuide(true)
+            }
+            onOpenHowToPlay={
+              CONFIG.playtestMinimal
+                ? undefined
+                : () => {
+                    setShowSaves(false);
+                    setHowToGuideIsReopen(true);
+                    setShowHowToGuide(true);
+                  }
+            }
+            onEndTest={
+              CONFIG.playtestMinimal && playtestConsented && !gameState.isGameOver
+                ? handleEndTest
+                : undefined
+            }
             onOpenGameLog={handleOpenGameLog}
             cloudUser={cloudUser}
             reduceEffects={reduceEffects}
@@ -6596,14 +6685,20 @@ export default function App() {
               >
                 Play again
               </button>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowFeedback(true)}
-                  className="flex h-11 items-center justify-center rounded-xl border border-white/16 bg-white/6 text-sm font-semibold text-slate-100 transition-colors hover:border-white/30 hover:bg-white/10 active:scale-[0.985]"
-                >
-                  Feedback
-                </button>
+              <div
+                className={`grid gap-2 ${
+                  CONFIG.playtestMinimal ? 'grid-cols-1' : 'grid-cols-2'
+                }`}
+              >
+                {!CONFIG.playtestMinimal && (
+                  <button
+                    type="button"
+                    onClick={() => setShowFeedback(true)}
+                    className="flex h-11 items-center justify-center rounded-xl border border-white/16 bg-white/6 text-sm font-semibold text-slate-100 transition-colors hover:border-white/30 hover:bg-white/10 active:scale-[0.985]"
+                  >
+                    Feedback
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={handleChangeMold}
