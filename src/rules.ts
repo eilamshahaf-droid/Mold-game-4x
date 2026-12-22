@@ -786,7 +786,8 @@ export const CONFIG = {
   defaultRivalChoice: 'random' as 'random' | MoldId,
   defaultDifficulty: 'easy' as DifficultyId,
   defaultMapType: 'bread_slice' as MapTypeId,
-  defaultTutorialEnabled: true,
+  // First Dish always opens for a brand-new player; after that it is opt-in on the setup screen
+  defaultTutorialEnabled: false,
   // Paid external playtest build: minimal text, the gated tutorial is the only teaching,
   // and the survey opens after the first full game. Set to false to bring all texts back.
   playtestMinimal: true,

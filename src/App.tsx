@@ -1130,7 +1130,6 @@ export default function App() {
     grantPlaytestConsent();
     markWelcomeSeen();
     setPlaytestConsented(true);
-    setTutorialEnabled(true);
     startAfterOnboardingRef.current = false;
     if (CONFIG.playtestMinimal) {
       // Minimal playtest build: no intro cards, the gated tutorial is the only teaching
