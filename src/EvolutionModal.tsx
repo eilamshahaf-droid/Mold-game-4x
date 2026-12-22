@@ -595,7 +595,7 @@ const DetailSheet: React.FC<{
     const def = CONFIG.enzymes[item.id];
     name = def.name;
     color = def.color;
-    lines = [def.shortText];
+    lines = [def.shortText.replace(/\.$/, '')];
     owned = hasColonyEnzyme(gameState, 'player', item.id);
     cost = CONFIG.enzymeCost;
     canBuy = canBuyEnzymeForColony(gameState, 'player', item.id);
@@ -634,9 +634,17 @@ const DetailSheet: React.FC<{
       );
     }
     if (impact.newClaims > 0)
-      nowParts.push(<span key="claims">{impact.newClaims} more hexes to claim</span>);
+      nowParts.push(
+        <span key="claims">
+          +{impact.newClaims} {impact.newClaims === 1 ? 'hex' : 'hexes'} to claim
+        </span>
+      );
     if (impact.newConquests > 0)
-      nowParts.push(<span key="conq">{impact.newConquests} rival hexes open up</span>);
+      nowParts.push(
+        <span key="conq">
+          +{impact.newConquests} rival {impact.newConquests === 1 ? 'hex' : 'hexes'} to take
+        </span>
+      );
     if (impact.claimSaving > 0)
       nowParts.push(
         <span key="save" className="inline-flex items-center gap-1">

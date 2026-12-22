@@ -338,10 +338,9 @@ export const HexPip: React.FC<{
     <path
       d="M10 1.6 18.2 6.3v9.8L10 20.8 1.8 16.1V6.3Z"
       fill={filled ? color : 'rgba(255,255,255,0.04)'}
-      stroke={filled ? color : 'rgba(214,236,228,0.5)'}
+      stroke={filled ? color : 'rgba(214,236,228,0.42)'}
       strokeWidth="1.8"
       strokeLinejoin="round"
-      strokeDasharray={filled ? undefined : '3 2.4'}
     />
     {filled && (
       <path

@@ -370,6 +370,7 @@ export function hasUsefulMoves(
     for (const d of Rules.DISTRICT_ORDER) {
       if (
         d !== 'brush' &&
+        sugar >= Rules.getDistrictCost(d, state.districtsBuiltCount) &&
         Rules.canBuildSpecificDistrictForColony(state, 'player', hex.key, d)
       ) {
         return true;

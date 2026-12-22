@@ -193,9 +193,7 @@ import {
   canBuildDistrictOnHex,
   canBuildSpecificDistrictForColony,
   canClaimHex,
-  canConquerHexForColony,
   canFerment,
-  canKillEnemyYeast,
   claimHex,
   conquerHex,
   ferment,
@@ -206,8 +204,6 @@ import {
   createInitialGameState,
   debugSpawnAllSwarms,
   finishTurnAfterRival,
-  formatWornMultiplier,
-  formatYieldParts,
   getAttackerPressure,
   getBacteriaAttackCostForColony,
   getClaimCostForHex,
@@ -215,42 +211,27 @@ import {
   getColonyEnzymes,
   getColonyMutations,
   getColonyScoreBreakdown,
-  getColonyYeastUpkeep,
   getConquerableHexKeysForColony,
   getConquestBreakdown,
-  getConquestCostForColony,
   getDifficultyDefinition,
-  getDistrictCost,
   getDistrictDefinition,
-  getDistrictYield,
   getEnzymeDefinition,
   getHabitableControlSummary,
   getHexWornLevel,
-  getHexWornMultiplier,
   getMapTypeDefinition,
-  getMaxConquestsPerTurn,
   getMaxYeastAlive,
   getMoldDefinition,
   getMutationDefinition,
-  getNestAtKey,
-  getNeurosporaMomentumSteps,
   getNextUpkeep,
   getPressureTargetKeysFromHex,
-  getRequiredConquestMargin,
   getRequiredConquestMarginForHex,
   getRequiredEnzymeForTerrain,
   getSpreadableYeastHexKeys,
-  getSwarmAtKey,
   getTerrainDefinition,
-  getTotalDryMoistureDrainForColony,
   getTraitDefinition,
-  getYeastAtKey,
   getYeastAttackCost,
-  getYeastAttackDamage,
-  getYeastMaxLifespan,
   hasAnyAffordableTrait,
   hasColonyTrait,
-  hasFireWaker,
   hexDistance,
   hexKey,
   isAdjacentToColony,
@@ -258,10 +239,7 @@ import {
   isColonyWithinDistance,
   isHabitableForColony,
   isHexDamagedBy,
-  isHexLeechedByEnemy,
   isHexSettlingAgainst,
-  isYeastBlocked,
-  isYeastReachableByColony,
   killEnemyYeast,
   resolveRivalMold,
   spreadYeast,
@@ -599,6 +577,33 @@ function findBestBuildableCoord(state: GameState): AxialCoord | null {
     }
   }
   return preferred ?? fallback;
+}
+
+const HISTORY_STORAGE_KEY = 'moldx_history_v1';
+
+/** Hexes-per-turn curve of the current match, so a reloaded tab still gets its end graph. */
+function saveHistory(seed: number, points: readonly HistoryPoint[]): void {
+  try {
+    window.localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify({ seed, points }));
+  } catch {
+    // The graph is optional
+  }
+}
+
+function loadHistory(seed: number, beforeTurn: number): HistoryPoint[] {
+  try {
+    const raw = JSON.parse(window.localStorage.getItem(HISTORY_STORAGE_KEY) ?? 'null');
+    if (!raw || raw.seed !== seed || !Array.isArray(raw.points)) return [];
+    return raw.points.filter(
+      (p: HistoryPoint) =>
+        typeof p?.turn === 'number' &&
+        typeof p.you === 'number' &&
+        typeof p.rival === 'number' &&
+        p.turn < beforeTurn
+    );
+  } catch {
+    return [];
+  }
 }
 
 /** The match wears the player's mold: every accent in index.css reads these variables. */
@@ -1908,7 +1913,7 @@ export default function App() {
       turnActionsRef.current = createEmptyPlayerTurnActions();
       turnPlayerBacteriaRef.current = createEmptyBacteriaEvents();
       setLogHistory([]);
-      setHistory([]);
+      setHistory(loadHistory(loaded.seed, loaded.turn));
       setGameState({ ...loaded, lastEvent: `Loaded: ${label}` });
       setSeedDraft(String(loaded.seed));
       setSelectedKey(null);
@@ -2000,43 +2005,12 @@ export default function App() {
     () => getMaxYeastAlive(gameState.playerTraits),
     [gameState.playerTraits]
   );
-  const playerBacteriaAttackCost = useMemo(
-    () => getBacteriaAttackCostForColony(gameState, 'player'),
-    [gameState]
-  );
-  const playerYeastAttackCost = getYeastAttackCost();
-  const playerYeastAttackDamage = useMemo(
-    () => getYeastAttackDamage(gameState.playerTraits),
-    [gameState.playerTraits]
-  );
-  const playerYeastUpkeep = useMemo(
-    () =>
-      getColonyYeastUpkeep(
-        gameState.yeastCells,
-        'player',
-        gameState.playerTraits
-      ),
-    [gameState.yeastCells, gameState.playerTraits]
-  );
-  const playerDryDrain = useMemo(
-    () =>
-      getTotalDryMoistureDrainForColony(
-        gameState.hexes,
-        gameState.yeastCells,
-        'player'
-      ),
-    [gameState.hexes, gameState.yeastCells]
-  );
   const playerScoreBreakdown = useMemo(
     () => getColonyScoreBreakdown(gameState, 'player'),
     [gameState]
   );
   const rivalScoreBreakdown = useMemo(
     () => getColonyScoreBreakdown(gameState, 'rival'),
-    [gameState]
-  );
-  const playerHasOsmoticYeast = useMemo(
-    () => hasColonyTrait(gameState, 'player', 'osmotic_yeast'),
     [gameState]
   );
   const playerHasFerment = useMemo(
@@ -2466,17 +2440,8 @@ export default function App() {
     ? getTerrainDefinition(selectedHex.terrain)
     : null;
 
-  const selectedNest = selectedHex
-    ? getNestAtKey(gameState.nests, selectedHex.key) ?? null
-    : null;
 
-  const selectedSwarm = selectedHex
-    ? getSwarmAtKey(gameState.swarms, selectedHex.key) ?? null
-    : null;
 
-  const selectedYeast = selectedHex
-    ? getYeastAtKey(gameState.yeastCells, selectedHex.key) ?? null
-    : null;
 
   const selectedCanClaim = selectedHex
     ? canClaimHex(gameState, selectedHex.key)
@@ -2486,16 +2451,8 @@ export default function App() {
     ? canBuildDistrictOnHex(gameState, selectedHex.key)
     : false;
 
-  const selectedCanAttack = selectedHex
-    ? canAttackHex(gameState, selectedHex.key)
-    : false;
 
-  const selectedIsRivalHex = selectedHex?.owner === 'rival';
 
-  const selectedConquestBreakdown = useMemo(() => {
-    if (!selectedHex || !selectedIsRivalHex) return null;
-    return getConquestBreakdown(gameState, 'player', selectedHex.key);
-  }, [gameState, selectedHex, selectedIsRivalHex]);
 
   const pressureHighlightKeys = useMemo(() => {
     if (!selectedHex || gameState.isGameOver) return EMPTY_KEY_SET;
@@ -2531,47 +2488,14 @@ export default function App() {
     selectedHex,
   ]);
 
-  const selectedCanKillEnemyYeast =
-    selectedHex !== null &&
-    selectedYeast !== null &&
-    selectedYeast.owner === 'rival'
-      ? canKillEnemyYeast(gameState, selectedHex.key)
-      : false;
 
-  const selectedCanConquer = selectedHex
-    ? canConquerHexForColony(gameState, 'player', selectedHex.key)
-    : false;
 
-  const selectedClaimCost =
-    selectedHex && selectedCanClaim
-      ? getClaimCostForHex(gameState, 'player', selectedHex.key)
-      : null;
 
-  const selectedIsAirborneClaim =
-    selectedHex && selectedCanClaim
-      ? !isAdjacentToColony(gameState.hexes, selectedHex, 'player')
-      : false;
 
-  const playerMaxConquests = useMemo(
-    () => getMaxConquestsPerTurn(gameState, 'player'),
-    [gameState]
-  );
 
-  const selectedConquestCost =
-    selectedConquestBreakdown && selectedConquestBreakdown.canConquerIgnoringSugar
-      ? selectedConquestBreakdown.cost
-      : null;
 
-  const canAffordSelectedClaim =
-    selectedClaimCost !== null &&
-    gameState.resources.sugar >= selectedClaimCost;
 
-  const canAffordSelectedConquest =
-    selectedConquestCost !== null &&
-    gameState.resources.sugar >= selectedConquestCost;
 
-  const canAffordAttack =
-    gameState.resources.sugar >= playerBacteriaAttackCost;
 
   // Debug "New map" keeps the current match's molds, difficulty and map type
   const handleNewMap = useCallback(() => {
@@ -3385,7 +3309,7 @@ export default function App() {
         );
         setBoardMarks([...report.lost.map((l) => l.mark), ...report.threats]);
         if (report.lost.length > 0 && !finished.isGameOver) {
-          setBruiseToken((n) => n + 1);
+          setBruiseToken(Date.now());
           playSound('loss');
         }
         const phaseBacteria = extractBacteriaPhaseEvents(
@@ -3583,7 +3507,6 @@ export default function App() {
   const seedChanged = seedDraft.trim() !== String(gameState.seed);
   const playerNet = useMemo(() => readPlayerNet(gameState), [gameState]);
   const moistureForecast = useMemo(() => readMoisture(gameState), [gameState]);
-  const netMoisture = moistureForecast.net;
   const goalHexes = Math.ceil(
     habitableControl.totalHabitable * currentMapDominationFraction
   );
@@ -3611,6 +3534,9 @@ export default function App() {
       return [...prev, point];
     });
   }, [screen, isRivalTurn, gameState.turn, gameState.seed, ownedCount, rivalOwnedCount]);
+  useEffect(() => {
+    if (screen === 'playing' && history.length > 0) saveHistory(gameState.seed, history);
+  }, [screen, gameState.seed, history]);
 
   useEffect(() => {
     if (screen !== 'playing' || !gameState.isGameOver || isRivalTurn) return;
@@ -4325,7 +4251,7 @@ export default function App() {
       <div
         role="status"
         aria-live="polite"
-        className={`pointer-events-none fixed bottom-4 right-4 z-50 rounded-xl border px-3.5 py-2 text-xs font-semibold shadow-xl backdrop-blur-md ${
+        className={`pointer-events-none fixed left-1/2 top-[max(0.75rem,env(safe-area-inset-top))] z-50 -translate-x-1/2 whitespace-nowrap rounded-xl border px-3.5 py-2 text-[13px] font-semibold shadow-xl backdrop-blur-md ${
           uploadToast.kind === 'error'
             ? 'border-amber-400/40 bg-[#1a1510]/95 text-amber-200'
             : 'border-emerald-400/35 bg-[#0f1c18]/95 text-emerald-200'
@@ -4850,7 +4776,8 @@ export default function App() {
                 ) : (
                   !isRivalTurn &&
                   (flashText !== null ||
-                    ((isWideScreen || !selectedHexCard) && !activeNotice)) && (
+                    ((isWideScreen || !selectedHexCard) &&
+                      activeNotice?.tone !== 'loss')) && (
                     <ReportStrip
                       report={turnReport}
                       flash={selectedHexCard && !isWideScreen ? null : flashText}
@@ -4907,6 +4834,7 @@ export default function App() {
       {bruiseToken > 0 && (
         <div
           key={bruiseToken}
+          onAnimationEnd={() => setBruiseToken(0)}
           className="bruise pointer-events-none fixed inset-0 z-[17]"
           aria-hidden="true"
         />
