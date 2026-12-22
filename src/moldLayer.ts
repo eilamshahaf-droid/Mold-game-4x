@@ -186,7 +186,8 @@ export class MoldLayer {
       (n, g) => n + (g.rect.maxX - g.rect.minX) * (g.rect.maxY - g.rect.minY),
       0
     );
-    if (area > half * half * 4 * 0.5) {
+    // Three pictures per patch: stay small enough for phone canvas memory
+    if (area > half * half * 4 * 0.25) {
       this.rebuild(scene);
       return;
     }

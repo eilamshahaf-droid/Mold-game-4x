@@ -55,6 +55,7 @@ import {
   updateAndDrawSporeParticles,
 } from './drawMoldAndBacteria';
 
+import { resetMoldSprites } from './moldBody';
 import { HexChange, MoldLayer, MoldScene, growthDirection } from './moldLayer';
 import {
   BoardFx,
@@ -1109,6 +1110,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       terrainTilesRef.current = null;
       terrainStrategicCanvasRef.current = null;
       terrainSigRef.current = '';
+      resetMoldSprites();
       moldLayerRef.current?.release();
       moldRebuildRef.current = true;
       pendingChangesRef.current = [];

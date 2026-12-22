@@ -248,6 +248,27 @@ export function colonyDepthField(
   };
 }
 
+/**
+ * Remembers depth on a world-anchored 3px lattice. The texture passes ask for the same places many
+ * times, and nobody can see a 1.5px error in where a hair starts.
+ */
+function memoDepth(depth: DepthField, rect: WorldRect): DepthField {
+  const cell = 3;
+  const x0 = Math.floor(rect.minX / cell) - 4;
+  const y0 = Math.floor(rect.minY / cell) - 4;
+  const w = Math.ceil(rect.maxX / cell) + 5 - x0;
+  const h = Math.ceil(rect.maxY / cell) + 5 - y0;
+  const memo = new Float32Array(w * h).fill(1000);
+  return (x, y) => {
+    const ix = Math.floor(x / cell) - x0;
+    const iy = Math.floor(y / cell) - y0;
+    if (ix < 0 || iy < 0 || ix >= w || iy >= h) return depth(x, y);
+    const i = iy * w + ix;
+    if (memo[i] === 1000) memo[i] = depth((ix + x0 + 0.5) * cell, (iy + y0 + 0.5) * cell);
+    return memo[i];
+  };
+}
+
 // ---------------------------------------------------------------------------------------------
 // Mat construction
 // ---------------------------------------------------------------------------------------------
@@ -894,23 +915,42 @@ function paintBites(
   ctx.globalCompositeOperation = 'source-over';
 }
 
-/** Slow value drift across several hexes; one pass for the whole board so it never seams. */
-function paintDrift(ctx: CanvasRenderingContext2D, rect: WorldRect): void {
-  const pad = 130;
-  const wide = {
-    minX: rect.minX - pad,
-    minY: rect.minY - pad,
-    maxX: rect.maxX + pad,
-    maxY: rect.maxY + pad,
-  };
+/** Drops shared sprites; call when the browser threw canvas memory away. */
+export function resetMoldSprites(): void {
+  softSprites.clear();
+  driftCanvas = null;
+}
+
+const DRIFT_HALF = 1200;
+let driftCanvas: HTMLCanvasElement | null = null;
+
+/** Slow light and dark drift, 3 to 5 hexes wide. Never changes, so it is painted once and tiny. */
+function getDrift(): HTMLCanvasElement {
+  if (driftCanvas && driftCanvas.width > 0) return driftCanvas;
+  const px = 200;
+  const c = document.createElement('canvas');
+  c.width = px;
+  c.height = px;
+  const g = c.getContext('2d');
+  if (g) {
+    g.scale(px / (DRIFT_HALF * 2), px / (DRIFT_HALF * 2));
+    g.translate(DRIFT_HALF, DRIFT_HALF);
+    const all = { minX: -DRIFT_HALF, minY: -DRIFT_HALF, maxX: DRIFT_HALF, maxY: DRIFT_HALF };
+    eachPoint(all, 118, 0.7, 337, (x, y, rnd) => {
+      const r = 100 + rnd * 45;
+      if (hash2(Math.round(x), Math.round(y), 3) < 0.52) stampSoft(g, '#160a22', x, y, r, 0.23);
+      else stampSoft(g, '#ffe9c4', x, y, r, 0.16);
+    });
+  }
+  driftCanvas = c;
+  return c;
+}
+
+function paintDrift(ctx: CanvasRenderingContext2D): void {
   ctx.globalCompositeOperation = 'source-atop';
-  eachPoint(wide, 118, 0.7, 337, (x, y, rnd) => {
-    const r = 100 + rnd * 45;
-    if (hash2(Math.round(x), Math.round(y), 3) < 0.52) stampSoft(ctx, '#160a22', x, y, r, 0.23);
-    else stampSoft(ctx, '#ffe9c4', x, y, r, 0.16);
-  });
-  ctx.globalCompositeOperation = 'source-over';
   ctx.globalAlpha = 1;
+  ctx.drawImage(getDrift(), -DRIFT_HALF, -DRIFT_HALF, DRIFT_HALF * 2, DRIFT_HALF * 2);
+  ctx.globalCompositeOperation = 'source-over';
 }
 
 /** Wears the mat thin: clearly toward the margin, in loose patches inside, never near buildings. */
@@ -921,18 +961,18 @@ function thinMat(
   dense: ReadonlyArray<{ x: number; y: number }>
 ): void {
   ctx.globalCompositeOperation = 'destination-out';
-  eachPoint(rect, 12, 0.6, 351, (x, y) => {
+  eachPoint(rect, 15, 0.6, 351, (x, y) => {
     const d = depth(x, y);
     if (d < 11) return;
     if (d < 27) {
-      stampSoft(ctx, '#000', x, y, 13, 0.2 * (1 - Math.abs(d - 13) / 18));
+      stampSoft(ctx, '#000', x, y, 15, 0.24 * (1 - Math.abs(d - 13) / 18));
       return;
     }
     const n = valueNoise(x / 52, y / 52, 353);
     if (n < 0.5) return;
     let guard = 1;
     for (const p of dense) guard = Math.min(guard, (Math.hypot(p.x - x, p.y - y) - 34) / 40);
-    if (guard > 0) stampSoft(ctx, '#000', x, y, 14, Math.min(0.17, (n - 0.5) * 0.8) * guard);
+    if (guard > 0) stampSoft(ctx, '#000', x, y, 17, Math.min(0.2, (n - 0.5) * 0.95) * guard);
   });
   ctx.globalCompositeOperation = 'source-over';
   ctx.globalAlpha = 1;
@@ -1349,6 +1389,11 @@ function paintMat(
   rect: WorldRect,
   depth: DepthField
 ): void {
+  paintBase(ctx, mold, mat);
+  paintSurface(ctx, mold, MOLD_SKINS[mold], rect, depth);
+}
+
+function paintBase(ctx: CanvasRenderingContext2D, mold: MoldId, mat: Mat): void {
   const skin = MOLD_SKINS[mold];
   ctx.fillStyle = skin.body;
   fillDiscs(ctx, mat.loose, 0);
@@ -1357,7 +1402,6 @@ function paintMat(
   ctx.fillStyle = skin.body;
   fillDiscs(ctx, mat.margin, -2.6);
   fillDiscs(ctx, mat.body, 0);
-  paintSurface(ctx, mold, skin, rect, depth);
 }
 
 /** Depth inside a free-standing round patch, for previews. */
@@ -1398,7 +1442,7 @@ export function paintColonies(
   };
   const sides = (['rival', 'player'] as const).map((colony) => {
     const { mold, traits } = looks[colony];
-    const depth = colonyDepthField(grid, colony, traits.includes('invasive_hyphae') ? INVADE_PUSH : 0);
+    const exact = colonyDepthField(grid, colony, traits.includes('invasive_hyphae') ? INVADE_PUSH : 0);
     const list: HexTile[] = [];
     const strands: number[] = [];
     for (const h of hexes.values()) {
@@ -1414,8 +1458,22 @@ export function paintColonies(
         else list.push(h);
       }
     }
+    // Work only where this colony lives
+    const area = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+    for (const h of list) {
+      const p = axialToPixel(h.q, h.r, SIZE);
+      area.minX = Math.min(area.minX, p.x - SIZE - 32);
+      area.minY = Math.min(area.minY, p.y - SIZE - 32);
+      area.maxX = Math.max(area.maxX, p.x + SIZE + 32);
+      area.maxY = Math.max(area.maxY, p.y + SIZE + 32);
+    }
+    area.minX = Math.max(area.minX, reach.minX);
+    area.minY = Math.max(area.minY, reach.minY);
+    area.maxX = Math.min(area.maxX, reach.maxX);
+    area.maxY = Math.min(area.maxY, reach.maxY);
+    const depth = list.length ? memoDepth(exact, area) : exact;
     const mat = list.length
-      ? buildMat(reach, depth, traits.includes('airborne_conidia') ? 1.7 : 1)
+      ? buildMat(area, exact, traits.includes('airborne_conidia') ? 1.7 : 1)
       : { body: [], margin: [], loose: [] };
     for (const v of strands) mat.margin.push(v);
     return {
@@ -1423,6 +1481,7 @@ export function paintColonies(
       mold,
       traits,
       depth,
+      area,
       list,
       skin: MOLD_SKINS[mold],
       mat,
@@ -1434,12 +1493,14 @@ export function paintColonies(
   for (const s of live) paintGround(ctx, s.mat);
   for (const s of live) {
     paintEdge(ctx, s.mold, s.mat, s.traits.includes('melanin_wall'));
-    paintMat(ctx, s.mold, s.mat, reach, s.depth);
+    if (s.list.length > 0) paintMat(ctx, s.mold, s.mat, s.area, s.depth);
+    else paintBase(ctx, s.mold, s.mat);
     if (s.colony === 'rival') {
       // The rival always sits a step darker, so the two sides differ by value and not only by hue
       ctx.globalCompositeOperation = 'source-atop';
       ctx.fillStyle = `rgba(14, 8, 26, ${RIVAL_SHADE[s.mold]})`;
-      ctx.fillRect(reach.minX, reach.minY, reach.maxX - reach.minX, reach.maxY - reach.minY);
+      const a = s.list.length > 0 ? s.area : reach;
+      ctx.fillRect(a.minX, a.minY, a.maxX - a.minX, a.maxY - a.minY);
       ctx.globalCompositeOperation = 'source-over';
     }
   }
@@ -1452,9 +1513,9 @@ export function paintColonies(
     const dense = s.list.filter(isBuilt).map((h) => axialToPixel(h.q, h.r, SIZE));
     for (const p of dense) stampSoft(ctx, s.skin.deep, p.x, p.y, 52, 0.55);
     ctx.globalAlpha = 1;
-    thinMat(ctx, reach, s.depth, dense);
+    if (s.list.length > 0) thinMat(ctx, s.area, s.depth, dense);
   }
-  paintDrift(ctx, reach);
+  paintDrift(ctx);
   for (const s of live) {
     if (leeched) paintDrained(ctx, s.list, leeched);
     const hole: number[] = [];
