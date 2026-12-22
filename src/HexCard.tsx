@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   CONFIG,
   DISTRICT_ORDER,
@@ -282,7 +282,9 @@ export const HexCard: React.FC<HexCardProps> = ({
 
   /* ---- chips: at most a few words each ---- */
   const chips: React.ReactNode[] = [];
-  if (hex.owner && isHexLeechedByEnemy(gameState.yeastCells, hex.owner, hex)) {
+  const leeched =
+    hex.owner !== null && isHexLeechedByEnemy(gameState.yeastCells, hex.owner, hex);
+  if (leeched && !(yeast && yeast.owner !== hex.owner)) {
     chips.push(
       <Chip key="leech" glyph="leech" text={mine ? 'Leech is feeding here' : 'Your Leech feeds'} tone={mine ? 'danger' : 'calm'} />
     );
@@ -417,9 +419,21 @@ export const HexCard: React.FC<HexCardProps> = ({
     );
   } else if (fights) {
     gives = 'Kills bacteria nearby';
+  } else if (leeched) {
+    gives = 'The Leech takes it all';
   } else {
     gives = hex.terrain === 'counter' ? 'A bridge, no food' : 'No food, just land';
   }
+
+  const buildRow = canBuild ? (
+    <BuildRow
+      gameState={gameState}
+      hex={hex}
+      canAct={canAct}
+      gridRef={buildGridRef}
+      onBuild={onBuild}
+    />
+  ) : null;
 
   return (
     <div
@@ -443,6 +457,10 @@ export const HexCard: React.FC<HexCardProps> = ({
 
       {yeast && <YeastLine yeast={yeast} playerDef={playerDef} rivalDef={rivalDef} />}
 
+      {chips.length > 0 && <div className="mb-2 flex flex-wrap gap-1.5">{chips}</div>}
+      {action && buildRow && <div className="mb-2">{buildRow}</div>}
+
+      {/* Always the last row when there is something to press, so the thumb never has to search */}
       <div className="flex min-h-[54px] items-center gap-3">
         <svg width="38" height="43" viewBox="0 0 38 43" className="shrink-0" aria-hidden="true">
           <path
@@ -484,17 +502,7 @@ export const HexCard: React.FC<HexCardProps> = ({
         {action}
       </div>
 
-      {chips.length > 0 && <div className="flex flex-wrap gap-1.5 pt-1.5">{chips}</div>}
-
-      {canBuild && (
-        <BuildRow
-          gameState={gameState}
-          hex={hex}
-          canAct={canAct}
-          gridRef={buildGridRef}
-          onBuild={onBuild}
-        />
-      )}
+      {!action && buildRow}
     </div>
   );
 };
@@ -535,12 +543,14 @@ const BuildRow: React.FC<{
     {DISTRICT_ORDER.map((id) => {
       const def = getDistrictDefinition(id);
       const cost = getDistrictCost(id, gameState.districtsBuiltCount);
+      const short = gameState.resources.sugar < cost;
       const enabled =
-        canAct && canBuildSpecificDistrictForColony(gameState, 'player', hex.key, id);
+        canAct &&
+        !short &&
+        canBuildSpecificDistrictForColony(gameState, 'player', hex.key, id);
       const y = getDistrictYield(id, hex.terrain, gameState.playerTraits);
       const main = RESOURCE_ORDER.find((r) => y[r] > 0) ?? null;
       const loves = def.bonusTerrain === hex.terrain;
-      const short = gameState.resources.sugar < cost;
       return (
         <button
           key={id}

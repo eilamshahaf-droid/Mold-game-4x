@@ -17,7 +17,7 @@ export type SoundName =
   | 'lose';
 
 const STORAGE_KEY = 'moldx_sound_v1';
-const MASTER_LEVEL = 0.5;
+const MASTER_LEVEL = 0.95;
 
 const HAPTICS: Partial<Record<SoundName, number | number[]>> = {
   claim: 9,
@@ -166,7 +166,7 @@ export function scheduleSound(
     f.frequency.setValueAtTime(from * jitter, t + at);
     f.frequency.exponentialRampToValueAtTime(to * jitter, t + at + dur);
     src.connect(f);
-    f.connect(envelope(t + at, Math.min(0.03, dur * 0.3), dur, level));
+    f.connect(envelope(t + at, Math.min(0.03, dur * 0.3), dur, level * 1.7));
     src.start(t + at, Math.random() * 0.4);
     src.stop(t + at + dur + 0.02);
   };
@@ -229,20 +229,20 @@ export function scheduleSound(
       break;
     case 'loss':
       squelch(0, 1000, 180, 0.4, 0.8, 4);
-      bloop(0, 210, 78, 0.5, 0.6);
-      bloop(0.05, 223, 80, 0.55, 0.34, 'triangle');
-      bloop(0.3, 120, 54, 0.45, 0.5);
+      bloop(0, 340, 120, 0.45, 0.42);
+      bloop(0.05, 360, 126, 0.5, 0.3, 'triangle');
+      bloop(0.28, 230, 84, 0.45, 0.42);
       break;
     case 'evolve':
-      pad(0, [146.8, 220, 293.7], 1.1, 0.16, 1500);
+      pad(0, [146.8, 220, 293.7], 1.1, 0.1, 1500);
       [0, 0.09, 0.17, 0.26, 0.38].forEach((at, i) =>
         bloop(at, 230 + i * 70, 400 + i * 125, 0.15, 0.24)
       );
       squelch(0.1, 500, 2300, 0.6, 0.2, 7);
       break;
     case 'hit':
-      squelch(0, 2300, 700, 0.09, 0.6, 3);
-      bloop(0, 170, 82, 0.11, 0.42);
+      squelch(0, 2300, 700, 0.09, 0.95, 3);
+      bloop(0, 240, 110, 0.12, 0.5);
       squelch(0.07, 3000, 1500, 0.06, 0.28, 6);
       break;
     case 'yeast':
@@ -255,14 +255,14 @@ export function scheduleSound(
       bloop(0.05, 150, 98, 0.26, 0.28);
       break;
     case 'win':
-      pad(0, [146.8, 185, 220, 293.7], 2.4, 0.2, 1900);
+      pad(0, [146.8, 185, 220, 293.7], 2.4, 0.1, 1900);
       [0, 0.16, 0.32, 0.5, 0.72].forEach((at, i) =>
         bloop(at, [220, 277, 330, 440, 587][i] * 0.7, [220, 277, 330, 440, 587][i], 0.3, 0.26)
       );
       squelch(0.5, 400, 2600, 0.9, 0.2, 6);
       break;
     case 'lose':
-      pad(0, [110, 130.8, 164.8], 2.3, 0.24, 700);
+      pad(0, [146.8, 174.6, 220], 2.3, 0.14, 900);
       bloop(0, 196, 98, 0.8, 0.34);
       bloop(0.45, 147, 62, 1, 0.36);
       squelch(0.2, 800, 140, 1.3, 0.36, 3);

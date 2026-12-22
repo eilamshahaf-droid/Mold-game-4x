@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { CONFIG, MoldDefinition } from './rules';
+import { Glyph, GlyphId, ResourceIcon } from './icons';
 
 interface EndTurnNudgeModalProps {
   open: boolean;
@@ -109,12 +110,62 @@ export const WinConditionsModal: React.FC<WinConditionsModalProps> = ({
 }) => {
   if (!open) return null;
 
-  const dominationPercent = Math.round(dominationFraction * 100);
   const goalHexes = Math.ceil(totalHabitable * dominationFraction);
-  const playerPct =
-    totalHabitable > 0 ? Math.round((playerHexes / totalHabitable) * 100) : 0;
-  const rivalPct =
-    totalHabitable > 0 ? Math.round((rivalHexes / totalHabitable) * 100) : 0;
+  const playerPoints = playerSpores + playerHexes * CONFIG.landScorePerHex;
+  const rivalPoints = rivalSpores + rivalHexes * CONFIG.landScorePerHex;
+
+  const duel = (you: number, rival: number, full: number) => (
+    <div className="mt-2 flex flex-col gap-1.5">
+      {[
+        { key: 'You', value: you, def: playerMoldDef },
+        { key: 'Rival', value: rival, def: rivalMoldDef },
+      ].map((r) => (
+        <div key={r.key} className="flex items-center gap-2 text-[13px] font-bold">
+          <span className="w-9" style={{ color: r.def.textColor }}>
+            {r.key}
+          </span>
+          <span className="h-2 flex-1 overflow-hidden rounded-full bg-black/60">
+            <span
+              className="block h-full rounded-full"
+              style={{
+                width: `${Math.max(2, Math.min(100, (r.value / Math.max(1, full)) * 100))}%`,
+                backgroundColor: r.def.color,
+              }}
+            />
+          </span>
+          <span className="w-9 text-right tabular-nums text-white">{r.value}</span>
+        </div>
+      ))}
+    </div>
+  );
+
+  const ways: Array<{ glyph: GlyphId; title: string; body: React.ReactNode }> = [
+    {
+      glyph: 'land',
+      title: `Hold ${goalHexes} hexes`,
+      body: duel(playerHexes, rivalHexes, goalHexes),
+    },
+    {
+      glyph: 'capital',
+      title: `Take ${rivalMoldDef.name}'s Capital`,
+      body: null,
+    },
+    {
+      glyph: 'timer',
+      title: `Lead on points after turn ${CONFIG.turnLimit}`,
+      body: (
+        <>
+          <p className="mt-1 flex flex-wrap items-center gap-x-1 text-[13px] font-semibold text-[color:var(--ink-soft)]">
+            {CONFIG.landScorePerHex} for each hex, 1 for each
+            <ResourceIcon id="spores" size={14} />
+            <span className="sr-only">Spore</span>
+            {turn < CONFIG.turnLimit && <span>· {CONFIG.turnLimit - turn} turns left</span>}
+          </p>
+          {duel(playerPoints, rivalPoints, Math.max(playerPoints, rivalPoints))}
+        </>
+      ),
+    },
+  ];
 
   return (
     <div
@@ -122,93 +173,36 @@ export const WinConditionsModal: React.FC<WinConditionsModalProps> = ({
       aria-modal="true"
       aria-labelledby="win-conditions-title"
       onClick={onClose}
-      className="fixed inset-0 z-40 flex items-center justify-center bg-[#0b0d12]/80 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-40 flex items-center justify-center bg-[#07090c]/80 p-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-sm overflow-hidden rounded-2xl border border-white/14 bg-[#121722] shadow-2xl"
+        className="agar rise-in w-full max-w-sm px-4 pb-4 pt-2"
       >
-        <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
-          <h2
-            id="win-conditions-title"
-            className="text-base font-bold tracking-tight text-white"
-          >
+        <div className="flex items-center justify-between">
+          <h2 id="win-conditions-title" className="text-[20px] font-extrabold text-white">
             3 ways to win
           </h2>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close win conditions"
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-sm text-slate-400 hover:bg-white/10 hover:text-white"
+            className="press -mr-2 flex h-11 w-11 items-center justify-center text-[color:var(--ink-soft)]"
           >
-            ✕
+            <Glyph id="close" size={20} />
           </button>
         </div>
-
-        <div className="flex flex-col gap-3 p-4 text-xs leading-relaxed text-slate-200">
-          <div className="rounded-xl border border-white/10 bg-[#0d1320] p-3">
-            <div className="font-bold text-white">1. Capture the rival&apos;s Capital</div>
-            <p className="mt-0.5 text-slate-400">
-              Surround and conquer {rivalMoldDef.name}&apos;s Capital to win immediately.
-            </p>
-          </div>
-
-          <div className="rounded-xl border border-white/10 bg-[#0d1320] p-3">
-            <div className="font-bold text-white">
-              2. Domination ({dominationPercent}% of the bread)
-            </div>
-            <p className="mt-0.5 text-slate-400">
-              Hold <span className="font-mono font-semibold text-white">{goalHexes}</span> of{' '}
-              <span className="font-mono text-slate-200">{totalHabitable}</span> food hexes.
-            </p>
-            <div className="mt-1.5 flex items-center justify-between font-mono text-[11px] tabular-nums">
-              <span style={{ color: playerMoldDef.textColor }}>
-                You: {playerHexes} ({playerPct}%)
-              </span>
-              <span style={{ color: rivalMoldDef.textColor }}>
-                {rivalMoldDef.name}: {rivalHexes} ({rivalPct}%)
-              </span>
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-white/10 bg-[#0d1320] p-3">
-            <div className="font-bold text-white">
-              3. Highest Score at turn {CONFIG.turnLimit}
-            </div>
-            <p className="mt-0.5 text-slate-400">
-              Score = Spores + {CONFIG.landScorePerHex} × hexes · Turn{' '}
-              <span className="font-mono text-slate-200">{turn}/{CONFIG.turnLimit}</span> · Tie goes to you.
-            </p>
-            <div className="mt-1.5 flex flex-col gap-0.5 font-mono text-[11px] tabular-nums">
-              <div className="flex items-center justify-between" style={{ color: playerMoldDef.textColor }}>
-                <span>You: {playerSpores + playerHexes * CONFIG.landScorePerHex}</span>
-                <span className="text-[10px] text-slate-400">
-                  {playerSpores} Spores + {playerHexes * CONFIG.landScorePerHex} Land
-                </span>
+        <ol className="divide-y divide-white/10">
+          {ways.map((w) => (
+            <li key={w.title} className="flex gap-3 py-3.5">
+              <Glyph id={w.glyph} size={26} className="text-[color:var(--mold-text)]" />
+              <div className="min-w-0 flex-1">
+                <h3 className="text-[16px] font-extrabold leading-[26px] text-white">{w.title}</h3>
+                {w.body}
               </div>
-              <div className="flex items-center justify-between" style={{ color: rivalMoldDef.textColor }}>
-                <span>{rivalMoldDef.name}: {rivalSpores + rivalHexes * CONFIG.landScorePerHex}</span>
-                <span className="text-[10px] text-slate-400">
-                  {rivalSpores} Spores + {rivalHexes * CONFIG.landScorePerHex} Land
-                </span>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div className="border-t border-white/10 p-3">
-          <button
-            type="button"
-            onClick={onClose}
-            className="flex h-10 w-full items-center justify-center rounded-xl text-xs font-bold tracking-wide transition-all hover:brightness-110"
-            style={{
-              backgroundColor: playerMoldDef.color,
-              color: playerMoldDef.contrastText,
-            }}
-          >
-            Got it
-          </button>
-        </div>
+            </li>
+          ))}
+        </ol>
       </div>
     </div>
   );

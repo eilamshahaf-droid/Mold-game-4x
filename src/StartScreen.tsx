@@ -6,14 +6,11 @@ import { MoldPatchCanvas } from './MoldDish';
 import { SetupView } from './SetupView';
 import {
   CONFIG,
-  DIFFICULTY_ORDER,
   DifficultyId,
-  MAP_TYPE_ORDER,
   MOLD_ORDER,
   MapTypeId,
   MoldId,
   getDifficultyDefinition,
-  getMapTypeDefinition,
   getMoldDefinition,
 } from './rules';
 import { SaveRecord, formatSavedTimestamp } from './saves';

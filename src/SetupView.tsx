@@ -87,7 +87,7 @@ const Option: React.FC<{
     type="button"
     onClick={onPress}
     aria-pressed={selected}
-    className="press blob-btn flex min-h-[46px] items-center justify-center gap-1.5 px-1 text-[14px] font-bold"
+    className="press blob-btn flex min-h-[46px] items-center justify-center gap-1 px-0.5 text-[14px] font-bold leading-tight"
     style={{
       color: selected ? '#fff' : 'var(--ink-soft)',
       backgroundColor: selected ? 'rgba(214,236,228,0.17)' : 'rgba(214,236,228,0.05)',
@@ -99,7 +99,7 @@ const Option: React.FC<{
     {dot && (
       <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: dot }} />
     )}
-    <span className={dot ? 'text-[13px] tracking-tight' : ''}>{children}</span>
+    <span className={dot ? 'text-[min(13px,3.35vw)] tracking-tight' : ''}>{children}</span>
   </button>
 );
 
@@ -173,10 +173,10 @@ export const SetupView: React.FC<SetupViewProps> = (p) => {
             mold={p.playerMold}
             live
             reduceEffects={p.reduceEffects}
-            className="rise-in my-3 shrink-0"
+            className="rise-in my-2 shrink-0"
             style={{
-              width: 'clamp(112px, 33dvh, 320px)',
-              height: 'clamp(112px, 33dvh, 320px)',
+              width: 'clamp(92px, calc(100dvh - 496px), 300px)',
+              height: 'clamp(92px, calc(100dvh - 496px), 300px)',
               boxShadow: `0 0 70px -12px ${def.color}99, 0 26px 40px -22px #000`,
             }}
           />

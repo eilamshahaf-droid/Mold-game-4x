@@ -58,7 +58,7 @@ export const ActionBar: React.FC<ActionBarProps> = (p) => {
   const off = p.locked || p.isRivalTurn;
   const evolveFill =
     p.evolveGoal === null ? 1 : Math.min(1, p.spores / Math.max(1, p.evolveGoal));
-  const sideOff = 'act-off opacity-60';
+  const sideOff = 'act-off !text-[#84948e]';
 
   return (
     <div className="pointer-events-auto flex items-stretch gap-2">
@@ -146,7 +146,7 @@ export const ActionBar: React.FC<ActionBarProps> = (p) => {
           p.isRivalTurn
             ? 'cursor-wait'
             : !p.endTurnEnabled
-              ? 'end-quiet opacity-50'
+              ? 'act-off !text-[#84948e]'
               : p.ripe
                 ? 'end-ripe'
                 : 'end-quiet'
