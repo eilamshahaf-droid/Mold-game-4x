@@ -30,6 +30,7 @@ import {
   isHexExemptFromWorn,
   isHexLeechedByEnemy,
   isHexSettlingAgainst,
+  getEnzymeCost,
 } from './rules';
 import {
   Amount,
@@ -360,11 +361,11 @@ export const HexCard: React.FC<HexCardProps> = ({
         tone="grow"
         cost={{
           id: 'spores',
-          value: CONFIG.enzymeCost,
+          value: getEnzymeCost(gameState, 'player'),
           stock: gameState.resources.spores,
         }}
         enabled={canAct}
-        quiet={gameState.resources.spores < CONFIG.enzymeCost}
+        quiet={gameState.resources.spores < getEnzymeCost(gameState, 'player')}
         onPress={() => onUnlock(enzyme)}
       />
     );
@@ -388,6 +389,12 @@ export const HexCard: React.FC<HexCardProps> = ({
     gives = canClaim ? 'Turns into Crumb' : 'Nothing grows on it';
   } else if (hex.terrain === 'burnt_lands' && !habitable) {
     gives = 'Only Neurospora grows here';
+  } else if (hex.terrain === 'morsel' && free && !hex.morselEaten) {
+    gives = (
+      <span className="flex items-center gap-1">
+        A find: <Amount id="spores" value={CONFIG.morselSporeReward} signed size={15} />
+      </span>
+    );
   } else if (yields.length > 0) {
     gives = (
       <span className="flex flex-wrap items-center gap-x-2.5">

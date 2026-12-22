@@ -36,6 +36,7 @@ import {
   getTerrainYieldForColony,
   getTraitStatusInfo,
   hasColonyEnzyme,
+  getEnzymeCost,
 } from './rules';
 
 export interface ConquestReason {
@@ -174,7 +175,13 @@ export function readMoisture(
   state: GameState,
   side: ColonyId = 'player'
 ): MoistureForecast {
-  return (fromRules.getMoistureForecast ?? localMoistureForecast)(state, side);
+  const forecast = (fromRules.getMoistureForecast ?? localMoistureForecast)(state, side);
+  // The rules answer "never" with a very large number; the UI only counts down a real drought
+  const { turnsLeft } = forecast;
+  return {
+    net: forecast.net,
+    turnsLeft: turnsLeft === null || turnsLeft > 30 ? null : turnsLeft,
+  };
 }
 
 function grossIncome(
@@ -274,7 +281,7 @@ export function readEvolveReadiness(state: GameState): {
   }
   for (const id of ENZYME_ORDER) {
     if (!hasColonyEnzyme(state, 'player', id)) {
-      consider(CONFIG.enzymeCost, canBuyEnzymeForColony(state, 'player', id));
+      consider(getEnzymeCost(state, 'player'), canBuyEnzymeForColony(state, 'player', id));
     }
   }
   for (const id of MUTATION_PATH_ORDER) {

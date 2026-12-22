@@ -1319,6 +1319,44 @@ function drawCounterDetails(
   }
 }
 
+/** Violet spore heads on a bread Morsel: the same colour as the Spores it pays, so it reads as a find. */
+function drawMorselSpores(
+  ctx: CanvasRenderingContext2D,
+  hex: HexTile,
+  size: number
+): void {
+  const { x, y } = axialToPixel(hex.q, hex.r, size);
+  const heads: ReadonlyArray<[number, number, number]> = [
+    [-0.2, -0.4, 0.13],
+    [0.08, -0.5, 0.16],
+    [0.32, -0.34, 0.11],
+  ];
+  ctx.save();
+  ctx.lineCap = 'round';
+  const glow = ctx.createRadialGradient(x, y - size * 0.2, 0, x, y - size * 0.2, size * 0.85);
+  glow.addColorStop(0, 'rgba(196, 150, 255, 0.34)');
+  glow.addColorStop(1, 'rgba(196, 150, 255, 0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(x - size, y - size * 1.1, size * 2, size * 2);
+  for (const [hx, hy, r] of heads) {
+    ctx.strokeStyle = '#7a4fc0';
+    ctx.lineWidth = size * 0.055;
+    ctx.beginPath();
+    ctx.moveTo(x + size * 0.05, y);
+    ctx.quadraticCurveTo(x + hx * size * 0.5, y + hy * size * 0.6, x + hx * size, y + hy * size);
+    ctx.stroke();
+    ctx.fillStyle = '#5b3699';
+    ctx.beginPath();
+    ctx.arc(x + hx * size, y + hy * size, r * size, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#c79bff';
+    ctx.beginPath();
+    ctx.arc(x + (hx - 0.02) * size, y + (hy - 0.03) * size, r * size * 0.76, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
 /**
  * Morsel: one small 3D golden leftover crumb resting slightly off-centre on the bare stone counter,
  * with a soft cast shadow and warm baked pores.
@@ -1725,7 +1763,7 @@ export function getCachedTerrainTiles(
 
 function renderTerrainIntoContext(
   ctx: CanvasRenderingContext2D,
-  hexes: Map<string, HexTile>,
+  allHexes: Map<string, HexTile>,
   lowDetail: boolean,
   pixelScale: number,
   padMinX: number,
@@ -1740,10 +1778,26 @@ function renderTerrainIntoContext(
   const cullMinY = padMinY - filterPad;
   const cullMaxY = padMaxY + filterPad;
 
-  const regionHexes: HexTile[] = [];
+  // A Morsel on a slice of bread lies on the bread itself, not on a patch of kitchen counter
   let hasCounterOnMap = false;
+  let hasMorselOnMap = false;
+  for (const hex of allHexes.values()) {
+    if (hex.terrain === 'counter') hasCounterOnMap = true;
+    else if (hex.terrain === 'morsel') hasMorselOnMap = true;
+  }
+  const breadMorselKeys = new Set<string>();
+  let hexes = allHexes;
+  if (hasMorselOnMap && !hasCounterOnMap) {
+    hexes = new Map(allHexes);
+    for (const hex of allHexes.values()) {
+      if (hex.terrain !== 'morsel') continue;
+      breadMorselKeys.add(hex.key);
+      hexes.set(hex.key, { ...hex, terrain: 'crumb' });
+    }
+  }
+
+  const regionHexes: HexTile[] = [];
   for (const hex of hexes.values()) {
-    if (isCounterSurface(hex.terrain)) hasCounterOnMap = true;
     const { x: cx, y: cy } = axialToPixel(hex.q, hex.r, size);
     if (cx >= cullMinX && cx <= cullMaxX && cy >= cullMinY && cy <= cullMaxY) {
       regionHexes.push(hex);
@@ -2010,6 +2064,11 @@ function renderTerrainIntoContext(
   // Morsels: draw one small 3D golden crumb with cast shadow on the pale stone (both detail levels)
   for (const hex of morselHexes) {
     drawMorselCrumb(ctx, hex, size, lowDetail);
+  }
+  for (const hex of regionHexes) {
+    if (!breadMorselKeys.has(hex.key) || hex.morselEaten) continue;
+    drawMorselCrumb(ctx, hex, size, lowDetail);
+    drawMorselSpores(ctx, hex, size);
   }
 
   // 4. FAINT DARK HEX GRID — 1px, 12% opacity, darker than terrain (never white)

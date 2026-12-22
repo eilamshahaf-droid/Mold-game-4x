@@ -51,6 +51,7 @@ import {
   isMutationUnlocked,
   mutationPathToTraitPath,
   traitPathToMutationPath,
+  getEnzymeCost,
 } from './rules';
 import { TraitDiagram } from './TraitDiagram';
 import { Amount, Glyph, HexPip, RESOURCE_ORDER, ResourceIcon, RichText } from './icons';
@@ -476,7 +477,7 @@ export const EvolutionModal: React.FC<EvolutionModalProps> = ({
                     state={enzymeState(id)}
                     color={def.color}
                     food={getTerrainDefinition(def.terrain).color}
-                    cost={CONFIG.enzymeCost}
+                    cost={getEnzymeCost(gameState, 'player')}
                     selected={isItem('enzyme', id)}
                     icon={<Glyph id="flask" size={22} stroke={2.2} />}
                     onPress={() => pick({ kind: 'enzyme', id })}
@@ -597,7 +598,7 @@ const DetailSheet: React.FC<{
     color = def.color;
     lines = [def.shortText.replace(/\.$/, '')];
     owned = hasColonyEnzyme(gameState, 'player', item.id);
-    cost = CONFIG.enzymeCost;
+    cost = getEnzymeCost(gameState, 'player');
     canBuy = canBuyEnzymeForColony(gameState, 'player', item.id);
     if (!owned && getEnzymesBoughtThisTurn(gameState, 'player') >= CONFIG.enzymesPerTurn) {
       blocked = 'One food a turn';
