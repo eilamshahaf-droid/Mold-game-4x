@@ -56,7 +56,7 @@ import {
   updateAndDrawSporeParticles,
 } from './drawMoldAndBacteria';
 
-import { HexChange, MoldLayer, MoldScene } from './moldLayer';
+import { HexChange, MoldLayer, MoldScene, growthDirection } from './moldLayer';
 import {
   BoardFx,
   View,
@@ -685,8 +685,9 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         }
         if (calm) continue;
         const mold = cur.owner === 'player' ? playerMold : rivalMold;
-        if (was) fx.clash(key, was.owner === 'player' ? playerMold : rivalMold, mold, now);
-        else if (cur.owner === 'player') fx.claim(key, mold, now);
+        const dir = growthDirection(hexes.get(key)!, hexes);
+        if (was) fx.clash(key, was.owner === 'player' ? playerMold : rivalMold, dir, now);
+        else if (cur.owner === 'player') fx.claim(key, mold, dir, now);
       }
       for (const [key, was] of prev) {
         if (next.has(key)) continue;
@@ -1695,7 +1696,14 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       if (!currentIsGameOver) {
         drawDanger(ctx, marks.danger, view, markPulse);
         if (scars.old.size > 0 || scars.fresh.size > 0) {
-          drawLostScars(ctx, [...scars.old, ...scars.fresh], view, markPulse);
+          drawLostScars(
+            ctx,
+            [...scars.old, ...scars.fresh].filter(
+              (k) => !marks.targets.some((m) => m.key === k && m.kind === 'take')
+            ),
+            view,
+            markPulse
+          );
         }
       }
 
@@ -1939,7 +1947,14 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           }
 
           if (leechStacks > 0) {
-            drawLeeched(ctx, pos.x, pos.y, leechStacks, hex.key === currentSelected);
+            drawLeeched(
+              ctx,
+              pos.x,
+              pos.y,
+              leechStacks,
+              hex.key === currentSelected,
+              currentYeastCells.some((c) => c.key === hex.key)
+            );
           }
 
           if (dryStacks > 0) {
@@ -2058,7 +2073,14 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
 
       // Pass 7e: conquest marks on the front line
       if (!currentIsGameOver && !placingYeast) {
-        drawConquestTargets(ctx, marks.targets, currentPlayerMold, view, markPulse);
+        drawConquestTargets(
+          ctx,
+          marks.targets,
+          currentPlayerMold,
+          new Set([...scars.old, ...scars.fresh]),
+          view,
+          markPulse
+        );
       }
 
       // Pass 8a: Hover cue on desktop pointer — crisp glow on claimable/conquerable hexes

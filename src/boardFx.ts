@@ -67,7 +67,7 @@ export function drawClaimable(
   ctx.stroke();
   ctx.strokeStyle = strong ? skin.rim : skin.young;
   ctx.globalAlpha = strong ? 0.75 + 0.25 * pulse : 0.72 + 0.28 * pulse;
-  ctx.lineWidth = strong ? 3.6 : 2.6;
+  ctx.lineWidth = strong ? 3.8 : 3;
   ctx.stroke();
   ctx.restore();
 }
@@ -76,6 +76,7 @@ export function drawConquestTargets(
   ctx: CanvasRenderingContext2D,
   marks: readonly ConquestMark[],
   playerMold: MoldId,
+  justLost: ReadonlySet<string>,
   view: View,
   pulse: number
 ): void {
@@ -96,7 +97,8 @@ export function drawConquestTargets(
       ctx.strokeStyle = 'rgba(8, 8, 12, 0.85)';
       ctx.lineWidth = 6;
       ctx.stroke();
-      ctx.strokeStyle = skin.rim;
+      // Red when it was yours a moment ago: take it back
+      ctx.strokeStyle = justLost.has(m.key) ? DANGER : skin.rim;
       ctx.lineWidth = 2.8 + pulse * 0.6;
       ctx.stroke();
     }
@@ -148,26 +150,23 @@ function drawPushToken(
   ctx.globalAlpha = 1;
 }
 
-/** Empty sockets: how much more push this hex needs. */
+/** Empty hex sockets: how many more hexes' worth of push this one needs. */
 function drawMissingPips(ctx: CanvasRenderingContext2D, x: number, y: number, missing: number): void {
-  const r = 3.6;
-  const step = 10.6;
+  const r = 5.4;
+  const step = 12.6;
   const half = ((missing - 1) * step) / 2;
-  ctx.lineWidth = r * 2 + 8.4;
+  ctx.lineWidth = r * 2 + 6.4;
   ctx.strokeStyle = 'rgba(8, 8, 13, 0.86)';
   ctx.beginPath();
   ctx.moveTo(x - half, y);
   ctx.lineTo(x + half + 0.01, y);
   ctx.stroke();
-  ctx.beginPath();
-  for (let i = 0; i < missing; i++) {
-    const px = x - half + i * step;
-    ctx.moveTo(px + r, y);
-    ctx.arc(px, y, r, 0, TAU);
-  }
   ctx.strokeStyle = '#f4efe2';
-  ctx.lineWidth = 1.9;
-  ctx.stroke();
+  ctx.lineWidth = 2.2;
+  for (let i = 0; i < missing; i++) {
+    traceHexPath(ctx, x - half + i * step, y, r);
+    ctx.stroke();
+  }
 }
 
 /** Red teeth biting in along the edges a rival could push through next turn. */
@@ -188,15 +187,13 @@ export function drawDanger(
       const a = (Math.PI / 3) * i;
       const nx = Math.cos(a);
       const ny = Math.sin(a);
-      for (const off of [-9, 9]) {
-        const bx = x + nx * (APOTHEM - 4) - ny * off;
-        const by = y + ny * (APOTHEM - 4) + nx * off;
-        const reach = 11 + pulse * 2;
-        ctx.moveTo(bx - ny * 6, by + nx * 6);
-        ctx.quadraticCurveTo(bx - nx * 4 - ny * 1.5, by - ny * 4 + nx * 1.5, bx - nx * reach, by - ny * reach);
-        ctx.quadraticCurveTo(bx - nx * 4 + ny * 1.5, by - ny * 4 - nx * 1.5, bx + ny * 6, by - nx * 6);
-        ctx.closePath();
-      }
+      const bx = x + nx * (APOTHEM - 3);
+      const by = y + ny * (APOTHEM - 3);
+      const reach = 14 + pulse * 2.5;
+      ctx.moveTo(bx - ny * 9, by + nx * 9);
+      ctx.quadraticCurveTo(bx - nx * 5 - ny * 2.5, by - ny * 5 + nx * 2.5, bx - nx * reach, by - ny * reach);
+      ctx.quadraticCurveTo(bx - nx * 5 + ny * 2.5, by - ny * 5 - nx * 2.5, bx + ny * 9, by - nx * 9);
+      ctx.closePath();
     }
   }
   ctx.strokeStyle = 'rgba(20, 2, 4, 0.8)';
@@ -271,7 +268,8 @@ export function drawLeeched(
   x: number,
   y: number,
   stacks: number,
-  detail: boolean
+  detail: boolean,
+  hasCell: boolean
 ): void {
   ctx.save();
   const g = ctx.createRadialGradient(x, y, SIZE * 0.2, x, y, SIZE);
@@ -290,7 +288,7 @@ export function drawLeeched(
   ] as const) {
     ctx.fillStyle = color;
     ctx.beginPath();
-    for (let i = 0; i < stacks; i++) {
+    for (let i = 0; i < stacks && !hasCell; i++) {
       ctx.moveTo(x0 + i * step + r, y0);
       ctx.arc(x0 + i * step, y0, r, 0, TAU);
     }
@@ -380,18 +378,43 @@ export class BoardFx {
     }
   }
 
-  claim(key: string, mold: MoldId, now: number): void {
-    const { x, y } = keyToPixel(key);
-    const skin = MOLD_SKINS[mold];
-    this.burst(x, y, 6, 34, 14, 2.6, skin.body, skin.rim, now + 180, 320);
+  /** A few loose spores shaken off as the mat closes over a new hex. */
+  claim(key: string, mold: MoldId, dir: { x: number; y: number }, now: number): void {
+    this.throwAlong(key, MOLD_SKINS[mold], dir, 7, 46, 3, now + 130);
   }
 
-  clash(key: string, loser: MoldId, winner: MoldId, now: number): void {
+  /** The losing mold breaks into dots, pushed away by the winner. */
+  clash(key: string, loser: MoldId, dir: { x: number; y: number }, now: number): void {
+    this.throwAlong(key, MOLD_SKINS[loser], dir, 16, 92, 4.8, now + 40);
+  }
+
+  private throwAlong(
+    key: string,
+    skin: { body: string; rim: string },
+    dir: { x: number; y: number },
+    count: number,
+    speed: number,
+    r: number,
+    now: number
+  ): void {
     const { x, y } = keyToPixel(key);
-    const lose = MOLD_SKINS[loser];
-    const win = MOLD_SKINS[winner];
-    this.burst(x, y, 14, 74, 20, 4.4, lose.body, lose.rim, now + 90, 470);
-    this.rings.push({ x, y, r0: SIZE * 0.25, r1: SIZE * 1.12, color: win.rim, start: now + 60, life: 420 });
+    for (let i = 0; i < count && this.motes.length < MAX_MOTES; i++) {
+      const across = ((i + 0.5) / count - 0.5) * SIZE * 1.5;
+      const along = (Math.random() - 0.6) * SIZE;
+      const a = Math.atan2(dir.y, dir.x) + (Math.random() - 0.5) * (dir.x || dir.y ? 1.5 : TAU);
+      const s = speed * (0.5 + Math.random() * 0.8);
+      this.motes.push({
+        x: x + dir.x * along - dir.y * across,
+        y: y + dir.y * along + dir.x * across,
+        vx: Math.cos(a) * s,
+        vy: Math.sin(a) * s,
+        r: r * (0.45 + Math.random() * 0.75),
+        fill: skin.body,
+        rim: skin.rim,
+        start: now + ((along / SIZE + 0.6) / 1) * 170,
+        life: 330 + Math.random() * 60,
+      });
+    }
   }
 
   lost(key: string, now: number): void {

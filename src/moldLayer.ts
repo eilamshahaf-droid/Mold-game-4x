@@ -16,7 +16,6 @@ import {
   releaseCanvas,
 } from './drawTerrain';
 import { WorldRect, cordEdges, paintColonies } from './moldBody';
-import { drawCounterBridgeThreads } from './drawMoldAndBacteria';
 
 export interface MoldScene {
   hexes: Map<string, HexTile>;
@@ -72,21 +71,6 @@ function makeCanvas(w: number, h: number): HTMLCanvasElement {
 
 function bakeRect(ctx: CanvasRenderingContext2D, scene: MoldScene, rect: WorldRect): void {
   const { hexes } = scene;
-  const size = CONFIG.hexSize;
-  for (const hex of hexes.values()) {
-    if (hex.owner === null || hex.terrain !== 'counter') continue;
-    const p = axialToPixel(hex.q, hex.r, size);
-    if (
-      p.x < rect.minX - size * 2 ||
-      p.x > rect.maxX + size * 2 ||
-      p.y < rect.minY - size * 2 ||
-      p.y > rect.maxY + size * 2
-    ) {
-      continue;
-    }
-    const mold = hex.owner === 'player' ? scene.playerMold : scene.rivalMold;
-    drawCounterBridgeThreads(ctx, hex, hexes, size, 1, hex.owner, mold);
-  }
   paintColonies(
     ctx,
     hexes,
@@ -338,6 +322,23 @@ export class MoldLayer {
   }
 }
 
+/** Unit vector pointing from the new owner's existing land into this hex (0,0 if there is none). */
+export function growthDirection(
+  hex: HexTile,
+  hexes: Map<string, HexTile>
+): { x: number; y: number } {
+  let x = 0;
+  let y = 0;
+  for (const dir of HEX_DIRECTIONS) {
+    if (hexes.get(hexKey(hex.q + dir.q, hex.r + dir.r))?.owner !== hex.owner) continue;
+    const p = axialToPixel(dir.q, dir.r, 1);
+    x -= p.x;
+    y -= p.y;
+  }
+  const len = Math.hypot(x, y);
+  return len > 0.01 ? { x: x / len, y: y / len } : { x: 0, y: 0 };
+}
+
 function pushBlobs(
   out: Blob[],
   hex: HexTile,
@@ -352,22 +353,7 @@ function pushBlobs(
   const rng = createFeatureRng(hashHexSeed(hex, 7411));
 
   // Growth arrives from the side where the new owner already lives
-  let fx = 0;
-  let fy = 0;
-  if (kind !== 'die') {
-    for (const dir of HEX_DIRECTIONS) {
-      const n = hexes.get(hexKey(hex.q + dir.q, hex.r + dir.r));
-      if (n?.owner !== hex.owner) continue;
-      const p = axialToPixel(dir.q, dir.r, 1);
-      fx -= p.x;
-      fy -= p.y;
-    }
-    const len = Math.hypot(fx, fy);
-    if (len > 0.01) {
-      fx /= len;
-      fy /= len;
-    }
-  }
+  const from = kind === 'die' ? { x: 0, y: 0 } : growthDirection(hex, hexes);
 
   const rings = [
     { n: 1, d: 0 },
@@ -381,7 +367,7 @@ function pushBlobs(
       const a = a0 + (i / ring.n) * Math.PI * 2 + (rng() - 0.5) * 0.4;
       const ux = Math.cos(a) * ring.d;
       const uy = Math.sin(a) * ring.d;
-      const along = kind === 'die' ? 0.62 - ring.d * 0.33 : 0.3 + (ux * fx + uy * fy) * 0.24;
+      const along = kind === 'die' ? 0.62 - ring.d * 0.33 : 0.3 + (ux * from.x + uy * from.y) * 0.24;
       out.push({
         x: (c.x + ux * size + TERRAIN_WORLD_HALF) * s - px,
         y: (c.y + uy * size + TERRAIN_WORLD_HALF) * s - py,
@@ -406,6 +392,12 @@ function blendPatch(ctx: CanvasRenderingContext2D, p: Patch, t: number): void {
 
   const bctx = p.blend.getContext('2d');
   if (!bctx) return;
+  // Nothing opened yet: compositing with an empty path would leave the full "after" picture
+  if (!p.blobs.some((b) => t > b.born)) {
+    ctx.clearRect(p.px, p.py, p.w, p.h);
+    ctx.drawImage(p.before, p.px, p.py);
+    return;
+  }
   bctx.globalCompositeOperation = 'copy';
   bctx.drawImage(p.after, 0, 0);
   bctx.globalCompositeOperation = 'destination-in';

@@ -102,6 +102,15 @@ export const MOLD_SKINS: Record<MoldId, MoldSkin> = {
   },
 };
 
+const RIVAL_SHADE: Record<MoldId, number> = {
+  penicillium: 0.26,
+  neurospora: 0.22,
+  fusarium: 0.16,
+  aspergillus: 0.05,
+  rhizopus: 0.24,
+  cladosporium: 0.08,
+};
+
 // ---------------------------------------------------------------------------------------------
 // Noise + hashing
 // ---------------------------------------------------------------------------------------------
@@ -310,6 +319,43 @@ function buildMat(rect: WorldRect, depth: DepthField, spores: number): Mat {
   });
 
   return { body, margin, loose };
+}
+
+/**
+ * Over the bare counter there is nothing to eat, so the mold only stretches across it: a knot in
+ * the hex and a knobbly strand to every owned neighbour, in the same rim-and-body language.
+ */
+function pushCounterStrands(margin: number[], hex: HexTile, hexes: Map<string, HexTile>): void {
+  const c = axialToPixel(hex.q, hex.r, SIZE);
+  const kx = c.x + (hash2(hex.q, hex.r, 611) - 0.5) * 18;
+  const ky = c.y + (hash2(hex.q, hex.r, 612) - 0.5) * 18;
+  margin.push(kx, ky, 8 + hash2(hex.q, hex.r, 613) * 3);
+  for (let k = 0; k < 3; k++) {
+    const a = hash2(hex.q, hex.r, 620 + k) * TAU;
+    const d = 9 + hash2(hex.q, hex.r, 630 + k) * 18;
+    margin.push(kx + Math.cos(a) * d, ky + Math.sin(a) * d, 2 + hash2(hex.q, hex.r, 640 + k) * 3.4);
+  }
+  for (let i = 0; i < 6; i++) {
+    const dir = HEX_DIRECTIONS[i];
+    const n = hexes.get(`${hex.q + dir.q},${hex.r + dir.r}`);
+    if (!n || n.owner !== hex.owner) continue;
+    // Meet the neighbour at a point both hexes agree on
+    const lowFirst = hex.q < n.q || (hex.q === n.q && hex.r < n.r);
+    const a = lowFirst ? hex : n;
+    const b = lowFirst ? n : hex;
+    const slide = (hash2(a.q * 31 + b.q, a.r * 31 + b.r, 650) - 0.5) * SIZE * 0.5 * (lowFirst ? 1 : -1);
+    const into = n.terrain === 'counter' ? 0 : 12;
+    const ex = c.x + EDGE_NX[i] * (APOTHEM + into) - EDGE_NY[i] * slide;
+    const ey = c.y + EDGE_NY[i] * (APOTHEM + into) + EDGE_NX[i] * slide;
+    const steps = Math.ceil(Math.hypot(ex - kx, ey - ky) / 3.4);
+    for (let s = 0; s <= steps; s++) {
+      const t = s / steps;
+      const x = kx + (ex - kx) * t;
+      const y = ky + (ey - ky) * t;
+      const w = valueNoise(x / 8, y / 8, 661);
+      margin.push(x + (w - 0.5) * 7, y + (valueNoise(x / 9, y / 9, 662) - 0.5) * 7, 2.7 + w * 3);
+    }
+  }
 }
 
 /** Fills the union of many discs in small batches (one giant path is slow on mobile GPUs). */
@@ -913,7 +959,7 @@ function paintRoots(ctx: CanvasRenderingContext2D, edges: readonly Edge[], skin:
   const tips: number[] = [];
   for (const e of edges) {
     const rng = createFeatureRng(e.seed);
-    const count = mode === 'invade' ? (rng() < 0.55 ? 2 : 1) : 2;
+    const count = mode === 'invade' ? (rng() < 0.25 ? 2 : 1) : 2;
     for (let k = 0; k < count; k++) {
       const off = (rng() - 0.5) * SIZE * 0.7;
       const x = e.x + e.tx * off - Math.cos(e.out) * 5;
@@ -929,7 +975,7 @@ function paintRoots(ctx: CanvasRenderingContext2D, edges: readonly Edge[], skin:
     }
   }
   ctx.fillStyle = skin.outline;
-  fillDiscs(ctx, roots, 1.5);
+  fillDiscs(ctx, roots, 1.1);
   fillDiscs(ctx, tips, 1.5);
   ctx.fillStyle = mode === 'invade' ? skin.deep : skin.body;
   fillDiscs(ctx, roots, 0);
@@ -1040,24 +1086,35 @@ function paintRimBuds(
   }
 }
 
-/** Hyphal Fusion: neighbouring patches knit together across the inner hex edges. */
+/** Hyphal Fusion: soft veins running from hex to hex, so the parts visibly feed each other. */
 function paintFusion(
   ctx: CanvasRenderingContext2D,
   edges: readonly Edge[],
   skin: MoldSkin
 ): void {
-  const knots: number[] = [];
+  const veins: number[] = [];
   for (const e of edges) {
-    if (e.seed % 100 > 34) continue;
-    const a = e.out + ((e.seed >>> 8) % 100) / 100 - 0.5;
-    pushRoot(knots, e.x - Math.cos(a) * 13, e.y - Math.sin(a) * 13, a, 26, 2.4, 2.4, 73);
+    const h = (e.seed % 1000) / 1000;
+    if (h > 0.3) continue;
+    // From one hex centre through the middle of the shared edge to the other centre
+    const nx = Math.cos(e.out);
+    const ny = Math.sin(e.out);
+    const sway = (h / 0.3 - 0.5) * 26;
+    for (let k = 0; k <= 18; k++) {
+      const t = k / 9 - 1;
+      const side = Math.sin((t + 1) * Math.PI) * sway;
+      const x = e.x + nx * t * APOTHEM + e.tx * side;
+      const y = e.y + ny * t * APOTHEM + e.ty * side;
+      const n = valueNoise(x / 6, y / 6, 97);
+      veins.push(x + (n - 0.5) * 4, y + (valueNoise(x / 6, y / 6, 98) - 0.5) * 4, 1.7 + n * 1.7);
+    }
   }
-  ctx.fillStyle = skin.outline;
-  ctx.globalAlpha = 0.7;
-  fillDiscs(ctx, knots, 1.2);
+  ctx.fillStyle = skin.deep;
+  ctx.globalAlpha = 0.65;
+  fillDiscs(ctx, veins, 1.5);
   ctx.globalAlpha = 1;
-  ctx.fillStyle = skin.light;
-  fillDiscs(ctx, knots, 0);
+  ctx.fillStyle = skin.young;
+  fillDiscs(ctx, veins, 0);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1151,8 +1208,9 @@ export function paintColonies(
     const { mold, traits } = looks[colony];
     const depth = colonyDepthField(grid, colony, traits.includes('invasive_hyphae') ? 2.2 : 0);
     const list: HexTile[] = [];
+    const strands: number[] = [];
     for (const h of hexes.values()) {
-      if (h.owner !== colony || h.terrain === 'counter') continue;
+      if (h.owner !== colony) continue;
       const p = axialToPixel(h.q, h.r, SIZE);
       if (
         p.x > reach.minX - SIZE &&
@@ -1160,9 +1218,14 @@ export function paintColonies(
         p.y > reach.minY - SIZE &&
         p.y < reach.maxY + SIZE
       ) {
-        list.push(h);
+        if (h.terrain === 'counter') pushCounterStrands(strands, h, hexes);
+        else list.push(h);
       }
     }
+    const mat = list.length
+      ? buildMat(reach, depth, traits.includes('airborne_conidia') ? 1.7 : 1)
+      : { body: [], margin: [], loose: [] };
+    for (const v of strands) mat.margin.push(v);
     return {
       colony,
       mold,
@@ -1170,15 +1233,29 @@ export function paintColonies(
       depth,
       list,
       skin: MOLD_SKINS[mold],
-      mat: list.length ? buildMat(reach, depth, traits.includes('airborne_conidia') ? 1.7 : 1) : { body: [], margin: [], loose: [] },
+      mat,
     };
   });
 
   // Ground lines first, for both, so the front between two colonies is one dark trench
-  const live = sides.filter((s) => s.list.length > 0);
+  const live = sides.filter((s) => s.list.length > 0 || s.mat.margin.length > 0);
   for (const s of live) paintGround(ctx, s.mat);
-  for (const s of live) paintEdge(ctx, s.mold, s.mat, s.traits.includes('melanin_wall'));
-  for (const s of live) paintMat(ctx, s.mold, s.mat, reach, s.depth);
+  for (const s of live) {
+    paintEdge(ctx, s.mold, s.mat, s.traits.includes('melanin_wall'));
+    paintMat(ctx, s.mold, s.mat, reach, s.depth);
+    if (s.colony === 'rival') {
+      // The rival always sits a step darker, so the two sides differ by value and not only by hue
+      ctx.globalCompositeOperation = 'source-atop';
+      ctx.fillStyle = `rgba(14, 8, 26, ${RIVAL_SHADE[s.mold]})`;
+      ctx.fillRect(reach.minX, reach.minY, reach.maxX - reach.minX, reach.maxY - reach.minY);
+      ctx.globalCompositeOperation = 'source-over';
+    }
+  }
+  for (const s of live) {
+    if (!s.traits.includes('hyphal_fusion')) continue;
+    const inner = outerEdges(s.list, hexes, (n, own) => n?.owner === own && n.terrain !== 'counter');
+    paintFusion(ctx, inner, s.skin);
+  }
   for (const s of live) {
     for (const hex of s.list) {
       const spots: Array<{ x: number; y: number; rnd: number }> = [];
@@ -1191,9 +1268,6 @@ export function paintColonies(
     const has = (t: TraitId) => s.traits.includes(t);
     const { skin, list, depth } = s;
     const free = (n: HexTile | undefined, own: ColonyId) => n?.owner !== own && n?.terrain !== 'counter';
-    if (has('hyphal_fusion')) {
-      paintFusion(ctx, outerEdges(list, hexes, (n, own) => n?.owner === own && n.terrain !== 'counter'), skin);
-    }
     if (has('rhizomorph_cords')) {
       paintCords(ctx, cordEdges(hexes, s.colony, looks[s.colony].capitalKey), skin);
     }
