@@ -559,7 +559,6 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   // Active turn animations (300ms swarm moves, red eaten-hex flashes, and 1s evolution pulses)
   const moveAnimsRef = useRef<Map<string, ActiveMoveAnim>>(new Map());
   const flashAnimsRef = useRef<ActiveFlashAnim[]>([]);
-  const bakedPreviewRef = useRef<TraitId | null>(null);
   const evolutionPulsesRef = useRef<EvolutionPulseAnim[]>([]);
   const fermentBurstsRef = useRef<FermentBubbleBurst[]>([]);
   const alertPulseAnimRef = useRef<{
@@ -1229,17 +1228,12 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         previewed && !currentPlayerTraits.includes(previewed)
           ? [...currentPlayerTraits, previewed]
           : currentPlayerTraits;
-      const bakedPreview = previewed && BAKED_TRAITS.has(previewed) ? previewed : null;
-      if (bakedPreview !== bakedPreviewRef.current) {
-        bakedPreviewRef.current = bakedPreview;
-        moldRebuildRef.current = true;
-      }
       const moldLayer = moldLayerRef.current!;
       const scene: MoldScene = {
         hexes: currentHexes,
         playerMold: currentPlayerMold,
         rivalMold: currentRivalMold,
-        playerTraits: bakedPreview ? effectivePlayerTraits : currentPlayerTraits,
+        playerTraits: currentPlayerTraits,
         rivalTraits: currentRivalTraits,
         playerCapital: currentPlayerCap,
         rivalCapital: currentRivalCap,
