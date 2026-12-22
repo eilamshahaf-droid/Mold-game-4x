@@ -149,10 +149,13 @@ const HpPips: React.FC<{ hp: number; max: number; color: string }> = ({ hp, max,
 );
 
 /** Conquest as a row of pips: what the hex holds with, and how much of it you already have. */
-const ConquestPips: React.FC<{ readout: ConquestReadout; color: string }> = ({
-  readout,
-  color,
-}) => {
+const ConquestPips: React.FC<{
+  readout: ConquestReadout;
+  color: string;
+  /** Enough mold around it, but this turn's conquests are used up. */
+  nextTurn: boolean;
+}> = ({ readout, color, nextTurn }) => {
+  const readyText = nextTurn ? 'Ready next turn' : 'Ready to take';
   const [open, setOpen] = useState(false);
   const { push, need, missing, reasons } = readout;
   const size = need > 9 ? 13 : need > 7 ? 16 : 19;
@@ -166,7 +169,7 @@ const ConquestPips: React.FC<{ readout: ConquestReadout; color: string }> = ({
         aria-label={
           missing > 0
             ? `${push} of ${need}. ${missing} more needed.`
-            : `${push} of ${need}. Ready to take.`
+            : `${push} of ${need}. ${readyText}.`
         }
         className="press -mx-1 flex min-h-[44px] w-[calc(100%+8px)] items-center gap-2 px-1 text-left"
       >
@@ -179,7 +182,7 @@ const ConquestPips: React.FC<{ readout: ConquestReadout; color: string }> = ({
           className="text-[14px] font-extrabold"
           style={{ color: missing > 0 ? 'var(--ink)' : 'var(--mold-text)' }}
         >
-          {missing > 0 ? `${missing} more needed` : 'Ready to take'}
+          {missing > 0 ? `${missing} more needed` : readyText}
         </span>
         <Glyph
           id="chevron"
@@ -313,9 +316,6 @@ export const HexCard: React.FC<HexCardProps> = ({
     chips.push(<Chip key="jump" glyph="jump" text="Spore jump" tone="calm" />);
   }
   if (block === 'biofilm') chips.push(<Chip key="bio" glyph="biofilm" text="Biofilm guards it" />);
-  if (block === 'limit' && conquest?.missing === 0) {
-    chips.push(<Chip key="limit" glyph="timer" text="No more conquests this turn" />);
-  }
   if (block === 'touch') chips.push(<Chip key="touch" glyph="land" text="Out of reach" tone="calm" />);
 
   /* ---- the single main action ---- */
@@ -452,7 +452,10 @@ export const HexCard: React.FC<HexCardProps> = ({
       </button>
 
       {conquest && block !== 'touch' && block !== 'biofilm' && (
-        <ConquestPips key={hex.key} readout={conquest} color={playerDef.color} />
+        <ConquestPips key={hex.key} readout={conquest}
+          color={playerDef.color}
+          nextTurn={block === 'limit'}
+        />
       )}
 
       {yeast && <YeastLine yeast={yeast} playerDef={playerDef} rivalDef={rivalDef} />}

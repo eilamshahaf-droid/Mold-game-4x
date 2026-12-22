@@ -106,6 +106,7 @@ import {
   FIRST_DISH_STEPS,
   createFirstDishState,
   planFirstDishRivalTurn,
+  tendFirstDish,
   type DishAction,
 } from './firstDish';
 import { FirstDishEndCard, FirstDishOverlay } from './FirstDishOverlay';
@@ -1524,8 +1525,8 @@ export default function App() {
       finalizePlaytestGame(ptId, gameState);
       finalizedPlaytestGameIdRef.current = ptId;
       if (CONFIG.playtestMinimal) {
-        // Paid playtest: the survey opens after the first full game only
-        if (!hasCompletedPlaytestSurvey()) {
+        // Paid playtest: the survey opens after the first full game only (never after First Dish)
+        if (dishStepRef.current === null && !hasCompletedPlaytestSurvey()) {
           recordPlaytestTestEnded(ptId, gameState.turn, 'game_over');
           surveyPlaytestGameIdRef.current = ptId;
           setSurveyEndedBy('game_over');
@@ -3299,10 +3300,11 @@ export default function App() {
       }
 
       if (!finalRivalState.isGameOver) {
-        const finished = finishTurnAfterRival(
+        const settled = finishTurnAfterRival(
           finalRivalState,
           inDish ? { forbidNestSpawn: true } : undefined
         );
+        const finished = inDish ? tendFirstDish(settled) : settled;
         const report = buildTurnReport(current, finished);
         setTurnReport(report);
         setNotices(
@@ -4688,7 +4690,7 @@ export default function App() {
 
         {!activeNotice &&
           !gameState.isGameOver &&
-          !isDishGated &&
+          dishStep === null &&
           (playerOverextended || rivalOverextended) && (
             <div className="flex">
               <StretchedChip who={playerOverextended ? 'you' : 'rival'} />

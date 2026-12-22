@@ -11,8 +11,6 @@ import {
   HexTile,
   TerrainType,
   createInitialGameState,
-  getClaimableHexKeysForColony,
-  getConquerableHexKeysForColony,
   getConquestCostForHex,
   TraitId,
   getTraitCurrentCost,
@@ -326,10 +324,9 @@ export function planFirstDishRivalTurn(state: GameState): GameState[] {
   return steps;
 }
 
-/** In the free finish: is there anything useful the player can still do this turn? */
-export function hasFirstDishMove(state: GameState): boolean {
-  return (
-    getConquerableHexKeysForColony(state, 'player').size > 0 ||
-    getClaimableHexKeysForColony(state, 'player').size > 0
-  );
+/** The dish never dries out: a slow finish must not turn into a drought lesson. */
+export function tendFirstDish(state: GameState): GameState {
+  return state.resources.moisture >= 8
+    ? state
+    : { ...state, resources: { ...state.resources, moisture: 8 } };
 }
