@@ -612,7 +612,7 @@ export const FieldGuide: React.FC<FieldGuideProps> = ({
                 <div className="font-mono text-sm font-bold text-sky-300">Moisture</div>
                 <p className="mt-1 text-sm leading-relaxed text-slate-300">
                   Keeps you alive. If it runs out you are in drought: claims cost half as much again
-                  and you lose your farthest hex each turn. Max{' '}
+                  and, from the second dry turn, you lose an outer hex each turn. Max{' '}
                   <span className="font-mono font-semibold text-white">
                     {CONFIG.moistureCap}
                   </span>
