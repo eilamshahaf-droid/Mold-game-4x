@@ -18,13 +18,11 @@ import {
   TraitPath,
   applyRivalStartOfTurn,
   attackBacteriaForColony,
-  attackEnemyYeastForColony,
   buildDistrictForColony,
   buyEnzymeForColony,
   buyMutationForColony,
   buyTraitForColony,
   calculateTurnIncomeForColony,
-  canAttackEnemyYeastForColony,
   canAttackHexForColony,
   canBuildDistrictOnHexForColony,
   canBuyEnzymeForColony,
@@ -47,7 +45,6 @@ import {
   getClaimableHexKeysForColony,
   getColonyEnzymes,
   getColonyMutations,
-  getColonyYeastUpkeep,
   getConquerableHexKeysForColony,
   getConquestBreakdown,
   getConquestCostForHex,
@@ -63,10 +60,7 @@ import {
   getRequiredConquestMarginForHex,
   getRivalAttacksPerTurn,
   getTerrainYieldForColony,
-  getTotalDryMoistureDrainForColony,
   getTraitStatusInfo,
-  getYeastAttackCost,
-  getYeastAttackDamageForColony,
   getYeastMaxStack,
   hasColonyCoreUnlocked,
   hasColonyTrait,
@@ -120,7 +114,6 @@ export type CandidateActionKind =
   | 'buy_mutation'
   | 'attack'
   | 'raise_yeast'
-  | 'kill_yeast'
   | 'ferment';
 
 export interface RivalCandidateDecisionSummary {
@@ -637,8 +630,7 @@ function buildBoardContext(state: GameState): BoardContext {
     state.playerTraits
   );
   const upkeep =
-    getNextUpkeep(ownedCount) +
-    getTotalDryMoistureDrainForColony(state.hexes, state.yeastCells, 'rival');
+    getNextUpkeep(ownedCount);
   const netMoisture = income.moisture - upkeep;
   const sugar = state.rival.resources.sugar;
   const moisture = state.rival.resources.moisture;
@@ -803,8 +795,6 @@ function buildBoardContext(state: GameState): BoardContext {
 function generateYeastCandidates(
   state: GameState,
   ctx: BoardContext,
-  attacksUsed: number,
-  maxAttacks: number,
   candidates: CandidateAction[]
 ): void {
   const costFactor = Math.max(
@@ -812,108 +802,22 @@ function generateYeastCandidates(
     Math.min(1.0, 12 / Math.max(8, ctx.income.sugar))
   );
 
-  const rivalYeastAttackCost = getYeastAttackCost();
-  const rivalYeastDamage = getYeastAttackDamageForColony(state, 'rival');
   const rivalMaxStack = getYeastMaxStack(state.rival.traits);
   const rivalFirstLeechBonus = state.rival.traits.includes('dimorphic_switch')
     ? CONFIG.dimorphicLeechFirstBonus
     : CONFIG.yeastLeechDiscount;
 
-  // 1) ATTACK ENEMY YEAST: score player yeast (x0.4 everywhere except on or next to rival Capital)
-  if (attacksUsed < maxAttacks && ctx.sugar >= rivalYeastAttackCost) {
-    for (const cell of state.yeastCells) {
-      if (cell.owner !== 'player') continue;
-      if (!canAttackEnemyYeastForColony(state, 'rival', cell.key)) continue;
-
-      const passiveHits = countColonyAntibioticSourcesInRange(
-        state.hexes,
-        'rival',
-        state.rival.traits,
-        cell
-      );
-      const passiveDmg = passiveHits * CONFIG.brushDamage;
-      if (cell.hp - passiveDmg <= 0) {
-        // Rival Brush/Capital will destroy this yeast passively this turn
-        continue;
-      }
-
-      const nearRivalCapital =
-        hexDistance(cell, state.rival.capitalCoord) <= 1;
-
-      let touchedRivalHexes = 0;
-      let touchesThreatened = false;
-      const standingHex = state.hexes.get(cell.key);
-      if (standingHex && standingHex.owner === 'rival') {
-        touchedRivalHexes++;
-        if (ctx.threatenedRivalHexes.has(standingHex.key)) {
-          touchesThreatened = true;
-        }
-      }
-      for (const dir of HEX_DIRECTIONS) {
-        const nb = state.hexes.get(hexKey(cell.q + dir.q, cell.r + dir.r));
-        if (!nb || nb.owner !== 'rival') continue;
-        touchedRivalHexes++;
-        if (ctx.threatenedRivalHexes.has(nb.key)) {
-          touchesThreatened = true;
-        }
-      }
-
-      if (!nearRivalCapital && touchedRivalHexes < 2) continue;
-
-      let value = 20 + touchedRivalHexes * 6;
-      if (cell.strain === 'dry' && (state.rival.isDrought || ctx.moisture <= 12 || ctx.netMoisture <= 1)) {
-        value += 16;
-      }
-      if (cell.strain === 'leech' && touchesThreatened) {
-        value += 12;
-      }
-      // Strongly prioritize finishing yeast already damaged
-      if (cell.hp < cell.maxHp) {
-        value += 30;
-      }
-      if (cell.hp - passiveDmg <= rivalYeastDamage) {
-        value += 14;
-      }
-
-      let score = value - rivalYeastAttackCost * costFactor;
-      if (!nearRivalCapital) {
-        score *= 0.4;
-      }
-      if (score > 0) {
-        const targetKey = cell.key;
-        candidates.push({
-          kind: 'kill_yeast',
-          score,
-          sugarCost: rivalYeastAttackCost,
-          tieKey: `kill_yeast:${targetKey}`,
-          targetKey,
-          isUrgentDefence: nearRivalCapital,
-          apply: (s) => attackEnemyYeastForColony(s, 'rival', targetKey),
-        });
-      }
-    }
-  }
-
-  // 2) PLACE LEECH YEAST (0 placement cost, 2 Sugar/turn upkeep, 4 turns of life)
-  const existingUpkeep = getColonyYeastUpkeep(
-    state.yeastCells,
-    'rival',
-    state.rival.traits
-  );
-  const aliveRivalCount = state.yeastCells.filter((c) => c.owner === 'rival').length;
+  // Leech: Sugar to place, Moisture to keep. Never placed when Moisture is low.
+  if (ctx.moisture < CONFIG.aiYeastMinMoisture) return;
   const nextYeastIsFree =
-    aliveRivalCount === 0 && state.rival.traits.includes('dimorphic_switch');
-  const nextUpkeepStep = nextYeastIsFree ? 0 : CONFIG.yeastUpkeepCost;
-  const upkeepHorizon = Math.min(CONFIG.yeastLeechLifespan - 1, ctx.turnsLeft);
-  const upkeepCostPenalty =
-    upkeepHorizon * nextUpkeepStep * costFactor;
+    state.rival.traits.includes('dimorphic_switch') &&
+    !state.yeastCells.some((c) => c.owner === 'rival');
+  const upkeepTurns = Math.min(CONFIG.yeastLeechLifespan - 1, ctx.turnsLeft);
+  const upkeepPenalty = nextYeastIsFree
+    ? 0
+    : upkeepTurns * CONFIG.yeastUpkeepCost * ctx.weights.moisture * 0.8;
   const totalPlacementCostPenalty =
-    CONFIG.yeastSpreadCost * costFactor + upkeepCostPenalty;
-
-  // Avoid placing yeast if rival can't sustainably afford its Sugar upkeep
-  if (ctx.income.sugar - existingUpkeep - nextUpkeepStep < 2) {
-    return;
-  }
+    CONFIG.yeastSpreadCost * costFactor + upkeepPenalty;
 
   const canConquerMoreThisTurn =
     state.rival.conquestsThisTurn < getMaxConquestsPerTurn(state, 'rival');
@@ -925,11 +829,11 @@ function generateYeastCandidates(
     if (hex.owner !== 'player') continue;
     if (!canSpreadYeastForColony(state, 'rival', hex.key, 'leech')) continue;
 
-    // Skip hexes where the new Leech would be immediately blocked by a player Leech or Biofilm
+    // Skip hexes where the new Leech would be switched off by a player Biofilm
     const wouldBeBlocked = state.yeastCells.some(
       (c) =>
         c.owner === 'player' &&
-        (c.strain === 'leech' || c.strain === 'biofilm') &&
+        c.strain === 'biofilm' &&
         hexDistance(c, hex) <= 1
     );
     if (wouldBeBlocked) continue;
@@ -1556,22 +1460,6 @@ function generateDistrictCandidates(
         }
       }
 
-      // Evaluate enemy yeast in range (Brushes damage enemy yeast by 1/turn within range)
-      for (const cell of state.yeastCells) {
-        if (cell.owner !== 'player') continue;
-        const d = hexDistance(hex, cell);
-        if (d <= range) {
-          const alreadyCovered = antibioticSources.some(
-            (src) => hexDistance(src, cell) <= range
-          );
-          tacticalValue += alreadyCovered ? 4.0 : 12.0;
-          directTargets++;
-          if (!alreadyCovered) {
-            uncoveredDirectTargets++;
-          }
-        }
-      }
-
       if (tacticalValue <= 0) continue;
 
       // Avoid putting a Brush where the player can instantly conquer it
@@ -1800,14 +1688,6 @@ function generateEvolutionCandidates(
         }
         for (const n of state.nests) {
           if (sources.some((s) => hexDistance(s, n) === CONFIG.antibioticHaloRange)) {
-            range2Targets++;
-          }
-        }
-        for (const y of state.yeastCells) {
-          if (
-            y.owner === 'player' &&
-            sources.some((s) => hexDistance(s, y) === CONFIG.antibioticHaloRange)
-          ) {
             range2Targets++;
           }
         }
@@ -2262,7 +2142,7 @@ export function planRivalTurnActions(
   }
 
   // Biofilm defense (all difficulties): once per turn, if rival can still place a yeast
-  // and has at least 6 Sugar, score own non-Capital hexes the player could conquer this turn
+  // and has at least 6 Sugar and enough Moisture, score own non-Capital hexes the player could conquer this turn
   // and place Biofilm on the best one if its score >= 0.4 (unless rival can win immediately).
   const canWinImmediately =
     !options?.forbidConquest &&
@@ -2273,6 +2153,7 @@ export function planRivalTurnActions(
     !canWinImmediately &&
     current.rival.yeastSpreadThisTurn < 1 &&
     current.rival.resources.sugar >= 6 &&
+    current.rival.resources.moisture >= CONFIG.aiYeastMinMoisture &&
     current.yeastCells.filter((c) => c.owner === 'rival').length <
       getMaxYeastAlive(current.rival.traits)
   ) {
@@ -2365,7 +2246,7 @@ export function planRivalTurnActions(
     generateDistrictCandidates(current, ctx, candidates, unaffordable);
     generateEvolutionCandidates(current, ctx, candidates);
     generateAttackCandidates(current, ctx, attacksUsed, maxAttacks, candidates);
-    generateYeastCandidates(current, ctx, attacksUsed, maxAttacks, candidates);
+    generateYeastCandidates(current, ctx, candidates);
 
     if (candidates.length === 0) break;
 
@@ -2438,7 +2319,6 @@ export function planRivalTurnActions(
             case 'attack':
               cand.score *= 1.29;
               break;
-            // kill_yeast stays x0.4 from generateYeastCandidates
             default:
               break;
           }
@@ -2590,7 +2470,7 @@ export function planRivalTurnActions(
       });
     }
 
-    if (chosen.kind === 'attack' || chosen.kind === 'kill_yeast') {
+    if (chosen.kind === 'attack') {
       attacksUsed++;
     }
     current = next;

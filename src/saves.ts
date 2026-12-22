@@ -498,6 +498,8 @@ export function deserializeGameState(raw: unknown): GameState | null {
           return (
             typeof obj.id === 'string' &&
             (obj.owner === 'player' || obj.owner === 'rival') &&
+            // Dry yeast from old saves no longer exists
+            obj.strain !== 'dry' &&
             typeof obj.q === 'number' &&
             typeof obj.r === 'number'
           );
@@ -506,9 +508,7 @@ export function deserializeGameState(raw: unknown): GameState | null {
           const strain: YeastStrain =
             y.strain === 'biofilm'
               ? 'biofilm'
-              : y.strain === 'dry'
-                ? 'dry'
-                : 'leech';
+              : 'leech';
           const turnsLeft =
             typeof y.turnsLeft === 'number' &&
             Number.isFinite(y.turnsLeft) &&
