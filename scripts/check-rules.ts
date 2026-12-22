@@ -1,0 +1,253 @@
+// Regression check for the core rules. Run: npx tsx scripts/check-rules.ts
+import {
+  CONFIG,
+  DIFFICULTY_ORDER,
+  GameState,
+  MAP_TYPE_ORDER,
+  MOLD_ORDER,
+  applyRivalStartOfTurn,
+  buildDistrict,
+  buyEnzyme,
+  buyTrait,
+  canAttackEnemyYeastForColony,
+  canConquerHexForColony,
+  claimHex,
+  conquerHex,
+  countColonyHexes,
+  createInitialGameState,
+  finishTurnAfterRival,
+  getClaimableHexKeys,
+  getColonyScoreBreakdown,
+  getColonyYeastUpkeep,
+  getConquestReadout,
+  getMaxConquestsPerTurn,
+  getMaxYeastAlive,
+  getMoistureForecast,
+  getSpreadableYeastHexKeys,
+  getTraitStatusInfo,
+  getYeastTypeForHex,
+  hexKey,
+  spreadYeast,
+  ENZYME_ORDER,
+  TRAIT_ORDER,
+  MOISTURE_SAFE_TURNS,
+} from '../src/rules';
+import { planRivalTurnActions } from '../src/ai';
+import { generateMap } from '../src/mapgen';
+import { deserializeGameState, serializeGameState } from '../src/saves';
+
+let checks = 0;
+const failures = new Map<string, number>();
+function check(ok: boolean, what: string): void {
+  checks++;
+  if (!ok) failures.set(what, (failures.get(what) ?? 0) + 1);
+}
+
+let randomState = 1;
+function random(): number {
+  randomState = (Math.imul(randomState, 1103515245) + 12345) & 0x7fffffff;
+  return randomState / 0x7fffffff;
+}
+function pick<T>(list: readonly T[]): T {
+  return list[Math.floor(random() * list.length)];
+}
+
+function newGame(i: number, mapType = MAP_TYPE_ORDER[i % MAP_TYPE_ORDER.length]): GameState {
+  const seed = 200000 + i * 101;
+  const map = generateMap(seed, CONFIG.mapRadius, mapType);
+  const mold = MOLD_ORDER[i % MOLD_ORDER.length];
+  return createInitialGameState(
+    seed,
+    map.hexes,
+    map.nests,
+    map.playerCapitalCoord,
+    map.rivalCapitalCoord,
+    mold,
+    MOLD_ORDER[(i + 1 + (i % 5)) % MOLD_ORDER.length],
+    DIFFICULTY_ORDER[i % DIFFICULTY_ORDER.length],
+    mapType
+  );
+}
+
+function checkState(s: GameState): void {
+  for (const r of [s.resources, s.rival.resources]) {
+    check(r.sugar >= 0 && r.moisture >= 0 && r.spores >= 0, 'no negative resources');
+    check(
+      Number.isInteger(r.sugar) && Number.isInteger(r.moisture) && Number.isInteger(r.spores),
+      'resources are whole numbers'
+    );
+    check(r.moisture <= CONFIG.moistureCap, 'Moisture stays under its cap');
+  }
+  check(s.playerConquestsThisTurn <= getMaxConquestsPerTurn(s, 'player'), 'player conquest limit');
+  check(s.rival.conquestsThisTurn <= getMaxConquestsPerTurn(s, 'rival'), 'rival conquest limit');
+  check(s.rival.yeastSpreadThisTurn <= CONFIG.yeastPerTurn, 'rival yeast per turn limit');
+  check((s.rival.enzymesBoughtThisTurn ?? 0) <= CONFIG.enzymesPerTurn, 'rival enzyme limit');
+  check((s.rival.mutationsBoughtThisTurn ?? 0) <= CONFIG.mutationsPerTurn, 'rival mutation limit');
+  for (const side of ['player', 'rival'] as const) {
+    const traits = side === 'player' ? s.playerTraits : s.rival.traits;
+    check(
+      s.yeastCells.filter((c) => c.owner === side).length <= getMaxYeastAlive(traits),
+      'max living yeast'
+    );
+  }
+}
+
+function checkReadouts(s: GameState): void {
+  for (const side of ['player', 'rival'] as const) {
+    const enemy = side === 'player' ? 'rival' : 'player';
+    for (const hex of s.hexes.values()) {
+      if (hex.owner !== enemy) continue;
+      const r = getConquestReadout(s, hex.key, side);
+      const sugar = side === 'player' ? s.resources.sugar : s.rival.resources.sugar;
+      const sum = (l: { amount: number }[]) => l.reduce((n, x) => n + x.amount, 0);
+      check(r.push >= 0 && r.need >= 0 && r.missing >= 0, 'readout is never negative');
+      check([r.push, r.need, r.missing, r.cost].every(Number.isInteger), 'readout is whole numbers');
+      check(sum(r.reasons) === r.push && sum(r.needReasons) === r.need, 'readout reasons add up');
+      check(r.missing === Math.max(0, r.need - r.push), 'readout missing');
+      check(
+        r.reasons.concat(r.needReasons).every((x) => x.label.split(' ').length <= 3),
+        'readout labels are short'
+      );
+      check(
+        r.canConquer === (canConquerHexForColony(s, side, hex.key) && sugar >= r.cost),
+        'readout agrees with the real conquest check'
+      );
+      if (r.blockedCode === 'support') check(r.push < r.need, 'support block means push < need');
+      if (['none', 'sugar'].includes(r.blockedCode)) {
+        check(r.push >= r.need, 'push >= need when takeable');
+      }
+    }
+  }
+}
+
+function randomPlayerTurn(state: GameState): GameState {
+  let s = state;
+  for (let i = 0; i < 10 && !s.isGameOver; i++) {
+    const roll = random();
+    const before = s;
+    if (roll < 0.45) {
+      const keys = [...getClaimableHexKeys(s)];
+      if (keys.length) s = claimHex(s, pick(keys));
+    } else if (roll < 0.6) {
+      const own = [...s.hexes.values()].filter((h) => h.owner === 'player');
+      s = buildDistrict(s, pick(own).key, pick(['pin_forest', 'dew_tap', 'spore_head', 'brush']));
+    } else if (roll < 0.8) {
+      const target = [...s.hexes.values()].find((h) => getConquestReadout(s, h.key, 'player').canConquer);
+      if (target) {
+        const cost = getConquestReadout(s, target.key, 'player').cost;
+        s = conquerHex(s, target.key);
+        check(s !== before, 'canConquer means conquering works');
+        check(before.resources.sugar - s.resources.sugar === cost, 'conquest costs what it says');
+      }
+    } else if (roll < 0.9) {
+      const keys = [...getSpreadableYeastHexKeys(s)];
+      if (keys.length) {
+        const key = pick(keys);
+        const onOwn = s.hexes.get(key)?.owner === 'player';
+        s = spreadYeast(s, key);
+        const cell = s.yeastCells.find((c) => c.key === key);
+        check(before.resources.sugar - s.resources.sugar === CONFIG.yeastSpreadCost, 'yeast costs Sugar');
+        check(cell?.strain === (onOwn ? 'biofilm' : 'leech'), 'the hex decides the yeast type');
+        check(getYeastTypeForHex(s, 'player', key) === cell?.strain, 'yeast type helper');
+        check(getSpreadableYeastHexKeys(s).size === 0, 'one yeast per turn');
+      }
+    } else {
+      s = buyEnzyme(s, pick(ENZYME_ORDER));
+      const trait = TRAIT_ORDER.find((t) => getTraitStatusInfo(s, 'player', t).affordable);
+      if (trait) {
+        const scoreBefore = getColonyScoreBreakdown(s, 'player').total;
+        s = buyTrait(s, trait);
+        check(getColonyScoreBreakdown(s, 'player').total === scoreBefore, 'evolving keeps your Score');
+      }
+    }
+    checkState(s);
+  }
+  return s;
+}
+
+const GAMES = 24;
+for (let i = 0; i < GAMES; i++) {
+  randomState = 1000 + i;
+  let s = newGame(i);
+  while (!s.isGameOver) {
+    s = randomPlayerTurn(s);
+    if (s.isGameOver) break;
+    if (s.turn % 5 === 0) checkReadouts(s);
+    for (const c of s.yeastCells) {
+      check(!canAttackEnemyYeastForColony(s, c.owner === 'player' ? 'rival' : 'player', c.key), 'yeast cannot be attacked');
+    }
+
+    const rivalStart = applyRivalStartOfTurn(s);
+    const lowMoisture = rivalStart.rival.resources.moisture < CONFIG.aiYeastMinMoisture;
+    const steps = planRivalTurnActions(rivalStart);
+    let prev = rivalStart;
+    for (const step of steps) {
+      checkState(step);
+      check(step.rival.resources.sugar <= prev.rival.resources.sugar, 'rival actions never add Sugar');
+      for (const c of prev.yeastCells) {
+        const conquered = prev.hexes.get(c.key)?.owner !== step.hexes.get(c.key)?.owner;
+        check(conquered || step.yeastCells.some((x) => x.id === c.id), 'rival never kills yeast');
+      }
+      prev = step;
+    }
+    if (lowMoisture) {
+      check(prev.yeastCells.length <= rivalStart.yeastCells.length, 'rival saves yeast when Moisture is low');
+    }
+
+    const forecast = getMoistureForecast(prev, 'player');
+    const upkeep = getColonyYeastUpkeep(prev.yeastCells, 'player', prev.playerTraits);
+    if (!prev.isGameOver) {
+      const lostBefore = prev.playerHexesLostTotal;
+      const next = finishTurnAfterRival(prev);
+      if (!next.isGameOver && upkeep === 0 && next.playerHexesLostTotal === lostBefore) {
+        check(next.isDrought === forecast.turnsLeft <= 1, 'the Moisture forecast is right about next turn');
+      }
+      check(forecast.net < 0 || forecast.turnsLeft === MOISTURE_SAFE_TURNS, 'no drought warning while Moisture grows');
+      s = next;
+    } else {
+      s = prev;
+    }
+    checkState(s);
+
+    if (s.turn % 7 === 0) {
+      const text = JSON.stringify(serializeGameState(s));
+      const loaded = deserializeGameState(JSON.parse(text));
+      check(loaded !== null, 'a save loads');
+      if (loaded) {
+        check(JSON.stringify(serializeGameState(loaded)) === JSON.stringify(serializeGameState(deserializeGameState(JSON.parse(JSON.stringify(serializeGameState(loaded))))!)), 'loading twice gives the same game');
+        check(loaded.resources.sugar === s.resources.sugar && loaded.turn === s.turn, 'a save keeps resources');
+        check(countColonyHexes(loaded.hexes, 'player') === countColonyHexes(s.hexes, 'player'), 'a save keeps land');
+        check(loaded.sporesSpent === (s.sporesSpent ?? 0), 'a save keeps spent Spores');
+        check(loaded.yeastCells.length === s.yeastCells.length, 'a save keeps yeast');
+      }
+    }
+  }
+}
+
+// An old save: no new fields, a Dry yeast on the board
+{
+  const s = newGame(0);
+  const raw = JSON.parse(JSON.stringify(serializeGameState(s))) as Record<string, any>;
+  for (const k of ['droughtTurns', 'sporesSpent']) {
+    delete raw[k];
+    delete raw.rival[k];
+  }
+  const cap = s.playerCapitalCoord;
+  raw.yeastCells = [
+    { id: 'old', owner: 'player', strain: 'dry', q: cap.q + 1, r: cap.r, key: hexKey(cap.q + 1, cap.r), hp: 2, maxHp: 2, createdSeq: 1 },
+  ];
+  const loaded = deserializeGameState(raw);
+  check(loaded !== null, 'an old save loads');
+  if (loaded) {
+    check(loaded.yeastCells.length === 0, 'Dry yeast from old saves is gone');
+    const next = finishTurnAfterRival(applyRivalStartOfTurn(loaded));
+    checkState(next);
+    check(next.turn === loaded.turn + 1, 'an old save plays on');
+  }
+}
+
+if (failures.size > 0) {
+  for (const [what, n] of failures) console.error(`FAIL  ${what} (${n}x)`);
+  process.exit(1);
+}
+console.log(`OK: ${checks} checks in ${GAMES} games`);
