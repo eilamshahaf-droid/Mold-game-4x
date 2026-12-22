@@ -2032,6 +2032,13 @@ export function planRivalTurnActions(
   let current = stateAfterRivalStart;
   let guard = 0;
   let attacksUsed = 0;
+  let claimsUsed = 0;
+  const pace = getDifficultyDefinition(current.difficulty);
+  // An easy rival has its own uneven pace: some turns it does not grow at all
+  const restsThisTurn =
+    deterministicHash(current.seed, current.turn, 977) % 100 <
+    pace.aiClaimRestChance * 100;
+  const maxClaims = restsThisTurn ? 0 : pace.aiMaxClaimsPerTurn;
   const maxAttacks = getRivalAttacksPerTurn(current);
 
   // At the start of the rival's turn plan (before other spending), check if an enzyme
@@ -2284,7 +2291,9 @@ export function planRivalTurnActions(
     if (!options?.forbidConquest) {
       generateConquestCandidates(current, ctx, candidates, unaffordable);
     }
-    generateClaimCandidates(current, ctx, candidates);
+    if (claimsUsed < maxClaims) {
+      generateClaimCandidates(current, ctx, candidates);
+    }
     generateDistrictCandidates(current, ctx, candidates, unaffordable);
     generateEvolutionCandidates(current, ctx, candidates);
     generateAttackCandidates(current, ctx, attacksUsed, maxAttacks, candidates);
@@ -2514,6 +2523,8 @@ export function planRivalTurnActions(
 
     if (chosen.kind === 'attack') {
       attacksUsed++;
+    } else if (chosen.kind === 'claim') {
+      claimsUsed++;
     }
     current = next;
     steps.push(current);
