@@ -14,7 +14,8 @@ import {
   getClaimableHexKeysForColony,
   getConquerableHexKeysForColony,
   getConquestCostForHex,
-  hasColonyEnzyme,
+  TraitId,
+  getTraitCurrentCost,
   hexDistance,
   hexKey,
 } from './rules';
@@ -27,6 +28,8 @@ const RIVAL_CAPITAL = { q: 2, r: -3 };
 
 /** Chapter 1 targets: two rich Seed Hills and one Crumb, all touching the player colony. */
 const GROW_KEYS = ['-1,1', '0,1', '1,2'] as const;
+/** The one evolution that pays off on a dish of plain bread. */
+export const DISH_EVOLUTION: TraitId = 'amylase_burst';
 /** The rival hex the player learns to conquer. */
 const FIRST_CONQUEST_KEY = '1,1';
 
@@ -163,7 +166,7 @@ export const FIRST_DISH_STEPS: readonly DishStep[] = [
     id: 'evolve',
     chapter: 3,
     title: 'Evolve',
-    goal: 'Spores buy evolution. Get Amylase.',
+    goal: 'Spores buy evolution. Take Crumb: bread feeds you more.',
     uiTarget: 'evolve',
     enter: (s) => ({
       ...s,
@@ -171,13 +174,13 @@ export const FIRST_DISH_STEPS: readonly DishStep[] = [
         ...s.resources,
         spores: Math.max(
           s.resources.spores,
-          AMYLASE_GIFT()
+          getTraitCurrentCost(s, 'player', DISH_EVOLUTION)
         ),
       },
     }),
     targets: () => [],
     allow: (a) => a === 'evolve',
-    done: (s) => hasColonyEnzyme(s, 'player', 'amylase'),
+    done: (s) => s.playerTraits.includes(DISH_EVOLUTION),
   },
   {
     id: 'meet',
@@ -206,7 +209,7 @@ export const FIRST_DISH_STEPS: readonly DishStep[] = [
     id: 'leech',
     chapter: 5,
     title: 'Yeast',
-    goal: 'Yeast on THEIR border eats their food and helps you in.',
+    goal: 'Tap YEAST, then THEIR border. It eats their food and helps you in.',
     uiTarget: 'yeast',
     enter: (s) => ({
       ...withMinSugar(s, 16),
@@ -225,7 +228,7 @@ export const FIRST_DISH_STEPS: readonly DishStep[] = [
     id: 'shield',
     chapter: 5,
     title: 'Yeast',
-    goal: 'Yeast on YOUR border is a shield. Nobody takes that hex.',
+    goal: 'Now YEAST on YOUR border: a shield. Nobody takes that hex.',
     uiTarget: 'yeast',
     enter: (s) => ({ ...withMinSugar(s, 12), playerYeastSpreadThisTurn: 0 }),
     targets: (s) => borderKeys(s, 'player', false),
@@ -254,11 +257,6 @@ export const FIRST_DISH_STEPS: readonly DishStep[] = [
     done: (s) => s.isGameOver,
   },
 ];
-
-/** Exactly what Amylase costs at full price, so the purchase always works. */
-function AMYLASE_GIFT(): number {
-  return Math.max(CONFIG.enzymeCost, 25);
-}
 
 export function createFirstDishState(): GameState {
   const hexes = new Map<string, HexTile>();

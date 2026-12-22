@@ -102,6 +102,7 @@ import { PlaytestSurveyV2Modal } from './PlaytestSurveyV2Modal';
 import { AdminExportPage } from './AdminExportPage';
 import { OnboardingCardsModal } from './OnboardingCardsModal';
 import {
+  DISH_EVOLUTION,
   FIRST_DISH_STEPS,
   createFirstDishState,
   planFirstDishRivalTurn,
@@ -1831,6 +1832,19 @@ export default function App() {
     setStartView('setup');
   }, [handleChangeMold]);
 
+  // The whole dish fits the screen: once the board is up, look at its middle, not at the Capital
+  const dishOpening = dishStep === 0 && screen === 'playing';
+  useEffect(() => {
+    if (!dishOpening) return;
+    const tid = window.setTimeout(() => {
+      setFocusTarget((prev) => ({
+        coord: { q: 0, r: 0 },
+        token: (prev?.token ?? 0) + 1,
+      }));
+    }, 120);
+    return () => window.clearTimeout(tid);
+  }, [dishOpening]);
+
   // First Dish: move to the next goal the moment the current one is met
   useEffect(() => {
     if (dishStep === null || isRivalTurn) return;
@@ -3003,7 +3017,7 @@ export default function App() {
   const handleBuyTrait = useCallback(
     (trait: TraitId) => {
       if (isRivalTurn) return;
-      if (!allowInDish('other')) return;
+      if (!allowInDish(trait === DISH_EVOLUTION ? 'evolve' : 'other')) return;
       notePlayerActivity();
       const current = gameStateRef.current;
       const next = buyTrait(current, trait);
@@ -3041,16 +3055,7 @@ export default function App() {
   const handleBuyEnzyme = useCallback(
     (enzyme: EnzymeId) => {
       if (isRivalTurn) return;
-      if (!allowInDish('evolve')) return;
-      // The dish has only plain bread to feed on: the other enzymes would be wasted Spores
-      if (
-        dishStepRef.current !== null &&
-        FIRST_DISH_STEPS[dishStepRef.current].id === 'evolve' &&
-        enzyme !== 'amylase'
-      ) {
-        triggerDishWrongTap();
-        return;
-      }
+      if (!allowInDish('other')) return;
       notePlayerActivity();
       const current = gameStateRef.current;
       const next = buyEnzyme(current, enzyme);
@@ -3970,7 +3975,10 @@ export default function App() {
       return EMPTY_KEY_SET;
     }
     if (dish) {
-      return new Set(dish.targets(gameState));
+      // Yeast steps: first the button, then the hexes light up
+      return dish.uiTarget === 'yeast' && !spreadYeastMode
+        ? EMPTY_KEY_SET
+        : new Set(dish.targets(gameState));
     }
     if (nudgeHighlightActive) {
       return affordableClaimableKeys;
@@ -3997,6 +4005,7 @@ export default function App() {
     gameState,
     isRivalTurn,
     dish,
+    spreadYeastMode,
     affordableClaimableKeys,
     nudgeHighlightActive,
     visibleTutorialTip,
@@ -4446,14 +4455,16 @@ export default function App() {
         playerEnzymes={gameState.enzymes}
         rivalEnzymes={gameState.rival.enzymes}
         lockedFoodKeys={lockedFoodKeys}
-        claimableKeys={claimableKeys}
-        conquerableKeys={conquerableKeys}
+        claimableKeys={isDishGated ? EMPTY_KEY_SET : claimableKeys}
+        conquerableKeys={isDishGated ? EMPTY_KEY_SET : conquerableKeys}
         settlingKeys={settlingKeys}
         damagedKeys={damagedKeys}
         wornLevels={wornLevels}
         conquestBadges={conquestBadges}
         pressureHighlightKeys={pressureHighlightKeys}
-        spreadYeastKeys={spreadYeastMode ? spreadableYeastKeys : EMPTY_KEY_SET}
+        spreadYeastKeys={
+          spreadYeastMode && !isDishGated ? spreadableYeastKeys : EMPTY_KEY_SET
+        }
         selectedKey={selectedKey}
         turnEffects={gameState.lastTurnEffects}
         lastEvolutionEvent={gameState.lastEvolutionEvent}
@@ -4792,6 +4803,11 @@ export default function App() {
                   rivalDef={rivalMoldDef}
                   isRivalTurn={isRivalTurn}
                   locked={isDishGated}
+                  openControl={
+                    dish?.uiTarget === 'yeast' || dish?.uiTarget === 'evolve'
+                      ? dish.uiTarget
+                      : null
+                  }
                   endTurnEnabled={isEndTurnEnabledInTutorial}
                   ripe={isRipe || (isDishGated && isEndTurnEnabledInTutorial)}
                   onEndTurn={handleEndTurn}

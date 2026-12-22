@@ -8,6 +8,8 @@ interface ActionBarProps {
   isRivalTurn: boolean;
   /** Tutorial or intro is holding the controls. */
   locked: boolean;
+  /** The one side button a tutorial goal points at: it stays live while the rest is locked. */
+  openControl?: 'yeast' | 'evolve' | null;
   endTurnEnabled: boolean;
   /** Nothing useful is left to do this turn. */
   ripe: boolean;
@@ -56,6 +58,10 @@ const Cells: React.FC<{ count: number; max: number }> = ({ count, max }) => (
 
 export const ActionBar: React.FC<ActionBarProps> = (p) => {
   const off = p.locked || p.isRivalTurn;
+  const yeastLocked = p.locked && p.openControl !== 'yeast';
+  const yeastOff = yeastLocked || p.isRivalTurn;
+  const evolveLocked = p.locked && p.openControl !== 'evolve';
+  const evolveOff = evolveLocked || p.isRivalTurn;
   const evolveFill =
     p.evolveGoal === null ? 1 : Math.min(1, p.spores / Math.max(1, p.evolveGoal));
   const sideOff = 'act-off !text-[#84948e]';
@@ -67,17 +73,17 @@ export const ActionBar: React.FC<ActionBarProps> = (p) => {
           ref={p.yeastBtnRef}
           type="button"
           onClick={p.onYeast}
-          disabled={!p.locked && (p.isRivalTurn || (!p.yeastMode && !p.yeastEnabled))}
-          aria-disabled={p.locked || undefined}
+          disabled={!yeastLocked && (p.isRivalTurn || (!p.yeastMode && !p.yeastEnabled))}
+          aria-disabled={yeastLocked || undefined}
           aria-pressed={p.yeastMode}
           aria-label={p.yeastMode ? 'Cancel' : `Yeast ${p.yeastCount}/${p.yeastMax}`}
           className={`${SIDE} w-[74px] ${
-            p.yeastMode ? '' : off || !p.yeastEnabled ? sideOff : ''
+            p.yeastMode ? '' : yeastOff || !p.yeastEnabled ? sideOff : ''
           }`}
           style={
             p.yeastMode
               ? { backgroundColor: '#f3e2b3', color: '#1c150a' }
-              : !off && p.yeastEnabled
+              : !yeastOff && p.yeastEnabled
                 ? {
                     color: '#f7e9c4',
                     background: 'linear-gradient(180deg, #2a261b 0%, #14140f 100%)',
@@ -174,11 +180,11 @@ export const ActionBar: React.FC<ActionBarProps> = (p) => {
         ref={p.evolveBtnRef}
         type="button"
         onClick={p.onEvolve}
-        disabled={!p.locked && p.isRivalTurn}
-        aria-disabled={p.locked || undefined}
-        className={`${SIDE} w-[78px] ${off ? sideOff : ''}`}
+        disabled={!evolveLocked && p.isRivalTurn}
+        aria-disabled={evolveLocked || undefined}
+        className={`${SIDE} w-[78px] ${evolveOff ? sideOff : ''}`}
         style={
-          off
+          evolveOff
             ? undefined
             : p.evolveReady || p.evolveOpen
               ? {
