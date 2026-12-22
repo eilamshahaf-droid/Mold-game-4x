@@ -39,6 +39,7 @@ import {
   getColonyScoreBreakdown,
   getEnzymesBoughtThisTurn,
   getHabitableControlSummary,
+  getDominationFraction,
   getMapTypeDefinition,
   getMutationCost,
   getMutationLevel,
@@ -243,7 +244,7 @@ const NodeButton: React.FC<{
 function readRoutes(state: GameState): Record<WinTraitPath, { fill: number; text: string }> {
   const control = getHabitableControlSummary(state.hexes, state.mapType);
   const goal = Math.ceil(
-    control.totalHabitable * getMapTypeDefinition(state.mapType).dominationFraction
+    control.totalHabitable * getDominationFraction(state.mapType, control.totalHabitable)
   );
   let away = Infinity;
   for (const h of state.hexes.values()) {

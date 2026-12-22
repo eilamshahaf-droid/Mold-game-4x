@@ -2466,6 +2466,14 @@ export function getHabitableControlSummary(
   return { totalHabitable, playerHabitable, rivalHabitable };
 }
 
+/** Share of the land that wins. The tiny tutorial dish asks for more, so its Capital falls first. */
+export function getDominationFraction(
+  mapType: MapTypeId,
+  totalHabitable: number
+): number {
+  return totalHabitable < 80 ? 0.7 : CONFIG.maps[mapType].dominationFraction;
+}
+
 export function checkDominationWinner(
   hexes: Map<string, HexTile>,
   mapType: MapTypeId = 'bread_slice'
@@ -2474,7 +2482,7 @@ export function checkDominationWinner(
     getHabitableControlSummary(hexes, mapType);
   if (totalHabitable === 0) return null;
   const mapDef = CONFIG.maps[mapType];
-  const threshold = totalHabitable * mapDef.dominationFraction;
+  const threshold = totalHabitable * getDominationFraction(mapType, totalHabitable);
   if (mapDef.checkDominationAtRoundEnd) {
     if (playerHabitable >= threshold || rivalHabitable >= threshold) {
       return playerHabitable >= rivalHabitable ? 'player' : 'rival';

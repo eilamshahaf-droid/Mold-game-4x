@@ -220,6 +220,7 @@ import {
   getEnzymeDefinition,
   getHabitableControlSummary,
   getHexWornLevel,
+  getDominationFraction,
   getMapTypeDefinition,
   getMaxYeastAlive,
   getMoldDefinition,
@@ -282,7 +283,7 @@ let nextLogSeq = 1;
 function isRivalCloseToDomination(state: GameState): boolean {
   const hab = getHabitableControlSummary(state.hexes, state.mapType);
   if (hab.totalHabitable <= 0) return false;
-  const targetFrac = getMapTypeDefinition(state.mapType).dominationFraction;
+  const targetFrac = getDominationFraction(state.mapType, hab.totalHabitable);
   return hab.rivalHabitable / hab.totalHabitable >= targetFrac * 0.8;
 }
 
@@ -1984,9 +1985,10 @@ export default function App() {
     () => getHabitableControlSummary(gameState.hexes, gameState.mapType),
     [gameState.hexes, gameState.mapType]
   );
-  const currentMapDominationFraction = getMapTypeDefinition(
-    gameState.mapType
-  ).dominationFraction;
+  const currentMapDominationFraction = getDominationFraction(
+    gameState.mapType,
+    habitableControl.totalHabitable
+  );
   const nextUpkeep = useMemo(() => getNextUpkeep(ownedCount), [ownedCount]);
   const turnIncome = useMemo(
     () =>
