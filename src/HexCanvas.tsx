@@ -2040,7 +2040,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         }
         ctx.globalAlpha = 1;
         if (currentPreviewDeltas && currentPreviewDeltas.size > 0) {
-          const fontSize = Math.max(10, Math.round(size * 0.25));
+          const fontSize = Math.max(14, Math.round(size * 0.52));
           ctx.font = `800 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
@@ -2051,11 +2051,11 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
             if (pos.x < minX || pos.x > maxX || pos.y < minY || pos.y > maxY) {
               continue;
             }
-            const label = `+${delta} sup`;
+            const label = `+${delta}`;
             const w = ctx.measureText(label).width + 10;
-            const h = Math.max(15, size * 0.34);
+            const h = Math.max(20, size * 0.68);
             const cx = pos.x;
-            const cy = pos.y - size * 0.35;
+            const cy = pos.y;
             ctx.fillStyle = 'rgba(6, 78, 59, 0.96)';
             ctx.strokeStyle = pathColor;
             ctx.lineWidth = Math.max(1.2, 1.6 / cam.scale);

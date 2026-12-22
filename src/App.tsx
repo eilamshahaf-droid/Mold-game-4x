@@ -277,6 +277,9 @@ const NO_MARKS: readonly BoardMark[] = [];
 const FLASH_MS = 2600;
 const EMPTY_KEY_SET = new Set<string>();
 
+/** Taps this soon after a claim or conquest are the same thumb still landing, not a new choice. */
+const DOUBLE_TAP_GUARD_MS = 650;
+
 let nextAlertSeq = 1;
 let nextLogSeq = 1;
 
@@ -919,6 +922,7 @@ export default function App() {
   const [showHowToGuide, setShowHowToGuide] = useState<boolean>(false);
   const [howToGuideIsReopen, setHowToGuideIsReopen] = useState<boolean>(false);
   const [showPostGameSurvey, setShowPostGameSurvey] = useState<boolean>(false);
+  const [surveyWaiting, setSurveyWaiting] = useState<boolean>(false);
   const [surveyEndedBy, setSurveyEndedBy] = useState<'game_over' | 'end_test'>(
     'game_over'
   );
@@ -961,6 +965,7 @@ export default function App() {
     createEmptyBacteriaEvents()
   );
   const turnLoggedForGameOverRef = useRef<boolean>(false);
+  const lastBoardActionAtRef = useRef<number>(0);
   const startDishRef = useRef<() => void>(() => {});
   const dishStepRef = useRef<number | null>(dishStep);
   dishStepRef.current = dishStep;
@@ -1160,7 +1165,9 @@ export default function App() {
         savePlaytestSurveyResponse(ptId, response);
         syncPlaytestAndRefresh(ptId);
       }
-      if (CONFIG.playtestMinimal && !response.skipped) {
+      setSurveyWaiting(false);
+      if (CONFIG.playtestMinimal) {
+        // Asked once: skipping everything is also an answer
         markPlaytestSurveyCompleted();
       }
       showUploadToast('ok', 'Thanks! Your game was saved.');
@@ -1528,7 +1535,8 @@ export default function App() {
           recordPlaytestTestEnded(ptId, gameState.turn, 'game_over');
           surveyPlaytestGameIdRef.current = ptId;
           setSurveyEndedBy('game_over');
-          setShowPostGameSurvey(true);
+          // The result comes first; its one button leads to the questions
+          setSurveyWaiting(true);
         }
       } else {
         surveyPlaytestGameIdRef.current = ptId;
@@ -1957,6 +1965,10 @@ export default function App() {
     if (!restored) return;
     handleLoadSavedState(restored, auto.meta.name);
   }, [handleLoadSavedState]);
+
+  useEffect(() => {
+    if (!gameState.isGameOver) setSurveyWaiting(false);
+  }, [gameState.isGameOver]);
 
   // Automatically persist the active match to the autosave slot whenever the player has control
   useEffect(() => {
@@ -2636,6 +2648,7 @@ export default function App() {
   const handleClaimSelected = useCallback(() => {
     if (!selectedKey || isRivalTurn) return;
     if (!allowInDish('claim', selectedKey)) return;
+    lastBoardActionAtRef.current = Date.now();
     notePlayerActivity();
     const current = gameStateRef.current;
     const next = claimHex(current, selectedKey);
@@ -2683,6 +2696,7 @@ export default function App() {
   const handleConquerSelected = useCallback(() => {
     if (!selectedKey || isRivalTurn) return;
     if (!allowInDish('conquer', selectedKey)) return;
+    lastBoardActionAtRef.current = Date.now();
     notePlayerActivity();
     const current = gameStateRef.current;
     const next = conquerHex(current, selectedKey);
@@ -2724,6 +2738,8 @@ export default function App() {
   const handleBuildDistrict = useCallback(
     (district: DistrictType) => {
       if (!selectedKey || isRivalTurn) return;
+      // The build row opens right under the thumb that just claimed or conquered
+      if (Date.now() - lastBoardActionAtRef.current < DOUBLE_TAP_GUARD_MS) return;
       if (!allowInDish('build', selectedKey)) return;
       notePlayerActivity();
       const current = gameStateRef.current;
@@ -4976,6 +4992,11 @@ export default function App() {
           goalHexes={goalHexes}
           history={history}
           onPlayAgain={handleStartMatch}
+          onQuestions={
+            surveyWaiting && playtestConsented
+              ? () => setShowPostGameSurvey(true)
+              : undefined
+          }
           onChangeMold={handleChangeMold}
           onFeedback={
             CONFIG.playtestMinimal ? undefined : () => setShowFeedback(true)

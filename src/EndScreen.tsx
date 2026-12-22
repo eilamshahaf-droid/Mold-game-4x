@@ -150,6 +150,8 @@ interface EndScreenProps {
   goalHexes: number;
   history: readonly HistoryPoint[];
   onPlayAgain: () => void;
+  /** Playtest: the tester's questions come next, before anything else. */
+  onQuestions?: () => void;
   onChangeMold: () => void;
   onFeedback?: () => void;
 }
@@ -252,12 +254,12 @@ export const EndScreen: React.FC<EndScreenProps> = (p) => {
 
         <button
           type="button"
-          onClick={p.onPlayAgain}
+          onClick={p.onQuestions ?? p.onPlayAgain}
           className="press blob-btn act-primary mt-4 flex h-[56px] w-full items-center justify-center text-[16px] font-extrabold tracking-wide"
         >
-          Play again
+          {p.onQuestions ? 'Next' : 'Play again'}
         </button>
-        <div className="mt-1.5 flex gap-2">
+        <div className={p.onQuestions ? 'hidden' : 'mt-1.5 flex gap-2'}>
           {p.onFeedback && (
             <button
               type="button"

@@ -1771,8 +1771,8 @@ export function drawYeastCell(
       filmR
     );
     filmWash.addColorStop(0, 'rgba(255, 255, 255, 0.20)');
-    filmWash.addColorStop(0.55, 'rgba(45, 212, 191, 0.12)');
-    filmWash.addColorStop(1, 'rgba(153, 246, 228, 0.28)');
+    filmWash.addColorStop(0.55, `${ownerColor}1f`);
+    filmWash.addColorStop(1, `${ownerColor}48`);
     ctx.beginPath();
     for (let i = 0; i < 6; i++) {
       const px = cx + UNIT_CORNERS[i].x * filmR;
@@ -1800,13 +1800,12 @@ export function drawYeastCell(
     if (isBiofilmLastTurn) {
       ringGrad.addColorStop(0, '#fef08a');
       ringGrad.addColorStop(0.35, '#ffffff');
-      ringGrad.addColorStop(0.7, '#2dd4bf');
+      ringGrad.addColorStop(0.7, ownerColor);
       ringGrad.addColorStop(1, '#fbbf24');
     } else {
       ringGrad.addColorStop(0, '#ffffff');
-      ringGrad.addColorStop(0.28, '#99f6e4');
-      ringGrad.addColorStop(0.6, '#2dd4bf');
-      ringGrad.addColorStop(0.85, '#e0f2fe');
+      ringGrad.addColorStop(0.2, ownerColor);
+      ringGrad.addColorStop(0.78, ownerColor);
       ringGrad.addColorStop(1, '#ffffff');
     }
     ctx.strokeStyle = ringGrad;
@@ -1871,10 +1870,10 @@ export function drawYeastCell(
     : isBiofilm
       ? isBiofilmLastTurn
         ? '#fde047'
-        : CONFIG.colors.yeastBiofilmRing
+        : ownerColor
       : isDry
         ? CONFIG.colors.yeastDryRing
-        : CONFIG.colors.yeastLeechRing;
+        : ownerColor;
   const clockR = size * 0.46;
   const slice = (Math.PI * 2) / maxTurns;
   const gap = 0.16;
@@ -1926,9 +1925,9 @@ export function drawYeastCell(
   );
   if (isBiofilm) {
     mainGrad.addColorStop(0, '#ffffff');
-    mainGrad.addColorStop(0.45, CONFIG.colors.yeastBiofilmFill);
-    mainGrad.addColorStop(0.84, '#5eead4');
-    mainGrad.addColorStop(1, '#0f766e');
+    mainGrad.addColorStop(0.4, '#f1f5f3');
+    mainGrad.addColorStop(0.88, ownerColor);
+    mainGrad.addColorStop(1, '#1b2524');
   } else if (isDry) {
     mainGrad.addColorStop(0, '#ffffff');
     mainGrad.addColorStop(0.45, '#e0f2fe');

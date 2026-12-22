@@ -10,6 +10,7 @@ import {
   getColonyMutations,
   getMutationDefinition,
   isHexDamagedBy,
+  isYeastBlocked,
   MUTATION_PATH_ORDER,
 } from './rules';
 import { readConquest } from './readouts';
@@ -144,6 +145,21 @@ export function buildTurnReport(before: GameState, after: GameState): TurnReport
         tone: 'threat',
         text: 'Enemy Leech on your border',
         mark: { key: newLeech[0].key, coord: { q: newLeech[0].q, r: newLeech[0].r }, tone: 'threat' },
+      });
+    }
+    const cutOff = after.yeastCells.find(
+      (c) =>
+        c.owner === 'player' &&
+        c.strain === 'leech' &&
+        isYeastBlocked(after.yeastCells, c) &&
+        before.yeastCells.some((b) => b.id === c.id && !isYeastBlocked(before.yeastCells, b))
+    );
+    if (cutOff) {
+      notices.push({
+        id: seq++,
+        tone: 'threat',
+        text: 'Their yeast shut off your Leech',
+        mark: { key: cutOff.key, coord: { q: cutOff.q, r: cutOff.r }, tone: 'threat' },
       });
     }
     const cracked = threats.find(

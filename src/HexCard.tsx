@@ -31,6 +31,7 @@ import {
   isHexLeechedByEnemy,
   isHexSettlingAgainst,
   getEnzymeCost,
+  getMaxConquestsPerTurn,
 } from './rules';
 import {
   Amount,
@@ -277,13 +278,16 @@ export const HexCard: React.FC<HexCardProps> = ({
   );
   const fights = hex.isCapital || hex.district === 'brush';
 
+  const usedConquests = gameState.playerConquestsThisTurn;
+  const maxConquests = getMaxConquestsPerTurn(gameState, 'player');
+
   /* ---- chips: at most a few words each ---- */
   const chips: React.ReactNode[] = [];
   const leeched =
     hex.owner !== null && isHexLeechedByEnemy(gameState.yeastCells, hex.owner, hex);
   if (leeched && !(yeast && yeast.owner !== hex.owner)) {
     chips.push(
-      <Chip key="leech" glyph="leech" text={mine ? 'Leech is feeding here' : 'Your Leech feeds'} tone={mine ? 'danger' : 'calm'} />
+      <Chip key="leech" glyph="leech" text={mine ? 'Leech! A Biofilm beside it stops it' : 'Your Leech feeds'} tone={mine ? 'danger' : 'calm'} />
     );
   }
   if (mine && isHexDamagedBy(gameState, hex, 'rival')) {
@@ -308,6 +312,15 @@ export const HexCard: React.FC<HexCardProps> = ({
   }
   if (canClaim && !isAdjacentToColony(gameState.hexes, hex, 'player')) {
     chips.push(<Chip key="jump" glyph="jump" text="Spore jump" tone="calm" />);
+  }
+  if (theirs && conquest?.missing === 0 && usedConquests > 0 && usedConquests < maxConquests) {
+    chips.push(
+      <Chip
+        key="again"
+        glyph="timer"
+        text={`Conquest ${usedConquests + 1} of ${maxConquests} this turn: ×${CONFIG.extraConquestCostMultiplier ** usedConquests} price`}
+      />
+    );
   }
   if (block === 'biofilm') chips.push(<Chip key="bio" glyph="biofilm" text="Biofilm guards it" />);
   if (block === 'touch') chips.push(<Chip key="touch" glyph="land" text="Out of reach" tone="calm" />);

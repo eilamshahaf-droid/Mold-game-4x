@@ -104,7 +104,13 @@ export const ActionBar: React.FC<ActionBarProps> = (p) => {
                 {CONFIG.yeastSpreadCost > 0 && (
                   <Amount id="sugar" value={CONFIG.yeastSpreadCost} size={12} />
                 )}
-                <Cells count={p.yeastCount} max={p.yeastMax} />
+                {p.yeastMax > 3 ? (
+                  <span className="tabular-nums">
+                    {p.yeastCount}/{p.yeastMax}
+                  </span>
+                ) : (
+                  <Cells count={p.yeastCount} max={p.yeastMax} />
+                )}
               </span>
             </>
           )}

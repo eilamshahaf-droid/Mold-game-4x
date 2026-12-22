@@ -482,7 +482,13 @@ export const PlaytestSurveyV2Modal: React.FC<PlaytestSurveyV2ModalProps> = ({
             <span>
               Question {step + 1} of {TOTAL_QUESTIONS}
             </span>
-            <span>Optional</span>
+            <button
+              type="button"
+              onClick={finish}
+              className="-my-2 -mr-2 flex min-h-[44px] items-center px-2 underline underline-offset-2 hover:text-white"
+            >
+              Skip the rest
+            </button>
           </div>
           <div
             role="progressbar"
