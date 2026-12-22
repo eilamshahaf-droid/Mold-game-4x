@@ -961,6 +961,7 @@ function generateConquestCandidates(
     return;
   }
 
+  const retakeRest = getDifficultyDefinition(state.difficulty).aiRetakeRest;
   const conquerableKeys = getConquerableHexKeysForColony(state, 'rival');
   const costFactor = Math.max(0.22, Math.min(1.0, 12 / Math.max(8, ctx.income.sugar)));
 
@@ -969,6 +970,14 @@ function generateConquestCandidates(
   for (const key of conquerableKeys) {
     const hex = state.hexes.get(key);
     if (!hex) continue;
+    // No tug of war over one hex: let a fresh loss go for a few turns
+    if (
+      hex.lostToPlayerTurn != null &&
+      state.turn - hex.lostToPlayerTurn < retakeRest &&
+      hexDistance(hex, state.rival.capitalCoord) > 2
+    ) {
+      continue;
+    }
 
     const cost = getConquestCostForHex(state, 'rival', key);
     const isCladosporiumNonCap =

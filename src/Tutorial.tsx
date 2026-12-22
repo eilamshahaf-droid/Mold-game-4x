@@ -64,7 +64,7 @@ export const TUTORIAL_TIPS: readonly TutorialTipDef[] = [
   {
     id: 6,
     title: 'Moisture & Drought',
-    text: `Running dry. At 0 Moisture you lose a hex every turn and claims cost ${DROUGHT_COST_WORD}. Build a Dew Tap.`,
+    text: `Running dry. At 0 Moisture claims cost ${DROUGHT_COST_WORD}, and from the second dry turn you lose a hex. Build a Dew Tap.`,
   },
   {
     id: 7,
@@ -79,7 +79,7 @@ export const TUTORIAL_TIPS: readonly TutorialTipDef[] = [
   {
     id: 9,
     title: 'Conquest',
-    text: `Front line. Each enemy border hex shows your support/needed badge (green when ready). Your neighbours plus hexes 2 steps behind add Attacker Pressure — tap any enemy hex to see why. A hex you just lost is Settling for one turn – you need +${CONFIG.settlingExtraSupport} support to take it back. Build pressure or flank it first.`,
+    text: `Front line. Each enemy border hex shows your support/needed badge (green when ready). Your neighbours plus hexes 2 steps behind add Attacker Pressure — tap any enemy hex to see why. A hex you just lost is Settling for ${CONFIG.settlingTurns} turns – you need +${CONFIG.settlingExtraSupport} support to take it back. Build pressure or flank it first.`,
   },
   {
     id: 10,
