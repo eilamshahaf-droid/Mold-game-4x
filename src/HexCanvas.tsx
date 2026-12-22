@@ -17,7 +17,6 @@ import {
   YeastCell,
   YeastStrain,
   getEnemyDryStackCount,
-  getEnemyLeechStackCount,
   getDistrictYield,
   getTerrainYieldForColony,
   hexKey,
@@ -63,11 +62,16 @@ import {
   drawClaimable,
   drawConquestTargets,
   drawDanger,
-  drawLeeched,
   drawLock,
   drawLostScars,
 } from './boardFx';
-import { ConquestMarks, buildConquestMarks, pickLockSpots } from './conquestMarks';
+import {
+  ConquestMarks,
+  buildConquestMarks,
+  findLeechWounds,
+  pickAffordable,
+  pickLockSpots,
+} from './conquestMarks';
 
 import type { CoordProjector } from './Tutorial';
 
@@ -384,6 +388,14 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     () => (lockedFoodKeys ? pickLockSpots(hexes, lockedFoodKeys) : []),
     [hexes, lockedFoodKeys]
   );
+  const affordable = useMemo(
+    () => (gameState ? pickAffordable(gameState, claimableKeys) : null),
+    [gameState, claimableKeys]
+  );
+  const leechWounds = useMemo(
+    () => findLeechWounds(hexes, yeastCells, playerTraits, rivalTraits),
+    [hexes, yeastCells, playerTraits, rivalTraits]
+  );
   const turn = gameState?.turn ?? 0;
 
   // Keep latest reactive props in refs for the demand-driven render loop & event listeners
@@ -407,6 +419,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     damagedKeys,
     wornLevels,
     conquestMarks,
+    affordable,
+    leechWounds,
     lockSpots,
     pressureHighlightKeys,
     spreadYeastKeys,
@@ -442,6 +456,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     damagedKeys,
     wornLevels,
     conquestMarks,
+    affordable,
+    leechWounds,
     lockSpots,
     pressureHighlightKeys,
     spreadYeastKeys,
@@ -635,9 +651,10 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     const next = new Map<string, { owner: ColonyId; built: string }>();
     for (const hex of hexes.values()) {
       if (hex.owner === null) continue;
+      const wound = leechWounds.get(hex.key);
       next.set(hex.key, {
         owner: hex.owner,
-        built: `${hex.district ?? ''}${hex.isCapital ? '*' : ''}`,
+        built: `${hex.district ?? ''}${hex.isCapital ? '*' : ''}${wound ? `~${wound.stacks},${wound.dx.toFixed(1)},${wound.dy.toFixed(1)}` : ''}`,
       });
     }
 
@@ -739,7 +756,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     return () => {
       cancelIdleBuild?.();
     };
-  }, [hexes, resetViewToken, playerTraits, rivalTraits, playerMold, rivalMold, turn]);
+  }, [hexes, resetViewToken, playerTraits, rivalTraits, playerMold, rivalMold, turn, leechWounds]);
 
   // Swarms and nests that disappeared burst
   useEffect(() => {
@@ -912,6 +929,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     playerEnzymes,
     rivalEnzymes,
     lockSpots,
+    affordable,
     claimableKeys,
     conquerableKeys,
     settlingKeys,
@@ -1223,6 +1241,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         rivalTraits: currentRivalTraits,
         playerCapital: currentPlayerCap,
         rivalCapital: currentRivalCap,
+        leeched: propsRef.current.leechWounds,
       };
       const pending = pendingChangesRef.current;
       if (moldRebuildRef.current || !moldLayer.usable) {
@@ -1687,6 +1706,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         drawClaimable(
           ctx,
           currentClaimable,
+          propsRef.current.affordable,
           currentPlayerMold,
           view,
           markPulse,
@@ -1927,34 +1947,17 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           if (hex.owner === null) continue;
           const enemyTraits =
             hex.owner === 'player' ? currentRivalTraits : effectivePlayerTraits;
-          const leechStacks = getEnemyLeechStackCount(
-            currentYeastCells,
-            hex.owner,
-            hex,
-            enemyTraits
-          );
           const dryStacks = getEnemyDryStackCount(
             currentYeastCells,
             hex.owner,
             hex,
             enemyTraits
           );
-          if (leechStacks === 0 && dryStacks === 0) continue;
+          if (dryStacks === 0) continue;
 
           const pos = axialToPixel(hex.q, hex.r, size);
           if (pos.x < minX || pos.x > maxX || pos.y < minY || pos.y > maxY) {
             continue;
-          }
-
-          if (leechStacks > 0) {
-            drawLeeched(
-              ctx,
-              pos.x,
-              pos.y,
-              leechStacks,
-              hex.key === currentSelected,
-              currentYeastCells.some((c) => c.key === hex.key)
-            );
           }
 
           if (dryStacks > 0) {

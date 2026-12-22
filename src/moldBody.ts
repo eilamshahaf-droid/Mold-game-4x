@@ -24,6 +24,9 @@ const SIZE = CONFIG.hexSize;
 const APOTHEM = (SIZE * SQRT3) / 2;
 const TAU = Math.PI * 2;
 
+/** How much further Invasive Hyphae pushes the front into enemy hexes. */
+export const INVADE_PUSH = 2.2;
+
 export interface MoldSkin {
   /** Dark ground line that seats the mat on any terrain. */
   outline: string;
@@ -43,8 +46,8 @@ export const MOLD_SKINS: Record<MoldId, MoldSkin> = {
   penicillium: {
     outline: '#052b2e',
     rim: '#e6fff4',
-    body: '#1fb3a2',
-    young: '#7fe6cf',
+    body: '#21ab9b',
+    young: '#76d9c4',
     deep: '#0a7175',
     light: '#7cf0da',
     accent: '#f6a723',
@@ -53,8 +56,8 @@ export const MOLD_SKINS: Record<MoldId, MoldSkin> = {
   neurospora: {
     outline: '#431302',
     rim: '#ffe4bf',
-    body: '#ea6416',
-    young: '#ffa04e',
+    body: '#e0631b',
+    young: '#f59a52',
     deep: '#a83407',
     light: '#ffb167',
     accent: '#ffd9a0',
@@ -63,8 +66,8 @@ export const MOLD_SKINS: Record<MoldId, MoldSkin> = {
   fusarium: {
     outline: '#27062f',
     rim: '#ffd6ef',
-    body: '#ae2f98',
-    young: '#df6cc0',
+    body: '#a53193',
+    young: '#cf68b4',
     deep: '#5f1667',
     light: '#f58ad0',
     accent: '#ffc2e6',
@@ -83,9 +86,9 @@ export const MOLD_SKINS: Record<MoldId, MoldSkin> = {
   rhizopus: {
     outline: '#14233a',
     rim: '#ffffff',
-    body: '#7f98ae',
+    body: '#a3b5c5',
     young: '#c9d8e4',
-    deep: '#48607a',
+    deep: '#6d849c',
     light: '#eef5fa',
     accent: '#161c28',
     glowRgb: '206, 230, 250',
@@ -103,11 +106,11 @@ export const MOLD_SKINS: Record<MoldId, MoldSkin> = {
 };
 
 const RIVAL_SHADE: Record<MoldId, number> = {
-  penicillium: 0.26,
-  neurospora: 0.22,
+  penicillium: 0.2,
+  neurospora: 0.18,
   fusarium: 0.16,
   aspergillus: 0.05,
-  rhizopus: 0.24,
+  rhizopus: 0.12,
   cladosporium: 0.08,
 };
 
@@ -137,8 +140,8 @@ function valueNoise(x: number, y: number, salt: number): number {
 
 /** Large lobes with a little finer bite on top, about -1..1. */
 function lobeNoise(x: number, y: number): number {
-  const n = valueNoise(x / 38, y / 38, 17) * 0.74 + valueNoise(x / 15, y / 15, 29) * 0.26;
-  return Math.max(-1, Math.min(1, (n - 0.5) * 2.7));
+  const n = valueNoise(x / 43, y / 43, 17) * 0.76 + valueNoise(x / 16, y / 16, 29) * 0.24;
+  return Math.max(-1, Math.min(1, (n - 0.5) * 3.1));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -233,11 +236,11 @@ export function colonyDepthField(
           n === enemy
             ? side * noise * 6.5 - 2.6 + enemyPush
             : n === Cell.Free
-              ? noise * 11 - 1.5
-              : -3.5 - Math.max(0, noise * 4);
+              ? noise * 15 - 2.5
+              : -3.5 - Math.max(0, noise * 8);
         depth = Math.min(depth, dist + push);
       } else {
-        const push = v === enemy ? side * noise * 6.5 - 2.6 + enemyPush : noise * 11 - 1.5;
+        const push = v === enemy ? side * noise * 6.5 - 2.6 + enemyPush : noise * 15 - 2.5;
         depth = Math.max(depth, push - dist);
       }
     }
@@ -359,7 +362,11 @@ function pushCounterStrands(margin: number[], hex: HexTile, hexes: Map<string, H
 }
 
 /** Fills the union of many discs in small batches (one giant path is slow on mobile GPUs). */
-function fillDiscs(ctx: CanvasRenderingContext2D, list: readonly number[], grow: number): void {
+function fillDiscs(
+  ctx: CanvasRenderingContext2D,
+  list: readonly number[],
+  grow: number
+): void {
   const step = 3 * 48;
   for (let s = 0; s < list.length; s += step) {
     const end = Math.min(list.length, s + step);
@@ -534,7 +541,7 @@ function paintSurface(
     ctx.globalAlpha = 1;
   } else if (mold === 'rhizopus') {
     paintTone(ctx, rect, depth, skin, 0.9);
-    paintTubeNet(ctx, rect, depth, skin);
+    paintSilkWeb(ctx, rect, depth, skin);
   } else {
     paintTone(ctx, rect, depth, skin, mold === 'fusarium' ? 1.1 : 0.8);
     paintFuzz(ctx, mold, skin, rect, depth);
@@ -552,78 +559,81 @@ function shifted(list: readonly number[], dx: number, dy: number, scale: number)
   return out;
 }
 
-/** Rhizopus: an even net of fat tubes with round ends and dark spore heads on a few knots. */
-function paintTubeNet(
+/** Rhizopus: a silky web, long soft threads over a pale film, dusted with tiny dark spore heads. */
+function paintSilkWeb(
   ctx: CanvasRenderingContext2D,
   rect: WorldRect,
   depth: DepthField,
   skin: MoldSkin
 ): void {
-  // A relaxed honeycomb: every knot joins at most three tubes, like a real slime net
-  const gap = 11.5;
-  const rowH = gap * 1.5;
-  const colW = gap * SQRT3;
-  const node = (ix: number, iy: number, top: number) => ({
-    x: (ix + (iy & 1) * 0.5) * colW + (hash2(ix, iy, 501 + top) - 0.5) * gap * 0.75,
-    y: iy * rowH + (top ? -1 : 1) * gap + (hash2(ix, iy, 503 + top) - 0.5) * gap * 0.6,
-  });
-  const segs: number[] = [];
-  const knots: number[] = [];
-  const x0 = Math.floor(rect.minX / colW) - 2;
-  const x1 = Math.ceil(rect.maxX / colW) + 2;
-  const y0 = Math.floor(rect.minY / rowH) - 2;
-  const y1 = Math.ceil(rect.maxY / rowH) + 2;
-  const link = (a: { x: number; y: number }, b: { x: number; y: number }, h: number) => {
-    if (h > 0.9 || depth(b.x, b.y) < 3) return;
-    const bend = (h - 0.45) * 0.55;
-    segs.push(
-      a.x,
-      a.y,
-      (a.x + b.x) / 2 - (b.y - a.y) * bend,
-      (a.y + b.y) / 2 + (b.x - a.x) * bend,
-      b.x,
-      b.y
-    );
-  };
-  // Every knot is the bottom (0) or the top (1) of exactly one cell
-  for (let iy = y0; iy <= y1; iy++) {
-    for (let ix = x0; ix <= x1; ix++) {
-      const low = node(ix, iy, 0);
-      if (depth(low.x, low.y) < 3) continue;
-      const odd = iy & 1;
-      link(low, node(ix + odd - 1, iy + 1, 1), hash2(ix, iy, 510));
-      link(low, node(ix + odd, iy + 1, 1), hash2(ix, iy, 511));
-      link(low, node(ix, iy + 2, 1), hash2(ix, iy, 512));
-      const h = hash2(ix, iy, 520);
-      if (h > 0.84 && depth(low.x, low.y) > 7) knots.push(low.x, low.y, 2.2 + (h - 0.84) * 9);
+  const web = (gap: number, salt: number, reach: number, keep: number): number[] => {
+    const node = (ix: number, iy: number) => ({
+      x: (ix + (iy & 1) * 0.5 + (hash2(ix, iy, salt) - 0.5) * 0.8) * gap,
+      y: (iy + (hash2(ix, iy, salt + 1) - 0.5) * 0.8) * gap,
+    });
+    const segs: number[] = [];
+    const x0 = Math.floor(rect.minX / gap) - reach;
+    const x1 = Math.ceil(rect.maxX / gap) + reach;
+    const y0 = Math.floor(rect.minY / gap) - reach;
+    const y1 = Math.ceil(rect.maxY / gap) + reach;
+    for (let iy = y0; iy <= y1; iy++) {
+      for (let ix = x0; ix <= x1; ix++) {
+        const a = node(ix, iy);
+        if (depth(a.x, a.y) < 3) continue;
+        for (let k = 0; k < 3; k++) {
+          const h = hash2(ix, iy, salt + 10 + k);
+          if (h > keep) continue;
+          const b = node(ix + (k === 0 ? reach : k === 1 ? 1 : -1), iy + (k === 0 ? 1 : reach));
+          if (depth(b.x, b.y) < 3 || depth((a.x + b.x) / 2, (a.y + b.y) / 2) < 5) continue;
+          const bend = (h / keep - 0.5) * 0.42;
+          segs.push(
+            a.x,
+            a.y,
+            (a.x + b.x) / 2 - (b.y - a.y) * bend,
+            (a.y + b.y) / 2 + (b.x - a.x) * bend,
+            b.x,
+            b.y
+          );
+        }
+      }
     }
-  }
-  const trace = (oy: number) => {
-    for (let s = 0; s < segs.length; s += 6 * 40) {
+    return segs;
+  };
+  const trace = (segs: number[], oy: number) => {
+    for (let s = 0; s < segs.length; s += 6 * 50) {
       ctx.beginPath();
-      for (let i = s; i < Math.min(segs.length, s + 6 * 40); i += 6) {
+      for (let i = s; i < Math.min(segs.length, s + 6 * 50); i += 6) {
         ctx.moveTo(segs[i], segs[i + 1] + oy);
         ctx.quadraticCurveTo(segs[i + 2], segs[i + 3] + oy, segs[i + 4], segs[i + 5] + oy);
       }
       ctx.stroke();
     }
   };
-  ctx.globalAlpha = 0.8;
-  ctx.strokeStyle = '#33485f';
-  ctx.lineWidth = 7;
-  trace(1);
-  ctx.globalAlpha = 1;
-  ctx.strokeStyle = '#b9cbda';
-  ctx.lineWidth = 4.8;
-  trace(0);
-  ctx.strokeStyle = '#eef4f8';
-  ctx.lineWidth = 1.8;
-  trace(-0.9);
+  const fine = web(9, 501, 2, 0.5);
+  const long = web(22, 531, 2, 0.66);
+  ctx.strokeStyle = skin.light;
+  ctx.globalAlpha = 0.42;
+  ctx.lineWidth = 0.8;
+  trace(fine, 0);
+  ctx.strokeStyle = '#3c5168';
+  ctx.globalAlpha = 0.3;
+  ctx.lineWidth = 2.6;
+  trace(long, 1.3);
+  ctx.strokeStyle = '#f6fafd';
+  ctx.globalAlpha = 0.85;
+  ctx.lineWidth = 1.5;
+  trace(long, 0);
 
+  // Dots gather in drifts, like real pin heads
+  const dots: number[] = [];
+  eachPoint(rect, 8, 0.95, 561, (x, y, rnd) => {
+    if (rnd > (valueNoise(x / 34, y / 34, 563) - 0.28) * 0.85 || depth(x, y) < 5) return;
+    dots.push(x, y, 0.9 + hash2(Math.round(x * 2), Math.round(y * 2), 5) * 1.1);
+  });
+  ctx.globalAlpha = 0.95;
   ctx.fillStyle = skin.accent;
-  fillDiscs(ctx, knots, 0.8);
-  ctx.fillStyle = '#4a5970';
-  fillDiscs(ctx, shifted(knots, -0.7, -0.8, 0.4), 0);
+  fillDiscs(ctx, dots, 0);
+  ctx.globalAlpha = 1;
 }
 
 /** Orange and purple molds: a short velvet nap that lies in slow swirls. Purple also bushes up. */
@@ -703,55 +713,229 @@ function paintFuzz(
 // Food showing through the mat, and evolution growing in it
 // ---------------------------------------------------------------------------------------------
 
-/** Opens a few irregular clearings so the food under the mat stays readable. */
-function paintFoodWindows(
-  ctx: CanvasRenderingContext2D,
-  hex: HexTile,
-  depth: DepthField,
-  skin: MoldSkin,
-  spots: Array<{ x: number; y: number; rnd: number }>
-): void {
-  const { x: cx, y: cy } = axialToPixel(hex.q, hex.r, SIZE);
-  const rng = createFeatureRng(hashHexSeed(hex, 4021));
-  const hole: number[] = [];
-  if (hex.isCapital || hex.district !== null) {
-    // Buildings stand on eaten bread, with the mat closing in around them
-    const lobes = 9;
-    hole.push(cx, cy + 3, 15);
-    for (let i = 0; i < lobes; i++) {
-      const a = (i / lobes) * TAU + rng() * 0.5;
-      const r = 5 + rng() * 5;
-      const dist = 13 + rng() * 5;
-      hole.push(cx + Math.cos(a) * dist, cy + 4 + Math.sin(a) * dist * 0.86, r);
-    }
-  } else {
-    const a0 = rng() * TAU;
-    const count = rng() < 0.22 ? 2 : 1;
-    for (let i = 0; i < count; i++) {
-      const a = a0 + i * (2.4 + rng());
-      const dist = SIZE * (count === 1 ? 0.06 + rng() * 0.24 : 0.4);
-      const x = cx + Math.cos(a) * dist;
-      const y = cy + Math.sin(a) * dist;
-      const r = (count === 1 ? 7.5 : 6) + rng() * 4.5;
-      if (depth(x, y) < r + 6) continue;
-      const lean = rng() * TAU;
-      hole.push(x, y, r);
-      hole.push(x + Math.cos(lean) * r, y + Math.sin(lean) * r, r * 0.72);
-      hole.push(x - Math.cos(lean + 0.7) * r * 0.95, y - Math.sin(lean + 0.7) * r * 0.95, r * 0.58);
-      if (rng() < 0.6) {
-        hole.push(x + Math.cos(lean + 1.9) * (r + 5), y + Math.sin(lean + 1.9) * (r + 5), 1.6 + rng() * 1.4);
+interface FoodSpot {
+  x: number;
+  y: number;
+  r: number;
+  rnd: number;
+}
+
+/** The one neighbour on the same food this hex shares its opening with, if both pick each other. */
+function windowPartner(hex: HexTile, hexes: Map<string, HexTile>): HexTile | null {
+  const pick = (h: HexTile): HexTile | null => {
+    let best: HexTile | null = null;
+    let bestScore = 2;
+    for (const dir of HEX_DIRECTIONS) {
+      const n = hexes.get(`${h.q + dir.q},${h.r + dir.r}`);
+      if (!n || n.owner !== hex.owner || n.terrain !== hex.terrain || isBuilt(n)) continue;
+      const score = hash2(h.q + n.q, h.r + n.r, 4031 + Math.abs(h.q - n.q) * 3 + Math.abs(h.r - n.r));
+      if (score < bestScore) {
+        bestScore = score;
+        best = n;
       }
-      spots.push({ x, y, rnd: rng() });
+    }
+    return best;
+  };
+  const mate = pick(hex);
+  return mate && pick(mate)?.key === hex.key ? mate : null;
+}
+
+/** Where a hex's food shows. Drifts well away from the centre and varies a lot in size. */
+function foodSpot(hex: HexTile, mate: HexTile | null): FoodSpot {
+  const c = axialToPixel(hex.q, hex.r, SIZE);
+  const rng = createFeatureRng(hashHexSeed(hex, 4021));
+  const a = rng() * TAU;
+  const d = SIZE * 0.46 * Math.sqrt(rng());
+  const big = rng();
+  const s = { x: c.x + Math.cos(a) * d, y: c.y + Math.sin(a) * d, r: 5 + big * big * 8, rnd: rng() };
+  if (mate) {
+    // Both openings lean toward the shared edge and run together
+    const m = axialToPixel(mate.q, mate.r, SIZE);
+    const pull = 0.24 + big * 0.12;
+    s.x = c.x + (m.x - c.x) * pull + (s.x - c.x) * 0.45;
+    s.y = c.y + (m.y - c.y) * pull + (s.y - c.y) * 0.45;
+    s.r = 6.5 + big * 4.5;
+  }
+  return s;
+}
+
+const isBuilt = (h: HexTile) => h.isCapital || h.district !== null;
+
+/**
+ * Collects the openings that keep the food under the mat readable. Neighbours on the same food
+ * often share one long opening, so a jam pool reads as a pool and not as a row of dots.
+ */
+function pushFoodWindows(
+  hole: number[],
+  spots: FoodSpot[],
+  hex: HexTile,
+  hexes: Map<string, HexTile>,
+  depth: DepthField
+): void {
+  const c = axialToPixel(hex.q, hex.r, SIZE);
+  const rng = createFeatureRng(hashHexSeed(hex, 4022));
+  if (isBuilt(hex)) {
+    // Buildings stand on eaten bread, with the mat closing in around them
+    hole.push(c.x, c.y + 3, 15);
+    for (let i = 0; i < 9; i++) {
+      const a = (i / 9) * TAU + rng() * 0.5;
+      const dist = 13 + rng() * 5;
+      hole.push(c.x + Math.cos(a) * dist, c.y + 4 + Math.sin(a) * dist * 0.86, 5 + rng() * 5);
+    }
+    return;
+  }
+  const mate = windowPartner(hex, hexes);
+  const s = foodSpot(hex, mate);
+  if (depth(s.x, s.y) < s.r + 5) {
+    // Too close to the margin: slide back toward the middle of the hex
+    s.x = c.x + (s.x - c.x) * 0.25;
+    s.y = c.y + (s.y - c.y) * 0.25;
+    s.r = Math.min(s.r, 7);
+    if (depth(s.x, s.y) < s.r + 5) return;
+  }
+  const lean = rng() * TAU;
+  hole.push(s.x, s.y, s.r);
+  if (!mate) {
+    hole.push(s.x + Math.cos(lean) * s.r, s.y + Math.sin(lean) * s.r, s.r * 0.72);
+    hole.push(s.x - Math.cos(lean + 0.7) * s.r, s.y - Math.sin(lean + 0.7) * s.r, s.r * 0.55);
+  }
+  if (rng() < 0.5) {
+    const d = s.r + 5 + rng() * 3;
+    hole.push(s.x + Math.cos(lean + 1.9) * d, s.y + Math.sin(lean + 1.9) * d, 1.5 + rng() * 1.4);
+  }
+  if (!mate || s.rnd < 0.5) spots.push(s);
+
+  if (!mate || mate.q < hex.q || (mate.q === hex.q && mate.r < hex.r)) return;
+  const t = foodSpot(mate, hex);
+  const steps = Math.ceil(Math.hypot(t.x - s.x, t.y - s.y) / 5);
+  const px = -(t.y - s.y) / (steps * 5);
+  const py = (t.x - s.x) / (steps * 5);
+  for (let k = 0; k <= steps; k++) {
+    const u = k / steps;
+    const x = s.x + (t.x - s.x) * u;
+    const y = s.y + (t.y - s.y) * u;
+    const n = valueNoise(x / 10, y / 10, 4035);
+    const r = (s.r + (t.r - s.r) * u) * (0.8 + n * 0.55);
+    if (depth(x, y) < r + 4) continue;
+    hole.push(x + (n - 0.5) * 11, y + (valueNoise(x / 10, y / 10, 4037) - 0.5) * 11, r);
+    if (rng() < 0.55) {
+      // Uneven bays along the shore keep it from turning into a capsule
+      const side = (rng() < 0.5 ? -1 : 1) * (r + rng() * 3.5);
+      hole.push(x + px * side, y + py * side, 2 + rng() * 4);
     }
   }
+}
+
+function cutHoles(ctx: CanvasRenderingContext2D, hole: readonly number[], skin: MoldSkin): void {
   ctx.fillStyle = skin.young;
-  fillDiscs(ctx, hole, 2.6);
+  fillDiscs(ctx, hole, 2.4);
   ctx.fillStyle = skin.outline;
   fillDiscs(ctx, hole, 1.2);
   ctx.globalCompositeOperation = 'destination-out';
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.88)';
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.9)';
   fillDiscs(ctx, hole, 0);
   ctx.globalCompositeOperation = 'source-over';
+}
+
+/**
+ * Where an enemy leech feeds the mat is dying: drained of colour and bitten through, worst on the
+ * side the leech sits on.
+ */
+function paintDrained(
+  ctx: CanvasRenderingContext2D,
+  list: readonly HexTile[],
+  leeched: ReadonlyMap<string, LeechWound>
+): void {
+  // Soft overlapping washes, so the wound spreads over several hexes without showing their borders
+  ctx.globalCompositeOperation = 'source-atop';
+  for (const hex of list) {
+    const wound = leeched.get(hex.key);
+    if (!wound) continue;
+    const c = axialToPixel(hex.q, hex.r, SIZE);
+    const rng = createFeatureRng(hashHexSeed(hex, 8103));
+    stampSoft(ctx, '#8b8074', c.x, c.y, SIZE * 1.3, 0.64);
+    for (let i = 0; i < 4; i++) {
+      const x = c.x + wound.dx * 14 + (rng() - 0.5) * SIZE * 1.1;
+      const y = c.y + wound.dy * 14 + (rng() - 0.5) * SIZE * 1.1;
+      stampSoft(ctx, i & 1 ? '#6e655c' : '#a79b8c', x, y, SIZE * (0.4 + rng() * 0.3), 0.42);
+    }
+  }
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = 'source-over';
+}
+
+function paintBites(
+  ctx: CanvasRenderingContext2D,
+  hex: HexTile,
+  wound: LeechWound,
+  depth: DepthField,
+  skin: MoldSkin
+): void {
+  const c = axialToPixel(hex.q, hex.r, SIZE);
+  const rng = createFeatureRng(hashHexSeed(hex, 8101));
+  const bites: number[] = [];
+  const side = Math.atan2(wound.dy, wound.dx);
+  const all = wound.dx === 0 && wound.dy === 0;
+  const count = 5 + wound.stacks * 4;
+  for (let i = 0; i < count; i++) {
+    const a = all ? rng() * TAU : side + (rng() - 0.5) * 2.1;
+    const near = 1 - (i / count) * 0.75;
+    const d = SIZE * (all ? 0.45 + rng() * 0.4 : 0.32 + near * 0.5);
+    const x = c.x + Math.cos(a) * d;
+    const y = c.y + Math.sin(a) * d;
+    const r = 1.5 + rng() * 4 * near;
+    if (depth(x, y) > r) bites.push(x, y, r);
+  }
+  ctx.fillStyle = skin.outline;
+  fillDiscs(ctx, bites, 1.5);
+  ctx.globalCompositeOperation = 'destination-out';
+  ctx.fillStyle = '#000';
+  fillDiscs(ctx, bites, 0);
+  ctx.globalCompositeOperation = 'source-over';
+}
+
+/** Slow value drift across several hexes; one pass for the whole board so it never seams. */
+function paintDrift(ctx: CanvasRenderingContext2D, rect: WorldRect): void {
+  const pad = 130;
+  const wide = {
+    minX: rect.minX - pad,
+    minY: rect.minY - pad,
+    maxX: rect.maxX + pad,
+    maxY: rect.maxY + pad,
+  };
+  ctx.globalCompositeOperation = 'source-atop';
+  eachPoint(wide, 118, 0.7, 337, (x, y, rnd) => {
+    const r = 100 + rnd * 45;
+    if (hash2(Math.round(x), Math.round(y), 3) < 0.52) stampSoft(ctx, '#160a22', x, y, r, 0.23);
+    else stampSoft(ctx, '#ffe9c4', x, y, r, 0.16);
+  });
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 1;
+}
+
+/** Wears the mat thin: clearly toward the margin, in loose patches inside, never near buildings. */
+function thinMat(
+  ctx: CanvasRenderingContext2D,
+  rect: WorldRect,
+  depth: DepthField,
+  dense: ReadonlyArray<{ x: number; y: number }>
+): void {
+  ctx.globalCompositeOperation = 'destination-out';
+  eachPoint(rect, 12, 0.6, 351, (x, y) => {
+    const d = depth(x, y);
+    if (d < 11) return;
+    if (d < 27) {
+      stampSoft(ctx, '#000', x, y, 13, 0.2 * (1 - Math.abs(d - 13) / 18));
+      return;
+    }
+    const n = valueNoise(x / 52, y / 52, 353);
+    if (n < 0.5) return;
+    let guard = 1;
+    for (const p of dense) guard = Math.min(guard, (Math.hypot(p.x - x, p.y - y) - 34) / 40);
+    if (guard > 0) stampSoft(ctx, '#000', x, y, 14, Math.min(0.17, (n - 0.5) * 0.8) * guard);
+  });
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 1;
 }
 
 function disc(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, fill: string): void {
@@ -1121,6 +1305,13 @@ function paintFusion(
 // Entry points
 // ---------------------------------------------------------------------------------------------
 
+export interface LeechWound {
+  stacks: number;
+  /** Direction the leech feeds from, or 0,0. */
+  dx: number;
+  dy: number;
+}
+
 export interface ColonyLook {
   mold: MoldId;
   capitalKey: string;
@@ -1195,7 +1386,8 @@ export function paintColonies(
   ctx: CanvasRenderingContext2D,
   hexes: Map<string, HexTile>,
   looks: Record<ColonyId, ColonyLook>,
-  rect: WorldRect
+  rect: WorldRect,
+  leeched?: ReadonlyMap<string, LeechWound>
 ): void {
   const grid = buildColonyGrid(hexes);
   const reach: WorldRect = {
@@ -1206,7 +1398,7 @@ export function paintColonies(
   };
   const sides = (['rival', 'player'] as const).map((colony) => {
     const { mold, traits } = looks[colony];
-    const depth = colonyDepthField(grid, colony, traits.includes('invasive_hyphae') ? 2.2 : 0);
+    const depth = colonyDepthField(grid, colony, traits.includes('invasive_hyphae') ? INVADE_PUSH : 0);
     const list: HexTile[] = [];
     const strands: number[] = [];
     for (const h of hexes.values()) {
@@ -1257,11 +1449,25 @@ export function paintColonies(
     paintFusion(ctx, inner, s.skin);
   }
   for (const s of live) {
+    const dense = s.list.filter(isBuilt).map((h) => axialToPixel(h.q, h.r, SIZE));
+    for (const p of dense) stampSoft(ctx, s.skin.deep, p.x, p.y, 52, 0.55);
+    ctx.globalAlpha = 1;
+    thinMat(ctx, reach, s.depth, dense);
+  }
+  paintDrift(ctx, reach);
+  for (const s of live) {
+    if (leeched) paintDrained(ctx, s.list, leeched);
+    const hole: number[] = [];
+    const foods: Array<{ terrain: TerrainType; spots: FoodSpot[] }> = [];
     for (const hex of s.list) {
-      const spots: Array<{ x: number; y: number; rnd: number }> = [];
-      paintFoodWindows(ctx, hex, s.depth, s.skin, spots);
-      for (const p of spots) paintFood(ctx, hex.terrain, p.x, p.y, p.rnd, s.traits);
+      const wound = leeched?.get(hex.key);
+      if (wound) paintBites(ctx, hex, wound, s.depth, s.skin);
+      const spots: FoodSpot[] = [];
+      pushFoodWindows(hole, spots, hex, hexes, s.depth);
+      foods.push({ terrain: hex.terrain, spots });
     }
+    cutHoles(ctx, hole, s.skin);
+    for (const f of foods) for (const p of f.spots) paintFood(ctx, f.terrain, p.x, p.y, p.rnd, s.traits);
     strokeInnerGrid(ctx, s.list, hexes);
   }
   for (const s of live) {

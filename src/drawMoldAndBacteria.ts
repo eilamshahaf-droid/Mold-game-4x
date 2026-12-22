@@ -1875,14 +1875,14 @@ export function drawYeastCell(
       : isDry
         ? CONFIG.colors.yeastDryRing
         : CONFIG.colors.yeastLeechRing;
-  const clockR = size * 0.5;
+  const clockR = size * 0.46;
   const slice = (Math.PI * 2) / maxTurns;
   const gap = 0.16;
   ctx.lineCap = 'round';
   for (const [color, width, count] of [
-    ['rgba(11, 13, 18, 0.82)', size * 0.15, maxTurns],
+    ['rgba(11, 13, 18, 0.7)', size * 0.125, maxTurns],
     ['rgba(255, 255, 255, 0.16)', size * 0.07, maxTurns],
-    [ringColor, size * 0.085, turnsLeft],
+    [ringColor, size * 0.075, turnsLeft],
   ] as const) {
     ctx.strokeStyle = color;
     ctx.lineWidth = width;

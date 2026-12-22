@@ -15,7 +15,7 @@ import {
   hashHexSeed,
   releaseCanvas,
 } from './drawTerrain';
-import { WorldRect, cordEdges, paintColonies } from './moldBody';
+import { LeechWound, WorldRect, cordEdges, paintColonies } from './moldBody';
 
 export interface MoldScene {
   hexes: Map<string, HexTile>;
@@ -25,6 +25,7 @@ export interface MoldScene {
   rivalTraits: readonly TraitId[];
   playerCapital: AxialCoord;
   rivalCapital: AxialCoord;
+  leeched?: ReadonlyMap<string, LeechWound>;
 }
 
 export type ChangeKind = 'grow' | 'take' | 'die';
@@ -86,7 +87,8 @@ function bakeRect(ctx: CanvasRenderingContext2D, scene: MoldScene, rect: WorldRe
         capitalKey: hexKey(scene.rivalCapital.q, scene.rivalCapital.r),
       },
     },
-    rect
+    rect,
+    scene.leeched
   );
 }
 

@@ -30,44 +30,52 @@ function keyToPixel(key: string): { x: number; y: number } {
 // Marks
 // ---------------------------------------------------------------------------------------------
 
-/** Corner brackets: says "open" without boxing every hex in. */
+/** Corner arcs: says "open" without boxing every hex in. Hexes you cannot pay for only whisper. */
 export function drawClaimable(
   ctx: CanvasRenderingContext2D,
   keys: ReadonlySet<string>,
+  affordable: ReadonlySet<string> | null,
   mold: MoldId,
   view: View,
   pulse: number,
   strong: boolean
 ): void {
-  const r = SIZE * 0.84;
-  const arm = 0.24;
-  ctx.beginPath();
-  for (const key of keys) {
-    const { x, y } = keyToPixel(key);
-    if (!visible(view, x, y)) continue;
-    for (let i = 0; i < 6; i++) {
-      const c = UNIT_CORNERS[i];
-      const a = UNIT_CORNERS[(i + 5) % 6];
-      const b = UNIT_CORNERS[(i + 1) % 6];
-      ctx.moveTo(x + (c.x + (a.x - c.x) * arm) * r, y + (c.y + (a.y - c.y) * arm) * r);
-      ctx.quadraticCurveTo(
-        x + c.x * r,
-        y + c.y * r,
-        x + (c.x + (b.x - c.x) * arm) * r,
-        y + (c.y + (b.y - c.y) * arm) * r
-      );
+  const r = SIZE * 0.82;
+  const trace = (rich: boolean, arm: number) => {
+    ctx.beginPath();
+    for (const key of keys) {
+      if ((affordable === null || affordable.has(key)) !== rich) continue;
+      const { x, y } = keyToPixel(key);
+      if (!visible(view, x, y)) continue;
+      for (let i = 0; i < 6; i++) {
+        const c = UNIT_CORNERS[i];
+        const a = UNIT_CORNERS[(i + 5) % 6];
+        const b = UNIT_CORNERS[(i + 1) % 6];
+        ctx.moveTo(x + (c.x + (a.x - c.x) * arm) * r, y + (c.y + (a.y - c.y) * arm) * r);
+        ctx.quadraticCurveTo(
+          x + c.x * r,
+          y + c.y * r,
+          x + (c.x + (b.x - c.x) * arm) * r,
+          y + (c.y + (b.y - c.y) * arm) * r
+        );
+      }
     }
-  }
+  };
   const skin = MOLD_SKINS[mold];
   ctx.save();
   ctx.lineCap = 'round';
+  trace(false, 0.1);
   ctx.strokeStyle = skin.outline;
-  ctx.globalAlpha = strong ? 0.9 : 0.62;
-  ctx.lineWidth = strong ? 6.4 : 5;
+  ctx.globalAlpha = 0.34;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  trace(true, 0.22);
+  ctx.globalAlpha = strong ? 0.9 : 0.5;
+  ctx.lineWidth = strong ? 6.4 : 4.6;
   ctx.stroke();
   ctx.strokeStyle = strong ? skin.rim : skin.young;
-  ctx.globalAlpha = strong ? 0.75 + 0.25 * pulse : 0.72 + 0.28 * pulse;
-  ctx.lineWidth = strong ? 3.8 : 3;
+  ctx.globalAlpha = strong ? 0.75 + 0.25 * pulse : 0.7 + 0.3 * pulse;
+  ctx.lineWidth = strong ? 3.8 : 2.7;
   ctx.stroke();
   ctx.restore();
 }
@@ -107,7 +115,7 @@ export function drawConquestTargets(
     const bx = x - m.dx * (APOTHEM - 9);
     const by = y - m.dy * (APOTHEM - 9);
     if (m.kind === 'short') {
-      drawMissingPips(ctx, bx, by, m.missing);
+      drawMissingPips(ctx, bx, by, m.dx, m.dy, m.missing, playerMold);
     } else {
       const go = m.kind === 'take';
       const nudge = go ? pulse * 2.2 : 0;
@@ -150,26 +158,38 @@ function drawPushToken(
   ctx.globalAlpha = 1;
 }
 
-/** Empty hex sockets: how many more hexes' worth of push this one needs. */
-function drawMissingPips(ctx: CanvasRenderingContext2D, x: number, y: number, missing: number): void {
-  const r = 5.4;
-  const step = 12.6;
-  const half = ((missing - 1) * step) / 2;
-  ctx.lineWidth = r * 2 + 6.4;
-  ctx.strokeStyle = 'rgba(8, 8, 13, 0.86)';
+/** Hollow satellites waiting on the front line: how much more push this hex needs. */
+function drawMissingPips(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  dx: number,
+  dy: number,
+  missing: number,
+  mold: MoldId
+): void {
+  const skin = MOLD_SKINS[mold];
+  const r = 5;
+  const step = 15;
   ctx.beginPath();
-  ctx.moveTo(x - half, y);
-  ctx.lineTo(x + half + 0.01, y);
-  ctx.stroke();
-  ctx.strokeStyle = '#f4efe2';
-  ctx.lineWidth = 2.2;
   for (let i = 0; i < missing; i++) {
-    traceHexPath(ctx, x - half + i * step, y, r);
-    ctx.stroke();
+    const off = (i - (missing - 1) / 2) * step;
+    const px = x - dy * off;
+    const py = y + dx * off;
+    ctx.moveTo(px + r, py);
+    ctx.arc(px, py, r, 0, TAU);
   }
+  ctx.fillStyle = 'rgba(8, 8, 13, 0.45)';
+  ctx.fill();
+  ctx.strokeStyle = skin.outline;
+  ctx.lineWidth = 6;
+  ctx.stroke();
+  ctx.strokeStyle = skin.rim;
+  ctx.lineWidth = 2.6;
+  ctx.stroke();
 }
 
-/** Red teeth biting in along the edges a rival could push through next turn. */
+/** Inflamed rim: the mat reddens along the front where the rival can push through next turn. */
 export function drawDanger(
   ctx: CanvasRenderingContext2D,
   marks: readonly DangerMark[],
@@ -179,29 +199,30 @@ export function drawDanger(
   if (marks.length === 0) return;
   ctx.save();
   ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
   ctx.beginPath();
   for (const m of marks) {
     const { x, y } = keyToPixel(m.key);
     if (!visible(view, x, y)) continue;
-    for (const i of m.edges) {
-      const a = (Math.PI / 3) * i;
-      const nx = Math.cos(a);
-      const ny = Math.sin(a);
-      const bx = x + nx * (APOTHEM - 3);
-      const by = y + ny * (APOTHEM - 3);
-      const reach = 14 + pulse * 2.5;
-      ctx.moveTo(bx - ny * 9, by + nx * 9);
-      ctx.quadraticCurveTo(bx - nx * 5 - ny * 2.5, by - ny * 5 + nx * 2.5, bx - nx * reach, by - ny * reach);
-      ctx.quadraticCurveTo(bx - nx * 5 + ny * 2.5, by - ny * 5 - nx * 2.5, bx + ny * 9, by - nx * 9);
-      ctx.closePath();
+    for (const f of m.fronts) {
+      ctx.moveTo(f[0], f[1]);
+      for (let i = 2; i < f.length - 2; i += 2) {
+        ctx.quadraticCurveTo(f[i], f[i + 1], (f[i] + f[i + 2]) / 2, (f[i + 1] + f[i + 3]) / 2);
+      }
+      ctx.lineTo(f[f.length - 2], f[f.length - 1]);
     }
   }
-  ctx.strokeStyle = 'rgba(20, 2, 4, 0.8)';
-  ctx.lineWidth = 3.4;
+  ctx.strokeStyle = '#d8121f';
+  ctx.globalAlpha = 0.26 + 0.1 * pulse;
+  ctx.lineWidth = 13;
   ctx.stroke();
-  ctx.fillStyle = DANGER;
-  ctx.globalAlpha = 0.78 + 0.22 * pulse;
-  ctx.fill();
+  ctx.globalAlpha = 0.5 + 0.2 * pulse;
+  ctx.lineWidth = 6.5;
+  ctx.stroke();
+  ctx.strokeStyle = '#ff9a82';
+  ctx.globalAlpha = 0.65 + 0.3 * pulse;
+  ctx.lineWidth = 2.2;
+  ctx.stroke();
   ctx.restore();
 }
 
@@ -258,52 +279,6 @@ export function drawLostScars(
     ctx.lineWidth = 3.6;
     ctx.stroke();
     ctx.globalAlpha = 1;
-  }
-  ctx.restore();
-}
-
-/** Leeched hexes: the mat goes pale and sickly; dots count how many leeches feed on it. */
-export function drawLeeched(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  stacks: number,
-  detail: boolean,
-  hasCell: boolean
-): void {
-  ctx.save();
-  const g = ctx.createRadialGradient(x, y, SIZE * 0.2, x, y, SIZE);
-  g.addColorStop(0, 'rgba(255, 226, 206, 0.42)');
-  g.addColorStop(0.7, 'rgba(226, 92, 78, 0.3)');
-  g.addColorStop(1, 'rgba(180, 30, 40, 0)');
-  ctx.fillStyle = g;
-  traceHexPath(ctx, x, y, SIZE);
-  ctx.fill();
-  const step = 7.4;
-  const y0 = y + SIZE * 0.66;
-  const x0 = x - ((stacks - 1) * step) / 2;
-  for (const [r, color] of [
-    [4, 'rgba(18, 4, 8, 0.85)'],
-    [2.6, '#ff7466'],
-  ] as const) {
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    for (let i = 0; i < stacks && !hasCell; i++) {
-      ctx.moveTo(x0 + i * step + r, y0);
-      ctx.arc(x0 + i * step, y0, r, 0, TAU);
-    }
-    ctx.fill();
-  }
-  if (detail) {
-    ctx.font = `800 ${Math.round(SIZE * 0.4)}px ui-sans-serif, system-ui, sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.lineWidth = 4;
-    ctx.lineJoin = 'round';
-    ctx.strokeStyle = 'rgba(18, 4, 8, 0.9)';
-    ctx.strokeText('\u00bd', x, y - SIZE * 0.52);
-    ctx.fillStyle = '#ffd9d2';
-    ctx.fillText('\u00bd', x, y - SIZE * 0.52);
   }
   ctx.restore();
 }
