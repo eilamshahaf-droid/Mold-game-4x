@@ -29,6 +29,7 @@ import {
 } from './gameLog';
 import { signInWithGoogle, signOutFromFirebase } from './firebase';
 import { CONFIG } from './rules';
+import { GameMenu } from './GameMenu';
 
 export interface CloudUserInfo {
   uid: string;
@@ -54,6 +55,9 @@ interface SaveModalProps {
   onOpenGameLog?: () => void;
   reduceEffects?: boolean;
   onToggleReduceEffects?: (enabled: boolean) => void;
+  soundOn?: boolean;
+  onToggleSound?: (enabled: boolean) => void;
+  onOpenTestPanel?: () => void;
   onClose: () => void;
 }
 
@@ -91,6 +95,9 @@ export const SaveModal: React.FC<SaveModalProps> = ({
   onOpenGameLog,
   reduceEffects = false,
   onToggleReduceEffects,
+  soundOn = true,
+  onToggleSound,
+  onOpenTestPanel,
   onClose,
 }) => {
   // Paid playtest build: the in-game menu keeps only settings, the autosave and End test
@@ -329,6 +336,21 @@ export const SaveModal: React.FC<SaveModalProps> = ({
     reader.readAsText(file);
   };
 
+  if (minimal) {
+    return (
+      <GameMenu
+        soundOn={soundOn}
+        onToggleSound={onToggleSound}
+        reduceEffects={reduceEffects}
+        onToggleReduceEffects={onToggleReduceEffects}
+        onOpenTestPanel={onOpenTestPanel}
+        onReturnToMenu={onReturnToMenu}
+        onEndTest={onEndTest}
+        onClose={onClose}
+      />
+    );
+  }
+
   const renderSlotMeta = (record: SaveRecord) => {
     const pDef = getMoldDefinition(record.meta.playerMold);
     const rDef = getMoldDefinition(record.meta.rivalMold);
@@ -450,6 +472,19 @@ export const SaveModal: React.FC<SaveModalProps> = ({
             <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
               Settings
             </h3>
+
+            {mode === 'ingame' && onToggleSound && (
+              <button
+                type="button"
+                role="switch"
+                aria-checked={soundOn}
+                onClick={() => onToggleSound(!soundOn)}
+                className="flex min-h-[44px] items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#151b28] px-3 text-xs font-semibold text-slate-100"
+              >
+                Sound
+                <span style={{ color: accentTextColor }}>{soundOn ? 'On' : 'Off'}</span>
+              </button>
+            )}
 
             {mode === 'ingame' && onToggleReduceEffects && (
               <div className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#151b28] px-3 py-2.5">
