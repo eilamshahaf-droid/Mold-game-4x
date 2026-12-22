@@ -231,7 +231,6 @@ import {
   getSpreadableYeastHexKeys,
   getTerrainDefinition,
   getTraitDefinition,
-  getYeastAttackCost,
   hasAnyAffordableTrait,
   hasColonyTrait,
   hexDistance,
@@ -242,7 +241,6 @@ import {
   isHabitableForColony,
   isHexDamagedBy,
   isHexSettlingAgainst,
-  killEnemyYeast,
   resolveRivalMold,
   spreadYeast,
 } from './rules';
@@ -2847,45 +2845,6 @@ export default function App() {
     });
   }, [isRivalTurn, notePlayerActivity, triggerDishWrongTap]);
 
-  const handleKillSelectedYeast = useCallback(() => {
-    if (!selectedKey || isRivalTurn || gameStateRef.current.isGameOver) return;
-    if (!allowInDish('other')) return;
-    notePlayerActivity();
-    const current = gameStateRef.current;
-    const next = killEnemyYeast(current, selectedKey);
-    if (next === current) return;
-    turnActionsRef.current.attacks += 1;
-    const msSinceTurnStart = Math.max(
-      0,
-      Math.round(Date.now() - turnStartTimeRef.current)
-    );
-    appendPlaytestEvents(
-      activePlaytestGameIdRef.current,
-      diffGameStatesForEvents(current, next, {
-        turn: current.turn,
-        actorSide: 'player',
-        msSinceTurnStart,
-      })
-    );
-    recordPlayerAction({
-      turn: current.turn,
-      type: 'attack_bacteria',
-      key: selectedKey,
-      detail: 'attack_yeast',
-      sugarCost: getYeastAttackCost(),
-      moistureCost: 0,
-      sporeCost: 0,
-    });
-    setGameState(next);
-    playSound('hit');
-  }, [
-    selectedKey,
-    isRivalTurn,
-    recordPlayerAction,
-    notePlayerActivity,
-    triggerDishWrongTap,
-  ]);
-
   const handleSelectHex = useCallback(
     (key: string | null) => {
       notePlayerActivity();
@@ -4752,7 +4711,6 @@ export default function App() {
               onClaim={handleClaimSelected}
               onConquer={handleConquerSelected}
               onAttack={handleAttackSelected}
-              onAttackYeast={handleKillSelectedYeast}
               onBuild={handleBuildDistrict}
               onUnlock={handleOpenUnlock}
               onClose={() =>
@@ -4901,8 +4859,8 @@ export default function App() {
         rivalHexes={habitableControl.rivalHabitable}
         totalHabitable={habitableControl.totalHabitable}
         dominationFraction={currentMapDominationFraction}
-        playerSpores={gameState.resources.spores}
-        rivalSpores={gameState.rival.resources.spores}
+        playerSpores={playerScoreBreakdown.spores}
+        rivalSpores={rivalScoreBreakdown.spores}
         turn={gameState.turn}
         onClose={() => setShowWinConditions(false)}
       />
@@ -5010,8 +4968,8 @@ export default function App() {
           rivalDef={rivalMoldDef}
           playerHexes={ownedCount}
           rivalHexes={rivalOwnedCount}
-          playerSpores={gameState.resources.spores}
-          rivalSpores={gameState.rival.resources.spores}
+          playerSpores={playerScoreBreakdown.spores}
+          rivalSpores={rivalScoreBreakdown.spores}
           playerPoints={playerScoreBreakdown.total}
           rivalPoints={rivalScoreBreakdown.total}
           goalHexes={goalHexes}

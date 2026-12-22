@@ -11,7 +11,6 @@ import {
   canBuildDistrictOnHex,
   canBuildSpecificDistrictForColony,
   canClaimHex,
-  canKillEnemyYeast,
   formatYieldParts,
   getBacteriaAttackCostForColony,
   getClaimCostForHex,
@@ -25,14 +24,12 @@ import {
   getSwarmAtKey,
   getTerrainDefinition,
   getYeastAtKey,
-  getYeastAttackCost,
   isAdjacentToColony,
   isHabitableForColony,
   isHexDamagedBy,
   isHexExemptFromWorn,
   isHexLeechedByEnemy,
   isHexSettlingAgainst,
-  isYeastReachableByColony,
 } from './rules';
 import {
   Amount,
@@ -59,7 +56,6 @@ interface HexCardProps {
   onClaim: () => void;
   onConquer: () => void;
   onAttack: () => void;
-  onAttackYeast: () => void;
   onBuild: (district: DistrictType) => void;
   onUnlock: (enzyme: EnzymeId) => void;
   onClose: () => void;
@@ -220,7 +216,6 @@ export const HexCard: React.FC<HexCardProps> = ({
   onClaim,
   onConquer,
   onAttack,
-  onAttackYeast,
   onBuild,
   onUnlock,
   onClose,
@@ -251,8 +246,6 @@ export const HexCard: React.FC<HexCardProps> = ({
   const conquest = theirs ? readConquest(gameState, hex.key) : null;
   const block = theirs ? readConquestBlock(gameState, hex.key) : null;
   const enemyYeast = yeast?.owner === 'rival' ? yeast : null;
-  const enemyYeastInReach =
-    enemyYeast !== null && isYeastReachableByColony(gameState.hexes, enemyYeast, 'player');
 
   /* ---- name + one short state ---- */
   let status = '';
@@ -320,18 +313,7 @@ export const HexCard: React.FC<HexCardProps> = ({
 
   /* ---- the single main action ---- */
   let action: React.ReactNode = null;
-  if (enemyYeastInReach) {
-    const cost = getYeastAttackCost();
-    action = (
-      <PrimaryAction
-        label="ATTACK"
-        tone="fight"
-        cost={{ id: 'sugar', value: cost, stock: sugar }}
-        enabled={canAct && canKillEnemyYeast(gameState, hex.key)}
-        onPress={onAttackYeast}
-      />
-    );
-  } else if (canClaim && claimCost !== null) {
+  if (canClaim && claimCost !== null) {
     action = (
       <PrimaryAction
         btnRef={claimBtnRef}
