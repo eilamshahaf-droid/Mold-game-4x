@@ -4444,6 +4444,7 @@ export default function App() {
       style={moldVars(playerMoldDef)}
     >
       <HexCanvas
+        gameState={gameState}
         hexes={gameState.hexes}
         nests={gameState.nests}
         swarms={gameState.swarms}

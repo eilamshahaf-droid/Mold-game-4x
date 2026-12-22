@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import {
   AxialCoord,
   BacteriaNest,
@@ -8,7 +8,7 @@ import {
   EnzymeId,
   EvolutionPulseEvent,
   FermentEvent,
-  HEX_DIRECTIONS,
+  GameState,
   HexTile,
   MoldId,
   TRAIT_PATHS,
@@ -17,8 +17,8 @@ import {
   YeastCell,
   YeastStrain,
   getEnemyDryStackCount,
-  getEnemyLeechStackCount,
-  hexDistance,
+  getDistrictYield,
+  getTerrainYieldForColony,
   hexKey,
   isYeastBlocked,
 } from './rules';
@@ -39,31 +39,40 @@ import {
   ConidiaCloud,
   EvolutionPulseAnim,
   FermentBubbleBurst,
-  MOLD_GROW_MS,
-  MOLD_SHRIVEL_MS,
-  MoldTransition,
   SporeParticle,
   VoidSpeck,
   createVoidSpecks,
   drawAntibioticHalos,
   drawCapitalDome,
-  drawContactBlackRidge,
   drawCrawlingSwarm,
   drawDistrictStructure,
   drawEvolutionPulses,
   drawFermentBubbles,
-  drawFuzzyMoldHex,
-  drawGlowingTerritoryRim,
-  drawHyphalThreadLink,
-  drawInvasiveHyphaeThreads,
   drawSlimeNest,
   drawTraitMapEffects,
   drawYeastCell,
-  renderStaticMoldCanvas,
   updateAndDrawConidiaClouds,
   updateAndDrawSporeParticles,
-  updateStaticMoldCanvasRegion,
 } from './drawMoldAndBacteria';
+
+import { resetMoldSprites } from './moldBody';
+import { HexChange, MoldLayer, MoldScene, growthDirection } from './moldLayer';
+import {
+  BoardFx,
+  View,
+  drawClaimable,
+  drawConquestTargets,
+  drawDanger,
+  drawLock,
+  drawLostScars,
+} from './boardFx';
+import {
+  ConquestMarks,
+  buildConquestMarks,
+  findLeechWounds,
+  pickAffordable,
+  pickLockSpots,
+} from './conquestMarks';
 
 import type { CoordProjector } from './Tutorial';
 
@@ -85,6 +94,8 @@ export interface ConquestBadgeInfo {
 }
 
 interface HexCanvasProps {
+  /** Full match state. Enables conquest / danger marks, income and event effects. */
+  gameState?: GameState;
   hexes: Map<string, HexTile>;
   nests: readonly BacteriaNest[];
   swarms: readonly BacteriaSwarm[];
@@ -103,6 +114,7 @@ interface HexCanvasProps {
   settlingKeys?: Set<string>;
   damagedKeys?: Set<string>;
   wornLevels?: Map<string, number>;
+  /** No longer drawn: the map marks come from `gameState`. */
   conquestBadges?: Map<string, ConquestBadgeInfo>;
   pressureHighlightKeys?: Set<string>;
   spreadYeastKeys?: Set<string>;
@@ -125,10 +137,6 @@ interface HexCanvasProps {
   reduceEffects?: boolean;
   onSelectHex: (key: string | null) => void;
   onHoverHex?: (info: { key: string; screenX: number; screenY: number } | null) => void;
-}
-
-interface TrackedMoldTransition extends MoldTransition {
-  bakedInStatic?: boolean;
 }
 
 interface CameraState {
@@ -311,27 +319,25 @@ function drawWorldCanvasCropped(
   ctx.restore();
 }
 
-function findClosestSameOwnerNeighbor(
-  hex: HexTile,
-  hexes: Map<string, HexTile>,
-  colony: ColonyId,
-  capitalCoord: AxialCoord
-): HexTile | null {
-  let best: HexTile | null = null;
-  let bestDist = Infinity;
-  for (const dir of HEX_DIRECTIONS) {
-    const neighbor = hexes.get(hexKey(hex.q + dir.q, hex.r + dir.r));
-    if (!neighbor || neighbor.owner !== colony) continue;
-    const d = hexDistance(neighbor, capitalCoord);
-    if (d < bestDist) {
-      bestDist = d;
-      best = neighbor;
-    }
-  }
-  return best;
-}
+const NO_MARKS: ConquestMarks = { targets: [], danger: [] };
+const INCOME_COLORS = { sugar: '#ffc93c', moisture: '#58c4f5', spores: '#a6f5d0' } as const;
+
+/** Traits whose look is baked into the colony mat itself. */
+const BAKED_TRAITS: ReadonlySet<TraitId> = new Set<TraitId>([
+  'melanin_wall',
+  'hyphal_fusion',
+  'invasive_hyphae',
+  'apical_growth',
+  'fairy_ring',
+  'mycotoxin',
+  'amylase_burst',
+  'osmotolerance',
+  'airborne_conidia',
+  'rhizomorph_cords',
+]);
 
 export const HexCanvas: React.FC<HexCanvasProps> = ({
+  gameState,
   hexes,
   nests,
   swarms,
@@ -350,7 +356,6 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   settlingKeys,
   damagedKeys,
   wornLevels,
-  conquestBadges,
   pressureHighlightKeys,
   spreadYeastKeys,
   spreadYeastStrain = 'leech',
@@ -376,6 +381,24 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const requestRenderRef = useRef<(() => void) | null>(null);
 
+  const conquestMarks = useMemo(
+    () => (gameState ? buildConquestMarks(gameState) : NO_MARKS),
+    [gameState]
+  );
+  const lockSpots = useMemo(
+    () => (lockedFoodKeys ? pickLockSpots(hexes, lockedFoodKeys) : []),
+    [hexes, lockedFoodKeys]
+  );
+  const affordable = useMemo(
+    () => (gameState ? pickAffordable(gameState, claimableKeys) : null),
+    [gameState, claimableKeys]
+  );
+  const leechWounds = useMemo(
+    () => findLeechWounds(hexes, yeastCells, playerTraits, rivalTraits),
+    [hexes, yeastCells, playerTraits, rivalTraits]
+  );
+  const turn = gameState?.turn ?? 0;
+
   // Keep latest reactive props in refs for the demand-driven render loop & event listeners
   const propsRef = useRef({
     hexes,
@@ -396,7 +419,10 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     settlingKeys,
     damagedKeys,
     wornLevels,
-    conquestBadges,
+    conquestMarks,
+    affordable,
+    leechWounds,
+    lockSpots,
     pressureHighlightKeys,
     spreadYeastKeys,
     spreadYeastStrain,
@@ -430,7 +456,10 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     settlingKeys,
     damagedKeys,
     wornLevels,
-    conquestBadges,
+    conquestMarks,
+    affordable,
+    leechWounds,
+    lockSpots,
     pressureHighlightKeys,
     spreadYeastKeys,
     spreadYeastStrain,
@@ -458,22 +487,46 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   const viewportRef = useRef({ width: 0, height: 0, dpr: 1 });
   const hoveredKeyRef = useRef<string | null>(null);
 
+  const currentView = (): View => {
+    const cam = cameraRef.current;
+    const { width, height } = viewportRef.current;
+    const scale = cam.scale > 0 ? cam.scale : 1;
+    const halfW = width / 2 / scale + CONFIG.hexSize;
+    const halfH = height / 2 / scale + CONFIG.hexSize;
+    return {
+      minX: cam.x - halfW,
+      maxX: cam.x + halfW,
+      minY: cam.y - halfH,
+      maxY: cam.y + halfH,
+      scale,
+    };
+  };
+
   // Offscreen static terrain caches (2x2 sub-1024px full-detail tiles + zoomed-out strategic canvas)
   const terrainTilesRef = useRef<TerrainTile[] | null>(null);
   const terrainStrategicCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const terrainSigRef = useRef<string>('');
   const vignetteCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  // Offscreen settled mold carpet + thread network cache for both molds (supports incremental 2-hex patches)
-  const moldCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const moldFullRebuildRef = useRef<boolean>(true);
-  const moldDirtyKeysRef = useRef<Set<string>>(new Set());
+  // Both colonies as one cached mat, with short blended transitions when hexes change hands
+  const moldLayerRef = useRef<MoldLayer | null>(null);
+  if (moldLayerRef.current === null) moldLayerRef.current = new MoldLayer();
+  const moldRebuildRef = useRef(true);
+  const pendingChangesRef = useRef<HexChange[]>([]);
   const prevMoldMetaRef = useRef<string>('');
-  const prevDistrictSigRef = useRef<string>('');
+  /** key -> owner plus what is built there, everything a hex change can alter in the mat. */
+  const prevHexStateRef = useRef<Map<string, { owner: ColonyId; built: string }>>(new Map());
 
-  // Territory grow-in (~500 ms) and shrivel-out (~450 ms) transition tracking for both colonies
-  const prevOwnersRef = useRef<Map<string, ColonyId>>(new Map());
-  const moldTransitionsRef = useRef<Map<string, TrackedMoldTransition>>(new Map());
+  // Event effects and the "you lost this" scars (kept through the player's next turn)
+  const fxRef = useRef<BoardFx | null>(null);
+  if (fxRef.current === null) fxRef.current = new BoardFx();
+  const scarsRef = useRef<{ fresh: Set<string>; old: Set<string> }>({
+    fresh: new Set(),
+    old: new Set(),
+  });
+  const prevTurnRef = useRef(turn);
+  const lastBacteriaTokenRef = useRef(-1);
+  const prevBacteriaRef = useRef<Map<string, { key: string; big: boolean }>>(new Map());
   const lastResetTokenRef = useRef<number>(resetViewToken);
   const lastFocusTokenRef = useRef<number>(0);
 
@@ -592,101 +645,135 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       };
     }
 
-    // Track ownership diffs for smooth 500ms grow-in and shrivel-out transitions + incremental mold patching
-    const isFreshMap = lastResetTokenRef.current !== resetViewToken;
-    const nextOwners = new Map<string, ColonyId>();
-    const hasRhizomorph =
-      playerTraits.includes('rhizomorph_cords') ||
-      rivalTraits.includes('rhizomorph_cords');
-    let districtSig = '';
+    const isFreshMap =
+      lastResetTokenRef.current !== resetViewToken || prevHexStateRef.current.size === 0;
+    const prev = prevHexStateRef.current;
+    const next = new Map<string, { owner: ColonyId; built: string }>();
     for (const hex of hexes.values()) {
-      if (hex.owner !== null) {
-        nextOwners.set(hex.key, hex.owner);
-        if (hasRhizomorph && hex.district) {
-          districtSig += `${hex.key}:${hex.owner}:${hex.district}|`;
-        }
-      }
+      if (hex.owner === null) continue;
+      const wound = leechWounds.get(hex.key);
+      next.set(hex.key, {
+        owner: hex.owner,
+        built: `${hex.district ?? ''}${hex.isCapital ? '*' : ''}${wound ? `~${wound.stacks},${wound.dx.toFixed(1)},${wound.dy.toFixed(1)}` : ''}`,
+      });
     }
 
-    const metaSig = `${sig}|${playerMold}|${rivalMold}|${playerTraits.join(',')}|${rivalTraits.join(',')}`;
-    const needsFullMoldRebuild =
-      isFreshMap ||
-      prevOwnersRef.current.size === 0 ||
-      !moldCanvasRef.current ||
-      metaSig !== prevMoldMetaRef.current ||
-      (hasRhizomorph && districtSig !== prevDistrictSigRef.current);
+    const bakedPlayerTraits = playerTraits.filter((t) => BAKED_TRAITS.has(t));
+    const bakedRivalTraits = rivalTraits.filter((t) => BAKED_TRAITS.has(t));
+    const metaSig = `${sig}|${playerMold}|${rivalMold}|${bakedPlayerTraits.join(',')}|${bakedRivalTraits.join(',')}`;
+    const scars = scarsRef.current;
+    const fx = fxRef.current!;
 
-    prevMoldMetaRef.current = metaSig;
-    prevDistrictSigRef.current = districtSig;
-
-    if (isFreshMap || prevOwnersRef.current.size === 0) {
+    if (isFreshMap) {
       lastResetTokenRef.current = resetViewToken;
-      moldTransitionsRef.current.clear();
+      prevTurnRef.current = turn;
       sporeParticlesRef.current = [];
       conidiaCloudsRef.current = [];
       evolutionPulsesRef.current = [];
+      scars.fresh.clear();
+      scars.old.clear();
+      fx.clear();
     }
 
-    if (needsFullMoldRebuild) {
-      moldFullRebuildRef.current = true;
-      moldDirtyKeysRef.current.clear();
-    } else {
+    if (isFreshMap || metaSig !== prevMoldMetaRef.current) {
+      moldRebuildRef.current = true;
+      pendingChangesRef.current = [];
+    }
+    prevMoldMetaRef.current = metaSig;
+
+    if (!isFreshMap) {
       const now = performance.now();
-      const prevOwners = prevOwnersRef.current;
-      const prefersReducedMotion =
-        typeof window !== 'undefined' &&
-        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const calm =
+        reduceEffects || window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const changes: HexChange[] = [];
+      const lostNow: string[] = [];
+      for (const [key, cur] of next) {
+        const was = prev.get(key);
+        if (was && was.owner === cur.owner) {
+          if (was.built !== cur.built) changes.push({ key, kind: 'grow' });
+          continue;
+        }
+        changes.push({ key, kind: was ? 'take' : 'grow' });
+        if (cur.owner === 'player') {
+          scars.fresh.delete(key);
+          scars.old.delete(key);
+        } else if (was) {
+          lostNow.push(key);
+        }
+        if (calm) continue;
+        const mold = cur.owner === 'player' ? playerMold : rivalMold;
+        const dir = growthDirection(hexes.get(key)!, hexes);
+        if (was) fx.clash(key, was.owner === 'player' ? playerMold : rivalMold, dir, now);
+        else if (cur.owner === 'player') fx.claim(key, mold, dir, now);
+      }
+      for (const [key, was] of prev) {
+        if (next.has(key)) continue;
+        changes.push({ key, kind: 'die' });
+        if (was.owner === 'player') lostNow.push(key);
+      }
 
-      for (const [key, owner] of nextOwners.entries()) {
-        const prev = prevOwners.get(key);
-        if (prev === undefined) {
-          // Newly claimed unowned hex: keep moldCanvas untouched during grow-in and patch ONCE when settled
-          if (prefersReducedMotion) {
-            moldDirtyKeysRef.current.add(key);
-          } else {
-            moldTransitionsRef.current.set(key, {
-              kind: 'growing',
-              owner,
-              startTime: now,
-              bakedInStatic: false,
-            });
-          }
-        } else if (prev !== owner) {
-          // Conquered hex: immediately patch new owner ONCE into moldCanvas (never rebuilt again on grow finish)
-          moldDirtyKeysRef.current.add(key);
-          if (!prefersReducedMotion) {
-            moldTransitionsRef.current.set(key, {
-              kind: 'growing',
-              owner,
-              startTime: now,
-              bakedInStatic: true,
-            });
-          }
+      if (turn !== prevTurnRef.current) {
+        prevTurnRef.current = turn;
+        scars.old = scars.fresh;
+        scars.fresh = new Set();
+        for (const key of lostNow) scars.old.add(key);
+        if (!calm && gameState && !gameState.isGameOver) {
+          const mine = [...hexes.values()].filter((h) => h.owner === 'player');
+          fx.income(
+            mine,
+            (h) => {
+              const land = getTerrainYieldForColony(
+                'player',
+                h.terrain,
+                playerTraits,
+                playerMold,
+                playerEnzymes
+              );
+              const made = h.district
+                ? getDistrictYield(h.district, h.terrain, playerTraits)
+                : null;
+              const spores = land.spores + (made?.spores ?? 0);
+              const moisture = land.moisture + (made?.moisture ?? 0);
+              const sugar = land.sugar + (made?.sugar ?? 0);
+              if (spores > 0) return INCOME_COLORS.spores;
+              if (moisture > 0 && moisture >= sugar) return INCOME_COLORS.moisture;
+              return sugar > 0 ? INCOME_COLORS.sugar : null;
+            },
+            currentView(),
+            now + 200
+          );
         }
+      } else {
+        for (const key of lostNow) scars.fresh.add(key);
       }
-      for (const [key, prevOwner] of prevOwners.entries()) {
-        if (!nextOwners.has(key)) {
-          // Lost/eaten hex: clear ONCE from moldCanvas now; zero redraw when shrivel finishes
-          moldDirtyKeysRef.current.add(key);
-          if (!prefersReducedMotion) {
-            moldTransitionsRef.current.set(key, {
-              kind: 'shriveling',
-              owner: prevOwner,
-              startTime: now,
-              bakedInStatic: false,
-            });
-          }
-        }
-      }
+      if (!calm) for (const key of lostNow) fx.lost(key, now);
+      if (!moldRebuildRef.current) pendingChangesRef.current.push(...changes);
     }
 
-    prevOwnersRef.current = nextOwners;
+    prevHexStateRef.current = next;
     requestRenderRef.current?.();
 
     return () => {
       cancelIdleBuild?.();
     };
-  }, [hexes, resetViewToken, playerTraits, rivalTraits, playerMold, rivalMold]);
+  }, [hexes, resetViewToken, playerTraits, rivalTraits, playerMold, rivalMold, turn, leechWounds]);
+
+  // Swarms and nests that disappeared burst
+  useEffect(() => {
+    const next = new Map<string, { key: string; big: boolean }>();
+    for (const n of nests) next.set(n.id, { key: n.key, big: true });
+    for (const w of swarms) next.set(w.id, { key: w.key, big: false });
+    const prev = prevBacteriaRef.current;
+    prevBacteriaRef.current = next;
+    const calm =
+      reduceEffects || window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (calm || lastBacteriaTokenRef.current !== resetViewToken) {
+      lastBacteriaTokenRef.current = resetViewToken;
+      return;
+    }
+    const now = performance.now();
+    for (const [id, b] of prev) if (!next.has(id)) fxRef.current?.pop(b.key, b.big, now);
+  }, [nests, swarms, resetViewToken, reduceEffects]);
 
   // Trigger a ~1 second light pulse from Capital when either mold evolves a trait
   useEffect(() => {
@@ -841,13 +928,14 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     rivalTraits,
     playerEnzymes,
     rivalEnzymes,
-    lockedFoodKeys,
+    lockSpots,
+    affordable,
     claimableKeys,
     conquerableKeys,
     settlingKeys,
     damagedKeys,
     wornLevels,
-    conquestBadges,
+    conquestMarks,
     pressureHighlightKeys,
     spreadYeastKeys,
     spreadYeastStrain,
@@ -1021,10 +1109,10 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       terrainTilesRef.current = null;
       terrainStrategicCanvasRef.current = null;
       terrainSigRef.current = '';
-      releaseCanvas(moldCanvasRef.current);
-      moldCanvasRef.current = null;
-      moldFullRebuildRef.current = true;
-      moldDirtyKeysRef.current.clear();
+      resetMoldSprites();
+      moldLayerRef.current?.release();
+      moldRebuildRef.current = true;
+      pendingChangesRef.current = [];
       releaseCanvas(vignetteCanvasRef.current);
       vignetteCanvasRef.current = null;
       updateCanvasSize();
@@ -1047,13 +1135,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           terrainStrategicCanvasRef.current = null;
           terrainSigRef.current = '';
         }
-        if (
-          moldCanvasRef.current &&
-          (moldCanvasRef.current.width <= 0 || moldCanvasRef.current.height <= 0)
-        ) {
-          moldCanvasRef.current = null;
-          moldFullRebuildRef.current = true;
-        }
+        if (!moldLayerRef.current?.usable) moldRebuildRef.current = true;
         scheduleImmediateFrame();
       }
     };
@@ -1117,7 +1199,6 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         settlingKeys: currentSettlingKeys,
         damagedKeys: currentDamagedKeys,
         wornLevels: currentWornLevels,
-        conquestBadges: currentConquestBadges,
         pressureHighlightKeys: currentPressureHighlights,
         spreadYeastKeys: currentSpreadYeastKeys,
         spreadYeastStrain: currentSpreadYeastStrain,
@@ -1127,22 +1208,6 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       } = propsRef.current;
       const disableAmbient = prefersReducedMotion || currentReduceEffects;
       const size = CONFIG.hexSize;
-
-      // Clean up completed grow-in / shrivel-out transitions:
-      // - unbaked 'growing' hexes patch ONCE into moldCanvas when settled;
-      // - 'shriveling' and already-baked conquered hexes need ZERO extra moldCanvas redraw.
-      const transitions = moldTransitionsRef.current;
-      if (transitions.size > 0) {
-        for (const [key, tr] of transitions.entries()) {
-          const duration = tr.kind === 'growing' ? MOLD_GROW_MS : MOLD_SHRIVEL_MS;
-          if (prefersReducedMotion || now - tr.startTime >= duration) {
-            transitions.delete(key);
-            if (tr.kind === 'growing' && !tr.bakedInStatic) {
-              moldDirtyKeysRef.current.add(key);
-            }
-          }
-        }
-      }
 
       // Ensure static terrain tiles are valid (self-heals if GPU evicted or cleared)
       const tilesInvalid =
@@ -1157,51 +1222,33 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         terrainStrategicCanvasRef.current = null;
       }
 
-      // Full rebuild ONLY on fresh map / trait / mold change; otherwise incrementally patch changed hexes + 2-hex margin
-      const moldMissingOrEvicted =
-        !moldCanvasRef.current ||
-        moldCanvasRef.current.width <= 0 ||
-        moldCanvasRef.current.height <= 0;
-      if (moldFullRebuildRef.current || moldMissingOrEvicted) {
-        const animatingKeys = new Set<string>();
-        for (const [key, tr] of transitions.entries()) {
-          if (!tr.bakedInStatic) animatingKeys.add(key);
-        }
-        const prevMoldCanvas = moldCanvasRef.current;
-        moldCanvasRef.current = renderStaticMoldCanvas(
-          currentHexes,
-          animatingKeys,
-          currentPlayerCap,
-          currentRivalCap,
-          currentPlayerTraits,
-          currentRivalTraits,
-          currentPlayerMold,
-          currentRivalMold
-        );
-        if (prevMoldCanvas && prevMoldCanvas !== moldCanvasRef.current) {
-          releaseCanvas(prevMoldCanvas);
-        }
-        moldFullRebuildRef.current = false;
-        moldDirtyKeysRef.current.clear();
-      } else if (moldDirtyKeysRef.current.size > 0 && moldCanvasRef.current) {
-        const animatingKeys = new Set<string>();
-        for (const [key, tr] of transitions.entries()) {
-          if (!tr.bakedInStatic) animatingKeys.add(key);
-        }
-        updateStaticMoldCanvasRegion(
-          moldCanvasRef.current,
-          currentHexes,
-          moldDirtyKeysRef.current,
-          animatingKeys,
-          currentPlayerCap,
-          currentRivalCap,
-          currentPlayerTraits,
-          currentRivalTraits,
-          currentPlayerMold,
-          currentRivalMold
-        );
-        moldDirtyKeysRef.current.clear();
+      // Colony mats: full redraw only for a new map, mold or trait; otherwise only the changed hexes
+      const previewed = propsRef.current.previewTrait;
+      const effectivePlayerTraits: readonly TraitId[] =
+        previewed && !currentPlayerTraits.includes(previewed)
+          ? [...currentPlayerTraits, previewed]
+          : currentPlayerTraits;
+      const moldLayer = moldLayerRef.current!;
+      const scene: MoldScene = {
+        hexes: currentHexes,
+        playerMold: currentPlayerMold,
+        rivalMold: currentRivalMold,
+        playerTraits: currentPlayerTraits,
+        rivalTraits: currentRivalTraits,
+        playerCapital: currentPlayerCap,
+        rivalCapital: currentRivalCap,
+        leeched: propsRef.current.leechWounds,
+      };
+      const pending = pendingChangesRef.current;
+      if (moldRebuildRef.current || !moldLayer.usable) {
+        moldLayer.rebuild(scene);
+        moldRebuildRef.current = false;
+        pendingChangesRef.current = [];
+      } else if (pending.length > 0) {
+        pendingChangesRef.current = [];
+        moldLayer.change(scene, pending, now, !disableAmbient);
       }
+      const moldMoving = moldLayer.tick(now);
 
       // --- Screen Background (near-black with subtle void depth) ---
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -1314,15 +1361,11 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         );
       }
 
-      // Pass 2: Blit cached fuzzy mold carpets + hyphal thread networks cropped strictly to the viewport
-      if (
-        moldCanvasRef.current &&
-        moldCanvasRef.current.width > 0 &&
-        moldCanvasRef.current.height > 0
-      ) {
+      // Pass 2: the colonies. A soft stain of their own colour breathes on the bread around them.
+      const blitMold = (src: HTMLCanvasElement) =>
         drawWorldCanvasCropped(
           ctx,
-          moldCanvasRef.current,
+          src,
           -TERRAIN_WORLD_HALF,
           -TERRAIN_WORLD_HALF,
           TERRAIN_WORLD_HALF,
@@ -1336,62 +1379,12 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           height,
           dpr
         );
+      if (moldLayer.halo && moldLayer.halo.width > 0) {
+        ctx.globalAlpha = disableAmbient ? 0.5 : 0.5 + 0.22 * Math.sin(now * 0.0019);
+        blitMold(moldLayer.halo);
+        ctx.globalAlpha = 1;
       }
-
-      // Pass 2b: Active 500ms grow-in and shrivel-out mold hexes for either colony (on-screen only)
-      if (transitions.size > 0) {
-        for (const [key, tr] of transitions.entries()) {
-          const hex = currentHexes.get(key);
-          if (!hex) continue;
-          const pos = axialToPixel(hex.q, hex.r, size);
-          if (pos.x < minX || pos.x > maxX || pos.y < minY || pos.y > maxY) {
-            continue;
-          }
-          const duration = tr.kind === 'growing' ? MOLD_GROW_MS : MOLD_SHRIVEL_MS;
-          const rawT = Math.min(1, Math.max(0, (now - tr.startTime) / duration));
-          const progress =
-            tr.kind === 'growing'
-              ? 1 - Math.pow(1 - rawT, 3)
-              : Math.pow(1 - rawT, 2);
-
-          const capCoord =
-            tr.owner === 'player' ? currentPlayerCap : currentRivalCap;
-          const colonyTraits =
-            tr.owner === 'player' ? currentPlayerTraits : currentRivalTraits;
-          const colonyMold =
-            tr.owner === 'player' ? currentPlayerMold : currentRivalMold;
-          drawFuzzyMoldHex(
-            ctx,
-            hex,
-            currentHexes,
-            size,
-            progress,
-            tr.owner,
-            capCoord,
-            colonyTraits,
-            colonyMold
-          );
-
-          const parent = findClosestSameOwnerNeighbor(
-            hex,
-            currentHexes,
-            tr.owner,
-            capCoord
-          );
-          if (parent) {
-            drawHyphalThreadLink(
-              ctx,
-              parent,
-              hex,
-              hexDistance(hex, capCoord),
-              size,
-              progress,
-              tr.owner,
-              colonyMold
-            );
-          }
-        }
-      }
+      if (moldLayer.usable) blitMold(moldLayer.canvas!);
 
       // Pass 2c: Red flash on recently eaten hexes (on-screen only)
       const activeFlashes = flashAnimsRef.current;
@@ -1428,57 +1421,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         flashAnimsRef.current = remaining;
       }
 
-      // Pass 3: Breathing glowing outer rims (or glossy black Melanin Wall rims) for both colonies
-      drawGlowingTerritoryRim(
-        ctx,
-        currentHexes,
-        currentPlayerTraits,
-        currentRivalTraits,
-        cam.scale,
-        minX,
-        maxX,
-        minY,
-        maxY,
-        now,
-        disableAmbient,
-        currentPlayerMold,
-        currentRivalMold
-      );
-
-      // Pass 3b: Thick glossy black barrage ridge wherever the two molds touch
-      drawContactBlackRidge(
-        ctx,
-        currentHexes,
-        cam.scale,
-        minX,
-        maxX,
-        minY,
-        maxY
-      );
-
-      const currentPreviewTrait = propsRef.current.previewTrait;
-      const effectivePlayerTraits: readonly TraitId[] =
-        currentPreviewTrait && !currentPlayerTraits.includes(currentPreviewTrait)
-          ? [...currentPlayerTraits, currentPreviewTrait]
-          : currentPlayerTraits;
-
-      // Pass 3b2: Invasive Hyphae dark veins reaching into enemy hexes
-      drawInvasiveHyphaeThreads(
-        ctx,
-        currentHexes,
-        effectivePlayerTraits,
-        currentRivalTraits,
-        minX,
-        maxX,
-        minY,
-        maxY,
-        now,
-        disableAmbient,
-        currentPlayerMold,
-        currentRivalMold
-      );
-
-      // Pass 3b3: Apical Growth tips, Fairy Ring mushrooms, Citric Etch crust bubbles
+      // Pass 3: Citric Etch fizz on the crust
       drawTraitMapEffects(
         ctx,
         currentHexes,
@@ -1489,9 +1432,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         minY,
         maxY,
         now,
-        disableAmbient,
-        currentPlayerMold,
-        currentRivalMold
+        disableAmbient
       );
 
       // Pass 3c: Faint pulsing radius-1 Antibiotic Halo & brighter Antibiotic Surge rings
@@ -1749,95 +1690,37 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         );
       }
 
-      // Pass 7a: Claimable hexes — 30% dark hex border + crisp mold-tinted inset highlight (no harsh white box)
-      if (currentClaimable.size > 0) {
-        const brighter = propsRef.current.brighterClaimablePulse;
-        const pulse = disableAmbient
-          ? brighter
-            ? 0.82
-            : 0.55
-          : 0.5 +
-            0.5 *
-              Math.sin(
-                now * CONFIG.pulseSpeedRadPerMs * (brighter ? 1.45 : 1)
-              );
-        const playerColor = CONFIG.molds[currentPlayerMold].color;
-        const gridLineW = Math.max(1.0, 1.15 / cam.scale);
-
-        ctx.save();
-        ctx.lineJoin = 'round';
-
-        const insetRadius = size * 0.89;
-        for (const key of currentClaimable) {
-          const hex = currentHexes.get(key);
-          if (!hex) continue;
-          const pos = axialToPixel(hex.q, hex.r, size);
-          if (pos.x < minX || pos.x > maxX || pos.y < minY || pos.y > maxY) {
-            continue;
-          }
-
-          // 30% dark hex grid emphasis on actionable hexes
-          traceHexPath(ctx, pos.x, pos.y, size);
-          ctx.strokeStyle = 'rgba(18, 12, 8, 0.30)';
-          ctx.lineWidth = gridLineW;
-          ctx.stroke();
-
-          // Crisp subtle mold-tinted inset ring (brighter pulse during tutorial tip 3)
-          traceHexPath(ctx, pos.x, pos.y, insetRadius);
-          if (brighter) {
-            ctx.save();
-            ctx.globalAlpha = 0.16 + 0.16 * pulse;
-            ctx.fillStyle = playerColor;
-            ctx.fill();
-            ctx.restore();
-          }
-          ctx.save();
-          ctx.globalAlpha = brighter ? 0.68 + 0.32 * pulse : 0.28 + 0.32 * pulse;
-          ctx.strokeStyle = playerColor;
-          ctx.lineWidth = brighter
-            ? Math.max(2.0, 3.0 / cam.scale)
-            : Math.max(1.2, 1.8 / cam.scale);
-          ctx.stroke();
-          ctx.restore();
-        }
-        ctx.restore();
+      // Pass 7a: what you can do, and what can be done to you
+      const view: View = { minX, maxX, minY, maxY, scale: cam.scale };
+      const markPulse = disableAmbient
+        ? 0.6
+        : 0.5 + 0.5 * Math.sin(now * CONFIG.pulseSpeedRadPerMs);
+      const marks = propsRef.current.conquestMarks;
+      const scars = scarsRef.current;
+      const placingYeast = Boolean(currentSpreadYeastKeys && currentSpreadYeastKeys.size > 0);
+      if (currentClaimable.size > 0 && !placingYeast) {
+        drawClaimable(
+          ctx,
+          currentClaimable,
+          propsRef.current.affordable,
+          currentPlayerMold,
+          view,
+          markPulse,
+          Boolean(propsRef.current.brighterClaimablePulse)
+        );
       }
-
-      // Pass 7b: Conquerable enemy hexes — 30% dark border + crisp dashed mold-colour inset
-      if (currentConquerable.size > 0) {
-        const pulse = disableAmbient
-          ? 0.7
-          : 0.5 + 0.5 * Math.sin(now * CONFIG.pulseSpeedRadPerMs + 1.2);
-        const alpha = 0.5 + 0.42 * pulse;
-
-        ctx.save();
-        ctx.lineJoin = 'round';
-        const insetRadius = size * 0.86;
-        const gridLineW = Math.max(1.0, 1.15 / cam.scale);
-
-        for (const key of currentConquerable) {
-          const hex = currentHexes.get(key);
-          if (!hex) continue;
-          const pos = axialToPixel(hex.q, hex.r, size);
-          if (pos.x < minX || pos.x > maxX || pos.y < minY || pos.y > maxY) {
-            continue;
-          }
-
-          traceHexPath(ctx, pos.x, pos.y, size);
-          ctx.setLineDash([]);
-          ctx.globalAlpha = 1;
-          ctx.strokeStyle = 'rgba(18, 12, 8, 0.30)';
-          ctx.lineWidth = gridLineW;
-          ctx.stroke();
-
-          traceHexPath(ctx, pos.x, pos.y, insetRadius);
-          ctx.globalAlpha = alpha;
-          ctx.strokeStyle = CONFIG.molds[currentPlayerMold].textColor;
-          ctx.lineWidth = Math.max(1.6, 2.3 / cam.scale);
-          ctx.setLineDash([6, 4]);
-          ctx.stroke();
+      if (!currentIsGameOver) {
+        drawDanger(ctx, marks.danger, view, markPulse);
+        if (scars.old.size > 0 || scars.fresh.size > 0) {
+          drawLostScars(
+            ctx,
+            [...scars.old, ...scars.fresh].filter(
+              (k) => !marks.targets.some((m) => m.key === k && m.kind === 'take')
+            ),
+            view,
+            markPulse
+          );
         }
-        ctx.restore();
       }
 
       // Pass 7b1: Settling hexes — thin dashed ring in conqueror's mold color a little inside the hex edge
@@ -1971,66 +1854,20 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         ctx.restore();
       }
 
-      // Pass 7b1d: Small lock icon on locked unowned food hexes (Butter, Jam, Salt needing an enzyme)
-      if (currentLockedFoodKeys && currentLockedFoodKeys.size > 0) {
-        ctx.save();
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
-        const badgeR = size * 0.23;
-        const bodyW = size * 0.24;
-        const bodyH = size * 0.18;
-        const shackleR = size * 0.085;
-        for (const key of currentLockedFoodKeys) {
+      // Pass 7b1d: one quiet lock per patch of locked food, plus the selected hex
+      const lockSpotsNow = propsRef.current.lockSpots;
+      if (currentLockedFoodKeys && currentLockedFoodKeys.size > 0 && !isStrategicView) {
+        const drawLockAt = (key: string, strong: boolean) => {
           const hex = currentHexes.get(key);
-          if (!hex || hex.owner !== null) continue;
+          if (!hex || hex.owner !== null) return;
           const pos = axialToPixel(hex.q, hex.r, size);
-          if (pos.x < minX || pos.x > maxX || pos.y < minY || pos.y > maxY) {
-            continue;
-          }
-          const cx = pos.x;
-          const cy = pos.y + size * 0.04;
-
-          // Subtle dark circular badge so the lock stays crisp over light Butter / Salt / Jam
-          ctx.beginPath();
-          ctx.arc(cx, cy - size * 0.02, badgeR, 0, Math.PI * 2);
-          ctx.fillStyle = 'rgba(11, 13, 18, 0.56)';
-          ctx.fill();
-          ctx.strokeStyle = 'rgba(248, 250, 252, 0.24)';
-          ctx.lineWidth = Math.max(0.9, 1.1 / cam.scale);
-          ctx.stroke();
-
-          // Lock shackle
-          ctx.beginPath();
-          ctx.arc(cx, cy - bodyH * 0.48, shackleR, Math.PI, 0, false);
-          ctx.strokeStyle = 'rgba(241, 245, 249, 0.88)';
-          ctx.lineWidth = Math.max(1.25, size * 0.055);
-          ctx.stroke();
-
-          // Lock body
-          const bx = cx - bodyW / 2;
-          const by = cy - bodyH * 0.42;
-          const cr = size * 0.04;
-          ctx.beginPath();
-          ctx.moveTo(bx + cr, by);
-          ctx.lineTo(bx + bodyW - cr, by);
-          ctx.quadraticCurveTo(bx + bodyW, by, bx + bodyW, by + cr);
-          ctx.lineTo(bx + bodyW, by + bodyH - cr);
-          ctx.quadraticCurveTo(bx + bodyW, by + bodyH, bx + bodyW - cr, by + bodyH);
-          ctx.lineTo(bx + cr, by + bodyH);
-          ctx.quadraticCurveTo(bx, by + bodyH, bx, by + bodyH - cr);
-          ctx.lineTo(bx, by + cr);
-          ctx.quadraticCurveTo(bx, by, bx + cr, by);
-          ctx.closePath();
-          ctx.fillStyle = 'rgba(241, 245, 249, 0.88)';
-          ctx.fill();
-
-          // Tiny keyhole dot
-          ctx.beginPath();
-          ctx.arc(cx, by + bodyH * 0.5, size * 0.028, 0, Math.PI * 2);
-          ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
-          ctx.fill();
+          if (pos.x < minX || pos.x > maxX || pos.y < minY || pos.y > maxY) return;
+          drawLock(ctx, pos.x, pos.y, strong);
+        };
+        for (const key of lockSpotsNow) if (key !== currentSelected) drawLockAt(key, false);
+        if (currentSelected && currentLockedFoodKeys.has(currentSelected)) {
+          drawLockAt(currentSelected, true);
         }
-        ctx.restore();
       }
 
       // Pass 7b2: Soft amber highlight on distance-2 hexes that add Attacker Pressure
@@ -2101,63 +1938,22 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         ctx.font = `800 ${Math.round(size * 0.26)}px ui-sans-serif, system-ui, -apple-system, sans-serif`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        const hatchSpacing = Math.max(6, size * 0.22);
 
         for (const hex of colonyHexList) {
           if (hex.owner === null) continue;
           const enemyTraits =
             hex.owner === 'player' ? currentRivalTraits : effectivePlayerTraits;
-          const leechStacks = getEnemyLeechStackCount(
-            currentYeastCells,
-            hex.owner,
-            hex,
-            enemyTraits
-          );
           const dryStacks = getEnemyDryStackCount(
             currentYeastCells,
             hex.owner,
             hex,
             enemyTraits
           );
-          if (leechStacks === 0 && dryStacks === 0) continue;
+          if (dryStacks === 0) continue;
 
           const pos = axialToPixel(hex.q, hex.r, size);
           if (pos.x < minX || pos.x > maxX || pos.y < minY || pos.y > maxY) {
             continue;
-          }
-
-          if (leechStacks > 0) {
-            // Thin diagonal red hatch clipped to the affected hex
-            ctx.save();
-            traceHexPath(ctx, pos.x, pos.y, size * 0.96);
-            ctx.clip();
-            ctx.fillStyle = 'rgba(239, 68, 68, 0.09)';
-            ctx.fill();
-            ctx.strokeStyle = 'rgba(239, 68, 68, 0.42)';
-            ctx.lineWidth = Math.max(0.9, 1.15 / cam.scale);
-            ctx.beginPath();
-            for (let d = -size * 1.8; d <= size * 1.8; d += hatchSpacing) {
-              ctx.moveTo(pos.x + d - size, pos.y - size);
-              ctx.lineTo(pos.x + d + size, pos.y + size);
-            }
-            ctx.stroke();
-            ctx.restore();
-
-            // Crisp "½" badge on each leeched hex
-            const bx = pos.x + size * 0.42;
-            const by = pos.y - size * 0.42;
-            const br = size * 0.21;
-
-            ctx.fillStyle = 'rgba(14, 12, 16, 0.92)';
-            ctx.strokeStyle = CONFIG.colors.yeastLeechRing;
-            ctx.lineWidth = Math.max(1.1, 1.4 / cam.scale);
-            ctx.beginPath();
-            ctx.arc(bx, by, br, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.stroke();
-
-            ctx.fillStyle = '#fca5a5';
-            ctx.fillText('½', bx, by + 0.5);
           }
 
           if (dryStacks > 0) {
@@ -2189,27 +1985,11 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
             ctx.restore();
           }
 
-          // 1-4 small stacking dots on the affected hex (red = Leech, sky-blue = Dry)
           const dotR = Math.max(2.6, size * 0.074);
           const dotStep = dotR * 2.35;
-          if (leechStacks > 0) {
-            const startX = pos.x - size * 0.46;
-            const dotY = pos.y - size * 0.44;
-            for (let i = 0; i < leechStacks; i++) {
-              const dx = startX + i * dotStep;
-              ctx.fillStyle = 'rgba(11, 13, 18, 0.9)';
-              ctx.beginPath();
-              ctx.arc(dx, dotY, dotR + 1.1, 0, Math.PI * 2);
-              ctx.fill();
-              ctx.fillStyle = '#f87171';
-              ctx.beginPath();
-              ctx.arc(dx, dotY, dotR, 0, Math.PI * 2);
-              ctx.fill();
-            }
-          }
           if (dryStacks > 0) {
             const startX = pos.x - size * 0.46;
-            const dotY = leechStacks > 0 ? pos.y - size * 0.24 : pos.y - size * 0.44;
+            const dotY = pos.y - size * 0.44;
             for (let i = 0; i < dryStacks; i++) {
               const dx = startX + i * dotStep;
               ctx.fillStyle = 'rgba(11, 13, 18, 0.9)';
@@ -2230,11 +2010,11 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       const currentPreviewHighlights = propsRef.current.previewHighlightKeys;
       const currentPreviewDeltas = propsRef.current.previewSupportDeltas;
       if (
-        currentPreviewTrait &&
+        previewed &&
         ((currentPreviewHighlights && currentPreviewHighlights.size > 0) ||
           (currentPreviewDeltas && currentPreviewDeltas.size > 0))
       ) {
-        const pathColor = TRAIT_PATHS[CONFIG.traits[currentPreviewTrait].path].color;
+        const pathColor = TRAIT_PATHS[CONFIG.traits[previewed].path].color;
         const pulse = disableAmbient
           ? 0.8
           : 0.58 + 0.42 * Math.sin(now * 0.0055);
@@ -2290,59 +2070,16 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         ctx.restore();
       }
 
-      // Pass 7e: Conquest support badge ("2/3") on every enemy hex touching player's colony
-      if (currentConquestBadges && currentConquestBadges.size > 0 && !currentIsGameOver) {
-        ctx.save();
-        const fontSize = Math.max(10, Math.round(size * 0.25));
-        ctx.font = `800 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-
-        for (const [key, badge] of currentConquestBadges.entries()) {
-          const hex = currentHexes.get(key);
-          if (!hex) continue;
-          const pos = axialToPixel(hex.q, hex.r, size);
-          if (pos.x < minX || pos.x > maxX || pos.y < minY || pos.y > maxY) {
-            continue;
-          }
-
-          const label = `${badge.support}/${badge.needed}`;
-          const textW = ctx.measureText(label).width;
-          const padX = Math.max(4, size * 0.12);
-          const pillW = Math.max(size * 0.56, textW + padX * 2);
-          const pillH = Math.max(14, size * 0.34);
-          const pillR = pillH * 0.46;
-          const cx = pos.x;
-          const cy = pos.y + size * 0.48;
-          const left = cx - pillW * 0.5;
-          const top = cy - pillH * 0.5;
-
-          ctx.fillStyle = badge.conquerable
-            ? 'rgba(6, 95, 70, 0.95)'
-            : 'rgba(13, 18, 29, 0.9)';
-          ctx.strokeStyle = badge.conquerable
-            ? '#34d399'
-            : 'rgba(203, 213, 225, 0.45)';
-          ctx.lineWidth = Math.max(1.1, 1.4 / cam.scale);
-
-          ctx.beginPath();
-          ctx.moveTo(left + pillR, top);
-          ctx.lineTo(left + pillW - pillR, top);
-          ctx.quadraticCurveTo(left + pillW, top, left + pillW, top + pillR);
-          ctx.lineTo(left + pillW, top + pillH - pillR);
-          ctx.quadraticCurveTo(left + pillW, top + pillH, left + pillW - pillR, top + pillH);
-          ctx.lineTo(left + pillR, top + pillH);
-          ctx.quadraticCurveTo(left, top + pillH, left, top + pillH - pillR);
-          ctx.lineTo(left, top + pillR);
-          ctx.quadraticCurveTo(left, top, left + pillR, top);
-          ctx.closePath();
-          ctx.fill();
-          ctx.stroke();
-
-          ctx.fillStyle = badge.conquerable ? '#ecfdf5' : '#e2e8f0';
-          ctx.fillText(label, cx, cy + 0.5);
-        }
-        ctx.restore();
+      // Pass 7e: conquest marks on the front line
+      if (!currentIsGameOver && !placingYeast) {
+        drawConquestTargets(
+          ctx,
+          marks.targets,
+          currentPlayerMold,
+          new Set([...scars.old, ...scars.fresh]),
+          view,
+          markPulse
+        );
       }
 
       // Pass 8a: Hover cue on desktop pointer — crisp glow on claimable/conquerable hexes
@@ -2518,6 +2255,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         }
       }
 
+      fxRef.current?.draw(ctx, now, view);
+
       ctx.restore();
 
       // --- Screen-Space Dark Vignette framing the viewport (cached offscreen; rebuilt only on resize) ---
@@ -2535,7 +2274,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       // - completely stopped when tab is hidden, game is over, or Reduce effects is on
       const hasActiveTimedAnim =
         panAnimRef.current !== null ||
-        transitions.size > 0 ||
+        moldMoving ||
+        Boolean(fxRef.current?.active) ||
         moveAnimsRef.current.size > 0 ||
         flashAnimsRef.current.length > 0 ||
         evolutionPulsesRef.current.length > 0 ||
@@ -2577,8 +2317,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       canvas.removeEventListener('contextlost', handleContextLost);
       canvas.removeEventListener('contextrestored', handleContextRestored);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      releaseCanvas(moldCanvasRef.current);
-      moldCanvasRef.current = null;
+      moldLayerRef.current?.release();
+      moldRebuildRef.current = true;
       releaseCanvas(vignetteCanvasRef.current);
       vignetteCanvasRef.current = null;
     };
