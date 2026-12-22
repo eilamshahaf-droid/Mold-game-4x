@@ -293,6 +293,9 @@ export const HexCard: React.FC<HexCardProps> = ({
   if (mine && isHexDamagedBy(gameState, hex, 'rival')) {
     chips.push(<Chip key="cracked" glyph="cracked" text="One more hit and it falls" tone="danger" />);
   }
+  if (theirs && hex.isCapital && CONFIG.capitalConquestCostMult > 1 && gameState.hexes.size >= 120) {
+    chips.push(<Chip key="prize" glyph="capital" text={`The prize: ×${CONFIG.capitalConquestCostMult} price`} />);
+  }
   if (theirs) {
     if (isHexSettlingAgainst(gameState, hex, 'player')) {
       chips.push(<Chip key="settling" glyph="settling" text="Just taken" />);

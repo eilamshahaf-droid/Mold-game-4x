@@ -658,6 +658,10 @@ export const CONFIG = {
   wornHexStep: 0.5,
   wornHexWindow: 3,
   baseConquestMargin: 1,
+  /** A Capital holds this much harder than any other hex, so it falls to a siege and not to a sprint. */
+  capitalConquestMargin: 1,
+  /** Taking a Capital wins the game, so it is a purchase to save up for. */
+  capitalConquestCostMult: 3,
   settlingExtraSupport: 2,
   /** How many of the loser's own turns a freshly taken hex stays Settling. */
   settlingTurns: 3,
@@ -2875,7 +2879,10 @@ export function getConquestCostForHex(
       ? state.playerConquestsThisTurn
       : state.rival.conquestsThisTurn;
   const extraMult = Math.pow(CONFIG.extraConquestCostMultiplier, usedThisTurn);
-  return Math.max(1, Math.round(baseCost * identityMult * wornMult * extraMult));
+  const capitalMult =
+    hex.isCapital && state.hexes.size >= 120 ? CONFIG.capitalConquestCostMult : 1;
+  return Math.max(1, Math.round(
+    capitalMult * baseCost * identityMult * wornMult * extraMult));
 }
 
 export function getMaxConquestsPerTurn(
@@ -3263,13 +3270,25 @@ export function getPressureTargetKeysFromHex(
   return result;
 }
 
+/** Extra strength of a Capital. The tiny tutorial dish keeps its Capital soft. */
+export function getCapitalWalls(
+  state: Pick<GameState, 'hexes'>,
+  hex: Pick<HexTile, 'isCapital'> | undefined
+): number {
+  return hex?.isCapital && state.hexes.size >= 120
+    ? CONFIG.capitalConquestMargin
+    : 0;
+}
+
 export function getRequiredConquestMarginForHex(
   state: Pick<GameState, 'hexes' | 'playerTraits' | 'rival' | 'yeastCells'>,
   attacker: ColonyId,
   defender: ColonyId,
   coord: AxialCoord
 ): number {
-  const base = getRequiredConquestMargin(state, defender);
+  const base =
+    getRequiredConquestMargin(state, defender) +
+    getCapitalWalls(state, state.hexes.get(hexKey(coord.q, coord.r)));
   const attackerTraits = getColonyTraits(state, attacker);
   const leechCount = countAdjacentColonyYeastByStrain(
     state.yeastCells,
@@ -3492,7 +3511,8 @@ export function getConquestBreakdown(
   const maxConquests = getMaxConquestsPerTurn(state, attacker);
   const currentSugar =
     attacker === 'player' ? state.resources.sugar : state.rival.resources.sugar;
-  const baseMargin = getRequiredConquestMargin(state, defender);
+  const baseMargin =
+    getRequiredConquestMargin(state, defender) + getCapitalWalls(state, state.hexes.get(key));
   const overextendDiscount = isStateColonyOverextended(state, defender) ? 1 : 0;
   const baseNeeded = baseMargin - overextendDiscount;
 
@@ -3723,7 +3743,9 @@ export function getConquestReadout(
   if (touchesTarget) {
     add(needReasons, 'Enemy hexes', bd.defenderNeighbors);
     add(needReasons, 'Base', CONFIG.baseConquestMargin);
-    add(needReasons, 'Melanin Wall', bd.baseMargin - CONFIG.baseConquestMargin);
+    const walls = getCapitalWalls(state, state.hexes.get(key));
+    add(needReasons, 'Capital', walls);
+    add(needReasons, 'Melanin Wall', bd.baseMargin - walls - CONFIG.baseConquestMargin);
     add(needReasons, 'Settling', bd.settlingExtra);
   }
   const sum = (list: ConquestReason[]) => list.reduce((n, r) => n + r.amount, 0);
