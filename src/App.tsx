@@ -5110,6 +5110,7 @@ export default function App() {
   return (
     <div className="relative h-dvh w-screen overflow-hidden bg-[#0b0d12] font-sans text-slate-100">
       <HexCanvas
+        gameState={gameState}
         hexes={gameState.hexes}
         nests={gameState.nests}
         swarms={gameState.swarms}
