@@ -109,6 +109,29 @@ import {
   formatTouchVerb,
 } from './GuidedTutorial';
 import { EndTurnNudgeModal, WinConditionsModal } from './EndTurnNudgeModal';
+import { TopBar, RaceBar, StretchedChip } from './TopBar';
+import { HexCard } from './HexCard';
+import { ActionBar, YeastHint } from './ActionBar';
+import { EndScreen, HistoryPoint } from './EndScreen';
+import { BoardMarks, NoticeBanner, ReportStrip } from './TurnEvents';
+import {
+  BoardMark,
+  TurnNotice,
+  TurnReport,
+  buildTurnReport,
+  makeRivalNearGoalNotice,
+} from './turnReport';
+import {
+  EvolutionItem,
+  hasUsefulMoves,
+  readConquest,
+  readEvolveReadiness,
+  readMoisture,
+  readPlayerNet,
+  yeastStrainForHex,
+} from './readouts';
+import { isSoundEnabled, playSound, setSoundEnabled } from './sound';
+import { Amount } from './icons';
 import { GeneratedMap, generateMap, generateRandomSeed } from './mapgen';
 
 const LazyFieldGuide = React.lazy(() =>
@@ -153,6 +176,7 @@ import {
   MOLD_ORDER,
   MUTATION_PATH_ORDER,
   MapTypeId,
+  MoldDefinition,
   MoldId,
   MutationPath,
   TraitId,
@@ -256,7 +280,6 @@ interface RivalAlertItem {
   text: string;
   coord: AxialCoord | null;
   key: string | null;
-  isSummary?: boolean;
 }
 
 interface EventLogEntry {
@@ -268,8 +291,11 @@ interface EventLogEntry {
   key?: string | null;
 }
 
-const RIVAL_ALERT_DURATION_MS = 3000;
-const MAX_RIVAL_ALERT_BANNERS = 4;
+const NOTICE_MS = 3000;
+const LOSS_NOTICE_MS = 5500;
+const MAX_NOTICES = 3;
+const NO_MARKS: readonly BoardMark[] = [];
+const FLASH_MS = 2600;
 const EMPTY_KEY_SET = new Set<string>();
 
 let nextAlertSeq = 1;
@@ -575,6 +601,15 @@ function findBestBuildableCoord(state: GameState): AxialCoord | null {
   return preferred ?? fallback;
 }
 
+/** The match wears the player's mold: every accent in index.css reads these variables. */
+function moldVars(def: MoldDefinition): React.CSSProperties {
+  return {
+    '--mold': def.color,
+    '--mold-ink': def.contrastText,
+    '--mold-text': def.textColor,
+  } as React.CSSProperties;
+}
+
 function detectIsTouchDevice(): boolean {
   if (typeof window === 'undefined') return false;
   const maxTouch = typeof navigator !== 'undefined' ? navigator.maxTouchPoints : 0;
@@ -849,19 +884,25 @@ export default function App() {
   >(undefined);
   const [showFeedback, setShowFeedback] = useState<boolean>(false);
   const [logHistory, setLogHistory] = useState<EventLogEntry[]>([]);
-  const [showLogHistory, setShowLogHistory] = useState<boolean>(false);
   const [showEvolve, setShowEvolve] = useState<boolean>(false);
   const [previewTrait, setPreviewTrait] = useState<TraitId | null>(null);
   const [showSaves, setShowSaves] = useState<boolean>(false);
   const [savesVersion, setSavesVersion] = useState<number>(0);
   const [isRivalTurn, setIsRivalTurn] = useState<boolean>(false);
   const [showMatchBanner, setShowMatchBanner] = useState<boolean>(false);
-  const [rivalAlertQueue, setRivalAlertQueue] = useState<RivalAlertItem[]>([]);
+  const [notices, setNotices] = useState<TurnNotice[]>([]);
+  const [turnReport, setTurnReport] = useState<TurnReport | null>(null);
+  const [boardMarks, setBoardMarks] = useState<readonly BoardMark[]>(NO_MARKS);
+  const [bruiseToken, setBruiseToken] = useState<number>(0);
+  const [flashText, setFlashText] = useState<string | null>(null);
+  const [history, setHistory] = useState<HistoryPoint[]>([]);
+  const [soundOn, setSoundOn] = useState<boolean>(() => isSoundEnabled());
+  const [showTestPanel, setShowTestPanel] = useState<boolean>(false);
+  const [evolveItem, setEvolveItem] = useState<EvolutionItem | null>(null);
   const [alertPulse, setAlertPulse] = useState<AlertPulseTarget | null>(null);
   const [spreadYeastMode, setSpreadYeastMode] = useState<boolean>(false);
-  const [selectedYeastStrain, setSelectedYeastStrain] =
-    useState<YeastStrain>('leech');
   const endTurnNudgeDismissedKeyRef = useRef<string | null>(null);
+  const flashTimerRef = useRef<number | null>(null);
   const [showGameLog, setShowGameLog] = useState<boolean>(false);
   const [gameLogEntries, setGameLogEntries] = useState<GameLogEntry[]>([]);
   const [gameLogCopied, setGameLogCopied] = useState<boolean>(false);
@@ -940,6 +981,24 @@ export default function App() {
     const onResize = () => setIsWideScreen(window.innerWidth >= 768);
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  /** A few words over the action bar for results the board alone does not explain. */
+  const flash = useCallback((text: string | null) => {
+    if (!text) return;
+    if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
+    setFlashText(text);
+    flashTimerRef.current = window.setTimeout(() => {
+      setFlashText(null);
+      flashTimerRef.current = null;
+    }, FLASH_MS);
+  }, []);
+
+  const clearTurnReport = useCallback(() => {
+    setNotices([]);
+    setTurnReport(null);
+    setBoardMarks(NO_MARKS);
+    setFlashText(null);
   }, []);
 
   const showGuidedToastMessage = useCallback((text: string) => {
@@ -1137,6 +1196,12 @@ export default function App() {
     persistReduceEffects(enabled);
   }, []);
 
+  const handleToggleSound = useCallback((enabled: boolean) => {
+    setSoundOn(enabled);
+    setSoundEnabled(enabled);
+    if (enabled) playSound('claim');
+  }, []);
+
   const handleSelectMapType = useCallback((nextMapType: MapTypeId) => {
     setSelectedMapType(nextMapType);
     setPreparedMap((prev) => {
@@ -1204,15 +1269,16 @@ export default function App() {
     });
   }, [screen, gameState.turn, gameState.lastEvent]);
 
-  // Cycle queued rival alert banners every 3 seconds
-  const activeRivalAlert = rivalAlertQueue.length > 0 ? rivalAlertQueue[0] : null;
+  // Notices show one at a time and leave by themselves; losses stay longest
+  const activeNotice = notices.length > 0 ? notices[0] : null;
   useEffect(() => {
-    if (!activeRivalAlert) return;
-    const tid = window.setTimeout(() => {
-      setRivalAlertQueue((prev) => prev.slice(1));
-    }, RIVAL_ALERT_DURATION_MS);
+    if (!activeNotice) return;
+    const tid = window.setTimeout(
+      () => setNotices((prev) => prev.slice(1)),
+      activeNotice.tone === 'loss' ? LOSS_NOTICE_MS : NOTICE_MS
+    );
     return () => window.clearTimeout(tid);
-  }, [activeRivalAlert]);
+  }, [activeNotice]);
 
   // Refs for tutorial tip pointers and map projection
   const projectCoordRef = useRef<CoordProjector | null>(null);
@@ -1635,7 +1701,7 @@ export default function App() {
     lastFocusedTipRef.current = null;
     lastRecordedLogKeyRef.current = '';
     rivalCloseToDomAlertedRef.current = false;
-    setRivalAlertQueue([]);
+    clearTurnReport();
     setAlertPulse(null);
     setHappyBurst(null);
     setGuidedToast(null);
@@ -1643,7 +1709,7 @@ export default function App() {
     setSpreadYeastMode(false);
     setShowGameLog(false);
     setLogHistory([]);
-    setShowLogHistory(false);
+    setHistory([]);
     setShowFeedback(false);
     setSeedDraft(String(nextSeed));
     setSelectedKey(null);
@@ -1701,7 +1767,7 @@ export default function App() {
     cancelRivalPlayback();
     clearMatchBannerTimer();
     setShowMatchBanner(false);
-    setRivalAlertQueue([]);
+    clearTurnReport();
     setAlertPulse(null);
     setHappyBurst(null);
     setGuidedStep(null);
@@ -1712,7 +1778,6 @@ export default function App() {
     setShowWinConditions(false);
     setSpreadYeastMode(false);
     setShowGameLog(false);
-    setShowLogHistory(false);
     setShowEvolve(false);
     setShowSaves(false);
     setShowFeedback(false);
@@ -1774,7 +1839,7 @@ export default function App() {
       cancelRivalPlayback();
       clearMatchBannerTimer();
       setShowMatchBanner(false);
-      setRivalAlertQueue([]);
+      clearTurnReport();
       setAlertPulse(null);
       setHappyBurst(null);
       setGuidedToast(null);
@@ -1784,8 +1849,7 @@ export default function App() {
       setShowWinConditions(false);
       setSpreadYeastMode(false);
       setShowGameLog(false);
-      setShowLogHistory(false);
-      setShowEvolve(false);
+        setShowEvolve(false);
       setShowSaves(false);
       setShowFeedback(false);
       lastRecordedLogKeyRef.current = '';
@@ -1805,6 +1869,7 @@ export default function App() {
       turnActionsRef.current = createEmptyPlayerTurnActions();
       turnPlayerBacteriaRef.current = createEmptyBacteriaEvents();
       setLogHistory([]);
+      setHistory([]);
       setGameState({ ...loaded, lastEvent: `Loaded: ${label}` });
       setSeedDraft(String(loaded.seed));
       setSelectedKey(null);
@@ -1954,8 +2019,6 @@ export default function App() {
     () => canFerment(gameState),
     [gameState]
   );
-  const activeYeastStrain: YeastStrain =
-    selectedYeastStrain === 'biofilm' ? 'biofilm' : 'leech';
   const playerOverextended = useMemo(
     () => isColonyOverextended(gameState.hexes, 'player'),
     [gameState.hexes]
@@ -2255,12 +2318,14 @@ export default function App() {
     if (gameState.isGameOver) return map;
     for (const hex of gameState.hexes.values()) {
       if (hex.owner !== 'rival') continue;
-      const bd = getConquestBreakdown(gameState, 'player', hex.key);
-      if (!bd || !bd.touching) continue;
+      if (!isAdjacentToColony(gameState.hexes, hex, 'player')) continue;
+      const readout = readConquest(gameState, hex.key);
+      if (!readout) continue;
       map.set(hex.key, {
-        support: bd.support,
-        needed: bd.needed,
-        conquerable: bd.canConquerWithSugar,
+        support: readout.push,
+        needed: readout.need,
+        conquerable:
+          readout.canConquer && gameState.resources.sugar >= readout.cost,
       });
     }
     return map;
@@ -2340,8 +2405,11 @@ export default function App() {
         : getSpreadableYeastHexKeys(gameState, 'biofilm'),
     [gameState, isRivalTurn]
   );
-  const spreadableYeastKeys =
-    activeYeastStrain === 'biofilm' ? spreadableBiofilmKeys : spreadableLeechKeys;
+  // Both sides of the border light up at once: the hex you tap decides the strain
+  const spreadableYeastKeys = useMemo(
+    () => new Set([...spreadableLeechKeys, ...spreadableBiofilmKeys]),
+    [spreadableLeechKeys, spreadableBiofilmKeys]
+  );
   const hasAnySpreadableYeast =
     spreadableLeechKeys.size > 0 || spreadableBiofilmKeys.size > 0;
 
@@ -2520,11 +2588,10 @@ export default function App() {
     abandonActiveGameIfUnfinished();
     cancelRivalPlayback();
     setShowEvolve(false);
-    setRivalAlertQueue([]);
+    clearTurnReport();
     setAlertPulse(null);
     setSpreadYeastMode(false);
     setShowGameLog(false);
-    setShowLogHistory(false);
     rivalCloseToDomAlertedRef.current = false;
     lastRecordedLogKeyRef.current = '';
     setLogHistory([]);
@@ -2581,12 +2648,11 @@ export default function App() {
       abandonActiveGameIfUnfinished();
       cancelRivalPlayback();
       setShowEvolve(false);
-      setRivalAlertQueue([]);
+      clearTurnReport();
       setAlertPulse(null);
       setSpreadYeastMode(false);
       setShowGameLog(false);
-      setShowLogHistory(false);
-      rivalCloseToDomAlertedRef.current = false;
+        rivalCloseToDomAlertedRef.current = false;
       lastRecordedLogKeyRef.current = '';
       setLogHistory([]);
       const nextState = startMatchWithOptions(
@@ -2676,6 +2742,7 @@ export default function App() {
       sporeCost: 0,
     });
     setGameState(next);
+    playSound('claim');
     setNudgeHighlightActive(false);
 
     // Interactive guided tutorial progression on claim
@@ -2776,6 +2843,7 @@ export default function App() {
       sporeCost: 0,
     });
     setGameState(next);
+    playSound('conquer');
   }, [
     selectedKey,
     isRivalTurn,
@@ -2823,6 +2891,7 @@ export default function App() {
         sporeCost: 0,
       });
       setGameState(next);
+      playSound('build');
 
       if (step === 4) {
         const moldColor = CONFIG.molds[next.playerMold].color;
@@ -2909,12 +2978,15 @@ export default function App() {
       sporeCost: 0,
     });
     setGameState(next);
+    playSound('hit');
+    if (next.resources.spores > current.resources.spores) flash(next.lastEvent);
   }, [
     selectedKey,
     isRivalTurn,
     recordPlayerAction,
     notePlayerActivity,
     triggerGuidedWrongTap,
+    flash,
   ]);
 
   const handleToggleSpreadYeast = useCallback(() => {
@@ -2927,14 +2999,6 @@ export default function App() {
     setSpreadYeastMode((prev) => {
       const next = !prev;
       if (next) {
-        const cur = gameStateRef.current;
-        const leechValid = getSpreadableYeastHexKeys(cur, 'leech').size > 0;
-        const biofilmValid = getSpreadableYeastHexKeys(cur, 'biofilm').size > 0;
-        if (selectedYeastStrain === 'biofilm' && !biofilmValid && leechValid) {
-          setSelectedYeastStrain('leech');
-        } else if (selectedYeastStrain !== 'biofilm' && !leechValid && biofilmValid) {
-          setSelectedYeastStrain('biofilm');
-        }
         setSelectedKey(null);
         setShowEvolve(false);
         setTutorial((t) =>
@@ -2945,7 +3009,7 @@ export default function App() {
       }
       return next;
     });
-  }, [isRivalTurn, notePlayerActivity, triggerGuidedWrongTap, selectedYeastStrain]);
+  }, [isRivalTurn, notePlayerActivity, triggerGuidedWrongTap]);
 
   const handleKillSelectedYeast = useCallback(() => {
     if (!selectedKey || isRivalTurn || gameStateRef.current.isGameOver) return;
@@ -2980,6 +3044,7 @@ export default function App() {
       sporeCost: 0,
     });
     setGameState(next);
+    playSound('hit');
   }, [
     selectedKey,
     isRivalTurn,
@@ -3020,7 +3085,8 @@ export default function App() {
       if (spreadYeastMode) {
         if (key !== null && !isRivalTurn && spreadableYeastKeys.has(key)) {
           const current = gameStateRef.current;
-          const next = spreadYeast(current, key, activeYeastStrain);
+          const strain: YeastStrain = yeastStrainForHex(current.hexes.get(key)!);
+          const next = spreadYeast(current, key, strain);
           if (next !== current) {
             turnActionsRef.current.yeastSpread += 1;
             const msSinceTurnStart = Math.max(
@@ -3039,12 +3105,13 @@ export default function App() {
               turn: current.turn,
               type: 'yeast',
               key,
-              detail: activeYeastStrain,
+              detail: strain,
               sugarCost: CONFIG.yeastSpreadCost,
               moistureCost: 0,
               sporeCost: 0,
             });
             setGameState(next);
+            playSound('yeast');
             setSpreadYeastMode(false);
             setSelectedKey(null);
             setTutorial((prev) =>
@@ -3088,11 +3155,11 @@ export default function App() {
           }
         }
       }
-      setSelectedKey(key);
+      // Tapping the open hex again closes its card
+      setSelectedKey((prev) => (prev === key ? null : key));
     },
     [
       spreadYeastMode,
-      activeYeastStrain,
       isRivalTurn,
       spreadableYeastKeys,
       affordableClaimableKeys,
@@ -3102,25 +3169,25 @@ export default function App() {
     ]
   );
 
-  const handleTapRivalAlert = useCallback(
-    (alert: RivalAlertItem) => {
+  const handleVisitMark = useCallback(
+    (mark: BoardMark) => {
       if (guidedStepRef.current !== null) {
         triggerGuidedWrongTap();
         return;
       }
-      if (alert.isSummary) {
-        setShowLogHistory(true);
-        return;
-      }
-      if (!alert.coord || !alert.key) return;
-      const rivalColor = CONFIG.molds[gameStateRef.current.rival.mold].color;
+      setSelectedKey(null);
       setFocusTarget((prev) => ({
-        coord: { q: alert.coord!.q, r: alert.coord!.r },
+        coord: { ...mark.coord },
         token: (prev?.token ?? 0) + 1,
       }));
       setAlertPulse((prev) => ({
-        key: alert.key!,
-        color: rivalColor,
+        key: mark.key,
+        color:
+          mark.tone === 'loss'
+            ? '#ff5647'
+            : mark.tone === 'threat'
+              ? '#ffc163'
+              : CONFIG.molds[gameStateRef.current.rival.mold].color,
         token: (prev?.token ?? 0) + 1,
       }));
     },
@@ -3163,6 +3230,7 @@ export default function App() {
         sporeCost: Math.max(0, current.resources.spores - next.resources.spores),
       });
       setGameState(next);
+      playSound('evolve');
     },
     [isRivalTurn, recordPlayerAction, notePlayerActivity, triggerGuidedWrongTap]
   );
@@ -3199,6 +3267,7 @@ export default function App() {
         sporeCost: Math.max(0, current.resources.spores - next.resources.spores),
       });
       setGameState(next);
+      playSound('evolve');
     },
     [isRivalTurn, recordPlayerAction, notePlayerActivity, triggerGuidedWrongTap]
   );
@@ -3235,6 +3304,7 @@ export default function App() {
         sporeCost: Math.max(0, current.resources.spores - next.resources.spores),
       });
       setGameState(next);
+      playSound('evolve');
     },
     [isRivalTurn, recordPlayerAction, notePlayerActivity, triggerGuidedWrongTap]
   );
@@ -3270,6 +3340,7 @@ export default function App() {
       sporeCost: 0,
     });
     setGameState(next);
+    playSound('evolve');
   }, [isRivalTurn, recordPlayerAction, notePlayerActivity, triggerGuidedWrongTap]);
 
   const executeEndTurn = useCallback(() => {
@@ -3304,6 +3375,8 @@ export default function App() {
     turnPlayerBacteriaRef.current = createEmptyBacteriaEvents();
 
     cancelRivalPlayback();
+    clearTurnReport();
+    playSound('endTurn');
     setShowEvolve(false);
     setSpreadYeastMode(false);
     setNudgeHighlightActive(false);
@@ -3409,21 +3482,6 @@ export default function App() {
         : finalRivalState.turn + 1;
 
       if (rivalAlerts.length > 0) {
-        const bannerItems: RivalAlertItem[] =
-          rivalAlerts.length <= MAX_RIVAL_ALERT_BANNERS
-            ? rivalAlerts
-            : [
-                ...rivalAlerts.slice(0, MAX_RIVAL_ALERT_BANNERS),
-                {
-                  id: nextAlertSeq++,
-                  text: `+${rivalAlerts.length - MAX_RIVAL_ALERT_BANNERS} more`,
-                  coord: null,
-                  key: null,
-                  isSummary: true,
-                },
-              ];
-        setRivalAlertQueue(bannerItems);
-
         const alertLogEntries: EventLogEntry[] = rivalAlerts.map((a) => ({
           id: nextLogSeq++,
           turn: logTurn,
@@ -3440,6 +3498,20 @@ export default function App() {
           finalRivalState,
           tutorialSafetyActive ? { forbidNestSpawn: true } : undefined
         );
+        const report = buildTurnReport(current, finished);
+        setTurnReport(report);
+        setNotices(
+          [
+            ...report.notices.filter((n) => n.tone === 'loss'),
+            ...(triggeredCloseToDom ? [makeRivalNearGoalNotice(finished)] : []),
+            ...report.notices.filter((n) => n.tone !== 'loss'),
+          ].slice(0, MAX_NOTICES)
+        );
+        setBoardMarks([...report.lost.map((l) => l.mark), ...report.threats]);
+        if (report.lost.length > 0 && !finished.isGameOver) {
+          setBruiseToken((n) => n + 1);
+          playSound('loss');
+        }
         const phaseBacteria = extractBacteriaPhaseEvents(
           finalRivalState,
           finished
@@ -3578,6 +3650,7 @@ export default function App() {
     notePlayerActivity,
     syncPlaytestAndRefresh,
     triggerSugarFlight,
+    clearTurnReport,
   ]);
 
   const handleEndTurn = useCallback(() => {
@@ -3836,7 +3909,7 @@ export default function App() {
 
   const handleSkipTurns = useCallback(() => {
     cancelRivalPlayback();
-    setRivalAlertQueue([]);
+    clearTurnReport();
     setSpreadYeastMode(false);
     setGameState((prev) => advanceTurnsInstant(prev, CONFIG.debugSkipTurns));
   }, [cancelRivalPlayback]);
@@ -3854,272 +3927,43 @@ export default function App() {
   const playerMoldDef = getMoldDefinition(gameState.playerMold);
   const rivalMoldDef = getMoldDefinition(gameState.rival.mold);
 
-  const selectedYieldDescription = useMemo(() => {
-    if (!selectedHex || !selectedDef) return '';
-    const playerBrushDmg = gameState.playerTraits.includes('antibiotic_surge')
-      ? CONFIG.antibioticSurgeBrushDamage
-      : CONFIG.brushDamage;
-    const rivalBrushDmg = gameState.rival.traits.includes('antibiotic_surge')
-      ? CONFIG.antibioticSurgeBrushDamage
-      : CONFIG.brushDamage;
-
-    if (selectedHex.owner === 'rival') {
-      const leeched = isHexLeechedByEnemy(
-        gameState.yeastCells,
-        'rival',
-        selectedHex
-      );
-      const leechTag = gameState.playerTraits.includes('osmotic_yeast')
-        ? 'Leeched (¼)'
-        : 'Leeched (½)';
-      const parts = formatYieldParts(
-        selectedHex,
-        gameState.playerTraits,
-        gameState.rival.traits,
-        gameState.playerMold,
-        gameState.rival.mold,
-        gameState.yeastCells,
-        gameState.enzymes,
-        gameState.rival.enzymes
-      );
-      if (selectedHex.isCapital) {
-        return leeched
-          ? `${parts.join(', ')} · ${leechTag} · Acts as Brush (${rivalBrushDmg} dmg/turn)`
-          : `${parts.join(', ')} · Acts as Brush (${rivalBrushDmg} dmg/turn)`;
-      }
-      if (selectedHex.district) {
-        const distDef = getDistrictDefinition(selectedHex.district);
-        const baseText = leeched
-          ? parts.length > 0
-            ? `${parts.join(', ')} · ${leechTag}`
-            : `${leechTag} · No yield`
-          : parts.length > 0
-            ? parts.join(', ')
-            : 'No yield';
-        if (distDef.fightsBacteria) {
-          return `${baseText} · ${distDef.name} (${rivalBrushDmg} dmg/turn)`;
-        }
-        return `${baseText} · ${distDef.name}`;
-      }
-      if (leeched) {
-        return parts.length > 0
-          ? `${parts.join(', ')} · ${leechTag}`
-          : `${leechTag} · No yield`;
-      }
-      return parts.length > 0 ? parts.join(', ') : 'No yield';
-    }
-    if (selectedHex.terrain === 'counter') {
-      if (selectedHex.owner === 'player') {
-        return selectedHex.district
-          ? `Bridge · ${getDistrictDefinition(selectedHex.district).name}`
-          : 'Bridge · No yield';
-      }
-      return `No yield · Bridge (+${CONFIG.bridgeExtra} extra Sugar)`;
-    }
-    const habitableForPlayer = isHabitableForColony(
-      'player',
-      selectedHex.terrain,
-      gameState.playerTraits,
-      gameState.playerMold,
-      gameState.enzymes
-    );
-    if (!habitableForPlayer && selectedHex.owner === null) {
-      if (selectedHex.terrain === 'butter_plains') {
-        return `Needs Lipase (${CONFIG.enzymeCost} Spores)`;
-      }
-      if (selectedHex.terrain === 'jam_sea') {
-        return `Needs Pectinase (${CONFIG.enzymeCost} Spores)`;
-      }
-      if (selectedHex.terrain === 'salt_field') {
-        return `Needs Halotolerance (${CONFIG.enzymeCost} Spores)`;
-      }
-      if (selectedHex.terrain === 'burnt_lands') {
-        return hasFireWaker(gameState.rival.mold)
-          ? 'Not habitable for you · Neurospora can claim (+1 Sugar, +1 Spores)'
-          : 'Only Neurospora can claim (+1 Sugar, +1 Spores)';
-      }
-      if (selectedHex.terrain === 'crust') {
-        if (isAdjacentToColony(gameState.hexes, selectedHex, 'player')) {
-          return 'Needs Citric Etch';
-        }
-        return 'Impassable border';
-      }
-      return selectedDef.blocks ? 'Impassable border' : 'Not habitable yet';
-    }
-    if (selectedHex.terrain === 'crust') {
-      const crumbSugar =
-        CONFIG.terrains.crumb.yield.sugar +
-        (gameState.playerTraits.includes('amylase_burst')
-          ? CONFIG.amylaseCrumbSugarBonus
-          : 0);
-      return `Turns into Crumb (+${crumbSugar} Sugar) · +${CONFIG.citricEtchExtraSugarCost} extra Sugar`;
-    }
-    const playerLeeched =
-      selectedHex.owner === 'player' &&
-      isHexLeechedByEnemy(gameState.yeastCells, 'player', selectedHex);
-    const playerLeechTag = gameState.rival.traits.includes('osmotic_yeast')
-      ? 'Leeched (¼)'
-      : 'Leeched (½)';
-    const parts = formatYieldParts(
-      selectedHex,
-      gameState.playerTraits,
-      gameState.rival.traits,
-      gameState.playerMold,
-      gameState.rival.mold,
-      gameState.yeastCells,
-      gameState.enzymes,
-      gameState.rival.enzymes
-    );
-    if (selectedHex.isCapital) {
-      return playerLeeched
-        ? `${parts.join(', ')} · ${playerLeechTag} · Acts as Brush (${playerBrushDmg} dmg/turn)`
-        : `${parts.join(', ')} · Acts as Brush (${playerBrushDmg} dmg/turn)`;
-    }
-    if (selectedHex.district) {
-      const distDef = getDistrictDefinition(selectedHex.district);
-      const baseText = playerLeeched
-        ? parts.length > 0
-          ? `${parts.join(', ')} · ${playerLeechTag}`
-          : `${playerLeechTag} · No yield`
-        : parts.length > 0
-          ? parts.join(', ')
-          : 'No yield';
-      if (distDef.fightsBacteria) {
-        return `${baseText} · ${distDef.name} (${playerBrushDmg} dmg/turn)`;
-      }
-      return `${baseText} · ${distDef.name}`;
-    }
-    if (playerLeeched) {
-      return parts.length > 0
-        ? `${parts.join(', ')} · ${playerLeechTag}`
-        : `${playerLeechTag} · No yield`;
-    }
-    if (selectedHex.terrain === 'flour_dunes') {
-      return parts.length > 0
-        ? `${parts.join(', ')} · 1 cheaper to claim`
-        : 'No yield · 1 cheaper to claim';
-    }
-    if (parts.length === 0) return 'No yield';
-    return parts.join(', ');
-  }, [
-    selectedHex,
-    selectedDef,
-    gameState.hexes,
-    gameState.playerTraits,
-    gameState.rival.traits,
-    gameState.playerMold,
-    gameState.rival.mold,
-    gameState.yeastCells,
-    gameState.enzymes,
-    gameState.rival.enzymes,
-  ]);
-
-  const selectedStatusLabel = useMemo(() => {
-    if (!selectedHex || !selectedDef) return '';
-    const rName = CONFIG.molds[gameState.rival.mold].name;
-    if (selectedHex.owner === 'player') {
-      if (selectedHex.isCapital) return 'Your Capital';
-      return selectedHex.district
-        ? getDistrictDefinition(selectedHex.district).name
-        : 'Owned';
-    }
-    if (selectedHex.owner === 'rival') {
-      if (selectedHex.isCapital) return `${rName} Capital`;
-      return selectedHex.district
-        ? `${rName} · ${getDistrictDefinition(selectedHex.district).name}`
-        : rName;
-    }
-    if (selectedSwarm && selectedNest) return 'Swarm on Nest';
-    if (selectedSwarm) return 'Swarm';
-    if (selectedNest)
-      return selectedNest.awake ? 'Nest · Awake' : 'Nest · Sleeping';
-    if (selectedHex.terrain === 'counter') {
-      return selectedCanClaim ? 'Bridge · Claimable' : 'Bare counter';
-    }
-    const habitableForPlayer = isHabitableForColony(
-      'player',
-      selectedHex.terrain,
-      gameState.playerTraits,
-      gameState.playerMold,
-      gameState.enzymes
-    );
-    if (!habitableForPlayer) {
-      if (getRequiredEnzymeForTerrain(selectedHex.terrain) !== null) {
-        return 'Locked';
-      }
-      return selectedDef.blocks ? 'Blocks' : 'Uninhabitable';
-    }
-    return selectedCanClaim ? 'Claimable' : 'Unclaimed';
-  }, [
-    selectedHex,
-    selectedDef,
-    selectedSwarm,
-    selectedNest,
-    selectedCanClaim,
-    gameState.playerTraits,
-    gameState.playerMold,
-    gameState.rival.mold,
-    gameState.enzymes,
-  ]);
-
-  const gameOverSummary = useMemo(() => {
-    if (!gameState.isGameOver) return null;
-    const isVictory = gameState.winner === 'player';
-    const rName = CONFIG.molds[gameState.rival.mold].name;
-    let reasonText = '';
-
-    if (gameState.gameOverReason === 'capture') {
-      reasonText = isVictory
-        ? `Capital capture — you took ${rName}'s Capital on turn ${gameState.turn}.`
-        : `Capital capture — ${rName} took your Capital on turn ${gameState.turn}.`;
-    } else if (gameState.gameOverReason === 'domination') {
-      const targetPct = Math.round(
-        getMapTypeDefinition(gameState.mapType).dominationFraction * 100
-      );
-      const winnerHexes = isVictory
-        ? habitableControl.playerHabitable
-        : habitableControl.rivalHabitable;
-      const total = Math.max(1, habitableControl.totalHabitable);
-      const actualPct = Math.round((winnerHexes / total) * 100);
-      reasonText = isVictory
-        ? `Domination — you held ${winnerHexes}/${total} food hexes (${actualPct}%, target ${targetPct}%) on turn ${gameState.turn}.`
-        : `Domination — ${rName} held ${winnerHexes}/${total} food hexes (${actualPct}%, target ${targetPct}%) on turn ${gameState.turn}.`;
-    } else if (gameState.gameOverReason === 'consumed') {
-      reasonText = isVictory
-        ? `Bacteria consumed ${rName}'s Capital on turn ${gameState.turn}.`
-        : `Bacteria consumed your Capital on turn ${gameState.turn}.`;
-    } else {
-      const pScore = playerScoreBreakdown.total;
-      const rScore = rivalScoreBreakdown.total;
-      if (pScore === rScore) {
-        reasonText = `Time up at turn ${CONFIG.turnLimit} — tied at Score ${pScore} (tie goes to you).`;
-      } else if (isVictory) {
-        reasonText = `Time up at turn ${CONFIG.turnLimit} — you led Score ${pScore} to ${rScore}.`;
-      } else {
-        reasonText = `Time up at turn ${CONFIG.turnLimit} — ${rName} led Score ${rScore} to ${pScore}.`;
-      }
-    }
-
-    return {
-      title: isVictory ? 'Victory' : 'Defeat',
-      isVictory,
-      reasonText,
-    };
-  }, [gameState, habitableControl, playerScoreBreakdown, rivalScoreBreakdown]);
-
   const seedChanged = seedDraft.trim() !== String(gameState.seed);
-  const netMoisture = turnIncome.moisture - nextUpkeep - playerDryDrain;
-  const turnsUntilZeroMoisture =
-    netMoisture < 0
-      ? gameState.resources.moisture <= 0
-        ? 1
-        : Math.ceil(gameState.resources.moisture / Math.abs(netMoisture))
-      : null;
-  const showDroughtSoonWarning =
-    !gameState.isDrought &&
-    !gameState.isGameOver &&
-    turnsUntilZeroMoisture !== null &&
-    turnsUntilZeroMoisture <= 3;
+  const playerNet = useMemo(() => readPlayerNet(gameState), [gameState]);
+  const moistureForecast = useMemo(() => readMoisture(gameState), [gameState]);
+  const netMoisture = moistureForecast.net;
+  const goalHexes = Math.ceil(
+    habitableControl.totalHabitable * currentMapDominationFraction
+  );
+  const evolveReadiness = useMemo(() => readEvolveReadiness(gameState), [gameState]);
+  const isRipe = useMemo(
+    () =>
+      !isRivalTurn &&
+      !hasUsefulMoves(gameState, affordableClaimableKeys, conquerableKeys),
+    [gameState, isRivalTurn, affordableClaimableKeys, conquerableKeys]
+  );
+  const bordersTouch = conquestBadges.size > 0;
+
+  // Hexes per turn for the end screen
+  useEffect(() => {
+    if (screen !== 'playing' || isRivalTurn) return;
+    const point: HistoryPoint = {
+      turn: gameState.turn,
+      you: ownedCount,
+      rival: rivalOwnedCount,
+    };
+    setHistory((prev) => {
+      const last = prev[prev.length - 1];
+      if (last && last.turn > point.turn) return [point];
+      if (last && last.turn === point.turn) return [...prev.slice(0, -1), point];
+      return [...prev, point];
+    });
+  }, [screen, isRivalTurn, gameState.turn, gameState.seed, ownedCount, rivalOwnedCount]);
+
+  useEffect(() => {
+    if (screen !== 'playing' || !gameState.isGameOver || isRivalTurn) return;
+    clearTurnReport();
+    playSound(gameState.winner === 'player' ? 'win' : 'lose');
+  }, [screen, gameState.isGameOver, gameState.winner, isRivalTurn, clearTurnReport]);
 
   // Contextual tutorial tips (only evaluate AFTER the 7-step guided tutorial finishes)
   useEffect(() => {
@@ -4377,6 +4221,7 @@ export default function App() {
       return;
     }
     const nextOpen = !showEvolve;
+    setEvolveItem(null);
     setShowEvolve(nextOpen);
     if (nextOpen) {
       setTutorial((prev) =>
@@ -4386,6 +4231,18 @@ export default function App() {
       );
     }
   }, [showEvolve, triggerGuidedWrongTap]);
+
+  const handleOpenUnlock = useCallback(
+    (enzyme: EnzymeId) => {
+      if (guidedStepRef.current !== null) {
+        triggerGuidedWrongTap();
+        return;
+      }
+      setEvolveItem({ kind: 'enzyme', id: enzyme });
+      setShowEvolve(true);
+    },
+    [triggerGuidedWrongTap]
+  );
 
   const visibleTutorialTip: TutorialTipId | null =
     screen === 'playing' &&
@@ -4523,15 +4380,6 @@ export default function App() {
     tutorial.swarmCoord,
     tutorial.frontlineCoord,
   ]);
-
-  const playerSharePct =
-    habitableControl.totalHabitable > 0
-      ? (habitableControl.playerHabitable / habitableControl.totalHabitable) * 100
-      : 0;
-  const rivalSharePct =
-    habitableControl.totalHabitable > 0
-      ? (habitableControl.rivalHabitable / habitableControl.totalHabitable) * 100
-      : 0;
 
   const isGuidedLocked =
     screen === 'playing' &&
@@ -4976,6 +4824,9 @@ export default function App() {
         <PlaytestPanel
           visible={playtestConsented}
           isPlaying={screen === 'playing'}
+          open={showTestPanel}
+          onOpenChange={setShowTestPanel}
+          showTrigger={!CONFIG.playtestMinimal}
           statusVersion={playtestStatusVersion}
           onOpenGuide={
             CONFIG.playtestMinimal
@@ -5056,6 +4907,11 @@ export default function App() {
           }
           onContinue={handleContinueAutosave}
           onOpenSaves={() => setShowSaves(true)}
+          onOpenTestPanel={
+            CONFIG.playtestMinimal && playtestConsented
+              ? () => setShowTestPanel(true)
+              : undefined
+          }
           onStart={handleStartFromStartScreen}
         />
         {showSaves && (
@@ -5108,7 +4964,10 @@ export default function App() {
   }
 
   return (
-    <div className="relative h-dvh w-screen overflow-hidden bg-[#0b0d12] font-sans text-slate-100">
+    <div
+      className="relative h-dvh w-screen overflow-hidden bg-[#0b0d12] font-sans text-slate-100"
+      style={moldVars(playerMoldDef)}
+    >
       <HexCanvas
         hexes={gameState.hexes}
         nests={gameState.nests}
@@ -5131,7 +4990,6 @@ export default function App() {
         conquestBadges={conquestBadges}
         pressureHighlightKeys={pressureHighlightKeys}
         spreadYeastKeys={spreadYeastMode ? spreadableYeastKeys : EMPTY_KEY_SET}
-        spreadYeastStrain={activeYeastStrain}
         selectedKey={selectedKey}
         turnEffects={gameState.lastTurnEffects}
         lastEvolutionEvent={gameState.lastEvolutionEvent}
@@ -5193,81 +5051,22 @@ export default function App() {
         ref={headerRef}
         className="pointer-events-none fixed inset-x-0 top-0 z-20 flex flex-col"
       >
-        <div
-          ref={topBarRef}
-          className="pointer-events-auto border-b border-white/10 bg-[#0e121b]/92 backdrop-blur-md"
-        >
-          <div className="mx-auto flex max-w-4xl items-center justify-between gap-2 px-3 py-2 sm:px-5 sm:py-2.5">
-            <div className="grid grid-cols-3 gap-x-3 text-[11px] sm:flex sm:items-center sm:gap-x-6 sm:text-sm">
-              <div
-                ref={sugarRef}
-                className="flex flex-col sm:flex-row sm:items-baseline sm:gap-1.5 whitespace-nowrap"
-              >
-                <span className="text-[10px] text-slate-400 sm:text-xs">Sugar</span>
-                <span className="font-mono font-semibold tabular-nums text-amber-200">
-                  {gameState.resources.sugar}{' '}
-                  <span className="font-normal text-amber-200/70">
-                    (+{turnIncome.sugar}
-                    {playerYeastUpkeep > 0
-                      ? ` −${playerYeastUpkeep} yeast`
-                      : ''}
-                    )
-                  </span>
-                </span>
-              </div>
-
-              <div
-                ref={moistureRef}
-                className="flex flex-col sm:flex-row sm:items-baseline sm:gap-1.5"
-              >
-                <span className="text-[10px] text-slate-400 sm:text-xs whitespace-nowrap">
-                  Moisture
-                </span>
-                <span
-                  className={`font-mono font-semibold tabular-nums whitespace-nowrap ${
-                    gameState.isDrought || netMoisture < 0
-                      ? 'text-amber-300'
-                      : 'text-sky-300'
-                  }`}
-                >
-                  {gameState.resources.moisture}{' '}
-                  <span className="font-normal text-slate-400">
-                    (+{turnIncome.moisture}/-{nextUpkeep})
-                  </span>
-                </span>
-                {playerDryDrain > 0 && (
-                  <span className="font-sans text-[10px] font-semibold leading-tight text-sky-400 sm:text-xs sm:whitespace-nowrap">
-                    −{playerDryDrain} Moisture/turn (Dry yeast)
-                  </span>
-                )}
-              </div>
-
-              <div className="flex flex-col sm:flex-row sm:items-baseline sm:gap-1.5 whitespace-nowrap">
-                <span className="text-[10px] text-slate-400 sm:text-xs">Spores</span>
-                <span
-                  className="font-mono font-semibold tabular-nums"
-                  style={{ color: playerMoldDef.textColor }}
-                >
-                  {gameState.resources.spores}{' '}
-                  <span className="font-normal opacity-70">
-                    (+{turnIncome.spores})
-                  </span>
-                </span>
-              </div>
-            </div>
-
-            <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-              <div className="flex flex-col items-end sm:flex-row sm:items-baseline sm:gap-1">
-                <span className="text-[10px] text-slate-400 sm:hidden">Turn</span>
-                <div className="font-mono text-xs font-semibold tabular-nums text-slate-100 whitespace-nowrap sm:text-sm">
-                  <span className="hidden sm:inline">Turn </span>
-                  {gameState.turn} / {CONFIG.turnLimit}
-                </div>
-              </div>
-              {!CONFIG.playtestMinimal && (
-                <button
-                  type="button"
-                  onClick={() => {
+        <div className="pointer-events-auto border-b border-[color:var(--rim)] bg-[#0c1113]/95">
+          <TopBar
+            gameState={gameState}
+            net={playerNet}
+            moisture={moistureForecast}
+            locked={isGuidedLocked}
+            isRivalTurn={isRivalTurn}
+            onLockedTap={triggerGuidedWrongTap}
+            onOpenMenu={() => {
+              setShowEvolve(false);
+              setShowSaves(true);
+            }}
+            onOpenGuide={
+              CONFIG.playtestMinimal
+                ? undefined
+                : () => {
                     if (isGuidedLocked) {
                       triggerGuidedWrongTap();
                       return;
@@ -5275,204 +5074,37 @@ export default function App() {
                     setShowEvolve(false);
                     setShowSaves(false);
                     setShowFieldGuide(true);
-                  }}
-                  aria-disabled={isGuidedLocked || undefined}
-                  aria-label="Open Field Guide"
-                  title="Field Guide"
-                  className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-white/18 bg-white/8 text-xs font-bold text-slate-100 transition-colors active:scale-95 ${
-                    isGuidedLocked
-                      ? 'cursor-not-allowed opacity-40'
-                      : 'hover:border-white/35 hover:bg-white/15'
-                  }`}
-                >
-                  ?
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => {
-                  if (isGuidedLocked) {
-                    triggerGuidedWrongTap();
-                    return;
                   }
-                  setShowEvolve(false);
-                  setShowSaves(true);
-                }}
-                disabled={isRivalTurn}
-                aria-disabled={isGuidedLocked || undefined}
-                className={`rounded border border-white/14 bg-white/6 px-2 py-1 text-[11px] font-semibold text-slate-200 transition-colors disabled:opacity-40 whitespace-nowrap ${
-                  isGuidedLocked
-                    ? 'cursor-not-allowed opacity-40'
-                    : 'hover:border-white/30 hover:bg-white/12 hover:text-white'
-                }`}
-              >
-                Menu
-              </button>
-              {devMode && !showDebug && (
-                <button
-                  type="button"
-                  onClick={() => setShowDebug(true)}
-                  className="rounded border border-white/12 px-2 py-1 text-[11px] font-medium text-slate-400 transition-colors hover:border-white/25 hover:text-slate-200 whitespace-nowrap"
-                >
-                  Debug
-                </button>
-              )}
-            </div>
-          </div>
+            }
+            onOpenDebug={
+              devMode && !showDebug ? () => setShowDebug(true) : undefined
+            }
+            topBarRef={topBarRef}
+            sugarRef={sugarRef}
+            moistureRef={moistureRef}
+          />
+          <RaceBar
+            playerDef={playerMoldDef}
+            rivalDef={rivalMoldDef}
+            playerHexes={habitableControl.playerHabitable}
+            rivalHexes={habitableControl.rivalHabitable}
+            goalHexes={goalHexes}
+            playerPoints={playerScoreBreakdown.total}
+            rivalPoints={rivalScoreBreakdown.total}
+            turn={gameState.turn}
+            popToken={raceBarPopToken}
+            attention={guidedStep === 6 && step6Phase === 'watch_rival'}
+            onOpen={handleRaceBarClick}
+            barRef={dominationBarRef}
+          />
         </div>
 
-        {/* Always-visible Race Bar under top HUD — animated on change, clickable for win conditions */}
-        {(() => {
-          const dominationPercent = Math.round(
-            currentMapDominationFraction * 100
-          );
-          const dominationGoalHexes = Math.ceil(
-            habitableControl.totalHabitable * currentMapDominationFraction
-          );
-          const isStep6Pulse =
-            guidedStep === 6 && step6Phase === 'watch_rival';
-          return (
-            <button
-              ref={dominationBarRef}
-              type="button"
-              onClick={handleRaceBarClick}
-              aria-label={`Territory race: You ${habitableControl.playerHabitable}, Rival ${habitableControl.rivalHabitable}, Goal ${dominationPercent}%. ${isTouchDevice ? 'Tap' : 'Click'} for win conditions.`}
-              className={`pointer-events-auto block w-full border-b border-white/10 bg-[#0c1018]/92 text-left backdrop-blur-sm transition-colors hover:bg-[#111726]/95 ${
-                isStep6Pulse ? 'race-bar-pulse' : ''
-              }`}
-            >
-              <div className="mx-auto flex max-w-4xl items-center px-3 py-1.5 sm:px-5">
-                <div className="flex min-w-0 flex-1 flex-col gap-1">
-                  <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] leading-snug text-slate-300 sm:text-xs">
-                    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                      <span
-                        key={`you-${raceBarPopToken}`}
-                        className={`inline-flex items-center gap-1 whitespace-nowrap ${
-                          raceBarPopToken > 0 ? 'race-count-pop' : ''
-                        }`}
-                      >
-                        <span
-                          className="font-semibold"
-                          style={{ color: playerMoldDef.textColor }}
-                        >
-                          You
-                        </span>{' '}
-                        <span className="font-mono font-bold tabular-nums text-white">
-                          {habitableControl.playerHabitable}
-                        </span>
-                      </span>
-                      {playerOverextended && (
-                        <span className="rounded border border-amber-400/45 bg-amber-500/18 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-amber-200">
-                          Overextended: borders 1 easier to take
-                        </span>
-                      )}
-                      <span className="text-slate-500" aria-hidden="true">
-                        ·
-                      </span>
-                      <span
-                        key={`rival-${raceBarPopToken}`}
-                        className={`inline-flex items-center gap-1 whitespace-nowrap ${
-                          raceBarPopToken > 0 ? 'race-count-pop' : ''
-                        }`}
-                      >
-                        <span
-                          className="font-semibold"
-                          style={{ color: rivalMoldDef.textColor }}
-                        >
-                          Rival
-                        </span>{' '}
-                        <span className="font-mono font-bold tabular-nums text-white">
-                          {habitableControl.rivalHabitable}
-                        </span>
-                      </span>
-                      {rivalOverextended && (
-                        <span className="rounded border border-amber-400/45 bg-amber-500/18 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-amber-200">
-                          Overextended
-                        </span>
-                      )}
-                      <span className="text-slate-500" aria-hidden="true">
-                        ·
-                      </span>
-                      <span className="whitespace-nowrap text-slate-300">
-                        Goal{' '}
-                        <span className="font-mono font-semibold tabular-nums text-white">
-                          {dominationPercent}%
-                        </span>
-                        <span className="hidden text-slate-500 sm:inline">
-                          {' '}
-                          ({dominationGoalHexes})
-                        </span>
-                      </span>
-                    </div>
-
-                    <span className="inline-flex items-baseline gap-1 text-[10px] text-slate-400 sm:text-[11px]">
-                      <span>Score</span>
-                      <span
-                        className="font-mono font-semibold tabular-nums"
-                        style={{ color: playerMoldDef.textColor }}
-                      >
-                        {playerScoreBreakdown.total}
-                      </span>
-                      <span className="text-slate-600">vs</span>
-                      <span
-                        className="font-mono font-semibold tabular-nums"
-                        style={{ color: rivalMoldDef.textColor }}
-                      >
-                        {rivalScoreBreakdown.total}
-                      </span>
-                    </span>
-                  </div>
-
-                  <div className="relative h-2 w-full overflow-hidden rounded-full bg-white/10">
-                    <div
-                      className="absolute inset-y-0 left-0 transition-all duration-300"
-                      style={{
-                        width: `${playerSharePct}%`,
-                        backgroundColor: playerMoldDef.color,
-                      }}
-                    />
-                    <div
-                      className="absolute inset-y-0 right-0 transition-all duration-300"
-                      style={{
-                        width: `${rivalSharePct}%`,
-                        backgroundColor: rivalMoldDef.color,
-                      }}
-                    />
-                    {/* Domination goal marker */}
-                    <div
-                      className="absolute inset-y-0 w-[2px] -translate-x-1/2 bg-white/90 shadow-sm"
-                      style={{ left: `${currentMapDominationFraction * 100}%` }}
-                      aria-hidden="true"
-                    />
-                  </div>
-                </div>
-              </div>
-            </button>
-          );
-        })()}
-
-        {/* Drought Soon Warning */}
-        {showDroughtSoonWarning && (
-          <div
-            role="status"
-            className="pointer-events-auto border-b border-amber-400/30 bg-amber-950/85 px-3 py-1 text-center text-xs font-medium text-amber-200 backdrop-blur-sm"
-          >
-            Drought soon: claims will cost double.
-          </div>
-        )}
-
-        {/* DROUGHT Banner */}
         {gameState.isDrought && !gameState.isGameOver && (
           <div
             role="status"
-            className="pointer-events-auto border-b border-amber-400/35 bg-amber-950/92 px-3 py-1.5 text-center text-xs font-medium text-amber-200 backdrop-blur-sm sm:text-sm"
+            className="pointer-events-auto flex items-center justify-center gap-2 border-b border-[#ff6b5e]/40 bg-[#2a1210] px-3 py-1.5 text-center text-[13px] font-bold text-[color:var(--danger-ink)]"
           >
-            <span className="font-bold text-amber-100">
-              Drought – claims cost double and you can lose hexes. Kill the dry yeast or build Dew Taps.
-            </span>
-            {gameState.lastDroughtLostKey && (
-              <span className="ml-2 text-amber-300/90">· 1 outer hex lost</span>
-            )}
+            Drought: claims cost double, outer hexes wither
           </div>
         )}
 
@@ -5571,120 +5203,23 @@ export default function App() {
           </div>
         )}
 
-        {/* Rival alert banner at the top of the map */}
-        {activeRivalAlert && !gameState.isGameOver && (
-          <div className="pointer-events-none flex justify-center px-3 pt-2">
-            <button
-              type="button"
-              onClick={() => handleTapRivalAlert(activeRivalAlert)}
-              className={`pointer-events-auto flex max-w-md items-center gap-2 rounded-lg border px-3.5 py-2 text-left text-xs font-bold tracking-wide shadow-xl backdrop-blur-md transition-transform sm:text-sm ${
-                activeRivalAlert.coord || activeRivalAlert.isSummary
-                  ? 'cursor-pointer hover:brightness-110 active:scale-[0.98]'
-                  : 'cursor-default'
-              }`}
-              style={{
-                backgroundColor: rivalMoldDef.color,
-                color: rivalMoldDef.contrastText,
-                borderColor: 'rgba(255, 255, 255, 0.28)',
-                boxShadow: `0 10px 26px -8px ${rivalMoldDef.color}88`,
-              }}
-            >
-              <span
-                className="h-2 w-2 shrink-0 rounded-full"
-                style={{
-                  backgroundColor: rivalMoldDef.contrastText,
-                  opacity: 0.75,
-                }}
-                aria-hidden="true"
-              />
-              <span className="min-w-0 truncate">{activeRivalAlert.text}</span>
-              {activeRivalAlert.coord && (
-                <span
-                  className="ml-1 shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider"
-                  style={{
-                    backgroundColor: 'rgba(0, 0, 0, 0.16)',
-                  }}
-                >
-                  Locate
-                </span>
-              )}
-            </button>
-          </div>
+        {activeNotice && !gameState.isGameOver && !spreadYeastMode && (
+          <NoticeBanner
+            notice={activeNotice}
+            rivalDef={rivalMoldDef}
+            onJump={handleVisitMark}
+            onDismiss={() => setNotices((prev) => prev.slice(1))}
+          />
         )}
 
-        {/* Top banner while choosing a border hex & strain for Spread Yeast */}
-        {spreadYeastMode && !gameState.isGameOver && (
-          <div className="pointer-events-none flex justify-center px-3 pt-2">
-            <div className="pointer-events-auto flex flex-col items-center gap-1.5 rounded-2xl border border-[#f3e2b3]/40 bg-[#101624]/95 px-3 py-2 text-xs font-medium text-slate-100 shadow-lg backdrop-blur-md">
-              <div className="flex flex-wrap items-stretch justify-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={spreadableLeechKeys.size === 0}
-                  onClick={() => setSelectedYeastStrain('leech')}
-                  className={`flex flex-col items-start rounded-xl border px-2.5 py-1.5 text-left transition-colors ${
-                    spreadableLeechKeys.size === 0
-                      ? 'cursor-not-allowed border-white/10 bg-white/5 text-slate-500'
-                      : activeYeastStrain === 'leech'
-                        ? 'border-[#f3e2b3] bg-[#f3e2b3] text-[#17120a]'
-                        : 'border-white/15 bg-[#0b101b] text-slate-200 hover:border-[#f3e2b3]/50 hover:text-white'
-                  }`}
-                >
-                  <span className="text-[11px] font-bold">Leech (attack)</span>
-                  <span
-                    className={`text-[10px] ${
-                      activeYeastStrain === 'leech' && spreadableLeechKeys.size > 0
-                        ? 'text-[#3a2c14]'
-                        : 'text-slate-400'
-                    }`}
-                  >
-                    {playerHasOsmoticYeast
-                      ? 'Enemy border · ¼ yield & helps conquer · 4 turns'
-                      : 'Enemy border · ½ yield & helps conquer · 4 turns'}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  disabled={spreadableBiofilmKeys.size === 0}
-                  onClick={() => setSelectedYeastStrain('biofilm')}
-                  className={`flex flex-col items-start rounded-xl border px-2.5 py-1.5 text-left transition-colors ${
-                    spreadableBiofilmKeys.size === 0
-                      ? 'cursor-not-allowed border-white/10 bg-white/5 text-slate-500'
-                      : activeYeastStrain === 'biofilm'
-                        ? 'border-teal-300 bg-teal-300 text-slate-950'
-                        : 'border-white/15 bg-[#0b101b] text-teal-100/90 hover:border-teal-300/50 hover:text-white'
-                  }`}
-                >
-                  <span className="text-[11px] font-bold">Biofilm (defend)</span>
-                  <span
-                    className={`text-[10px] ${
-                      activeYeastStrain === 'biofilm' && spreadableBiofilmKeys.size > 0
-                        ? 'text-teal-950/80'
-                        : 'text-slate-400'
-                    }`}
-                  >
-                    Your border · blocks conquest · 3 turns
-                  </span>
-                </button>
-              </div>
-              <div className="flex items-center gap-2 text-[11px] text-slate-300">
-                <span>
-                  {isTouchDevice ? 'Tap' : 'Click'}{' '}
-                  {activeYeastStrain === 'biofilm'
-                    ? 'your non-Capital border hex'
-                    : 'an enemy border hex'}{' '}
-                  (Free · {CONFIG.yeastUpkeepCost} Sugar/turn upkeep)
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setSpreadYeastMode(false)}
-                  className="font-bold text-slate-200 underline decoration-white/30 underline-offset-2 transition-colors hover:text-white"
-                >
-                  Cancel
-                </button>
-              </div>
+        {!activeNotice &&
+          !gameState.isGameOver &&
+          !isGuidedLocked &&
+          (playerOverextended || rivalOverextended) && (
+            <div className="flex">
+              <StretchedChip who={playerOverextended ? 'you' : 'rival'} />
             </div>
-          </div>
-        )}
+          )}
 
         {/* Short happy toast when completing a guided tutorial step */}
         {guidedToast && !gameState.isGameOver && (
@@ -5697,7 +5232,7 @@ export default function App() {
               className="rounded-xl border px-3.5 py-1.5 text-xs font-bold shadow-xl backdrop-blur-md sm:text-[13px]"
               style={{
                 borderColor: `${playerMoldDef.color}88`,
-                backgroundColor: '#101827f2',
+                backgroundColor: '#10191bf2',
                 color: playerMoldDef.textColor,
               }}
             >
@@ -5738,7 +5273,7 @@ export default function App() {
               <span>{hoverDef.name}</span>
               <span className="mx-1.5 text-slate-500">·</span>
               <span className={canAfford ? 'text-amber-200' : 'text-slate-400'}>
-                Claim {cost} Sugar
+                Claim <Amount id="sugar" value={cost} size={12} />
               </span>
             </div>
           );
@@ -5748,470 +5283,25 @@ export default function App() {
       {!gameState.isGameOver && (() => {
         const selectedHexCard =
           selectedHex && selectedDef ? (
-            <div className="pointer-events-auto flex flex-col gap-2.5 rounded-xl border border-white/14 bg-[#111622]/95 px-3.5 py-3 shadow-2xl backdrop-blur-md">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex min-w-0 items-start gap-3">
-                    <div
-                      className="mt-0.5 h-9 w-9 shrink-0 rounded-lg border border-black/35 shadow-inner"
-                      style={{
-                        backgroundColor: selectedDef.color,
-                        boxShadow:
-                          selectedHex.owner === 'player'
-                            ? `inset 0 0 0 2px ${playerMoldDef.color}`
-                            : selectedHex.owner === 'rival'
-                              ? `inset 0 0 0 2px ${rivalMoldDef.color}`
-                              : undefined,
-                      }}
-                      aria-hidden="true"
-                    />
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm font-semibold leading-snug text-white">
-                        <span>{selectedDef.name}</span>
-                        <span className="text-slate-500" aria-hidden="true">
-                          ·
-                        </span>
-                        <span
-                          className={`text-xs font-medium ${
-                            selectedSwarm || selectedNest
-                              ? 'text-lime-300'
-                              : selectedHex.owner === null
-                                ? selectedCanClaim
-                                  ? 'text-slate-200'
-                                  : 'text-slate-400'
-                                : ''
-                          }`}
-                          style={
-                            selectedSwarm || selectedNest
-                              ? undefined
-                              : selectedHex.owner === 'player'
-                                ? { color: playerMoldDef.textColor }
-                                : selectedHex.owner === 'rival'
-                                  ? { color: rivalMoldDef.textColor }
-                                  : undefined
-                          }
-                        >
-                          {selectedStatusLabel}
-                        </span>
-                      </div>
-                      <p className="mt-0.5 flex items-center gap-1.5 text-xs leading-snug text-slate-300">
-                        {selectedHex.owner === null &&
-                          lockedFoodKeys.has(selectedHex.key) && (
-                            <svg
-                              width="12"
-                              height="12"
-                              viewBox="0 0 24 24"
-                              fill="none"
-                              stroke="currentColor"
-                              strokeWidth="2.2"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                              className="shrink-0 text-amber-300"
-                              aria-hidden="true"
-                            >
-                              <rect x="4" y="11" width="16" height="10" rx="2" />
-                              <path d="M8 11V7a4 4 0 0 1 8 0v4" />
-                            </svg>
-                          )}
-                        <span>{selectedYieldDescription}</span>
-                      </p>
-                      {(selectedSwarm || selectedNest) && (
-                        <p className="mt-0.5 font-mono text-[11px] leading-snug tabular-nums text-lime-200/90">
-                          {selectedSwarm &&
-                            `Swarm ${selectedSwarm.hp}/${selectedSwarm.maxHp} HP`}
-                          {selectedSwarm && selectedNest ? ' · ' : ''}
-                          {selectedNest &&
-                            `Nest ${selectedNest.hp}/${selectedNest.maxHp} HP (${selectedNest.awake ? 'Awake' : 'Sleeping'})`}
-                          {!selectedCanAttack ? ' · Out of range' : ''}
-                        </p>
-                      )}
-                      {selectedIsAirborneClaim && (
-                        <p
-                          className="mt-0.5 text-[11px] leading-snug opacity-90"
-                          style={{ color: playerMoldDef.textColor }}
-                        >
-                          Airborne Conidia · distance 2 (+{CONFIG.airborneExtraSugarCost} Sugar)
-                        </p>
-                      )}
-                      {selectedHex.owner === 'player' &&
-                        isHexDamagedBy(gameState, selectedHex, 'rival') && (
-                          <p className="mt-0.5 text-[11px] leading-snug text-orange-300/95">
-                            Damaged: 1 more hit from the rival will take this hex.
-                          </p>
-                        )}
-                      {selectedIsRivalHex && selectedConquestBreakdown && (
-                        <>
-                          <p
-                            className={`mt-1 text-xs leading-snug ${
-                              selectedConquestBreakdown.canConquerWithSugar
-                                ? 'text-emerald-300/95'
-                                : 'text-amber-200/95'
-                            }`}
-                          >
-                            {selectedConquestBreakdown.blockedReason
-                              ? selectedConquestBreakdown.blockedReason
-                              : `Support ${selectedConquestBreakdown.support}/${selectedConquestBreakdown.needed} (${selectedConquestBreakdown.attackerNeighbors} neighbours${selectedConquestBreakdown.pressure > 0 ? `, +${selectedConquestBreakdown.pressure} pressure` : ''}${selectedConquestBreakdown.yeastBonus > 0 ? `, +${selectedConquestBreakdown.yeastBonus} yeast` : ''})`}
-                          </p>
-                          {selectedConquestBreakdown.settlingExtra > 0 && (
-                            <p className="mt-0.5 text-[11px] leading-snug text-amber-300/90">
-                              Settling: just conquered, +{selectedConquestBreakdown.settlingExtra} support needed this turn.
-                            </p>
-                          )}
-                          {selectedConquestBreakdown.wornLevel > 0 && (
-                            <p className="mt-0.5 text-[11px] font-semibold leading-snug text-amber-200/95">
-                              Worn hex ×{formatWornMultiplier(selectedConquestBreakdown.wornMultiplier)}
-                            </p>
-                          )}
-                          {selectedConquestBreakdown.isCladosporiumTwoHit && (
-                            <p className="mt-0.5 text-[11px] leading-snug text-orange-300/95">
-                              {selectedConquestBreakdown.isDamagedByAttacker
-                                ? 'Damaged: 1 more hit will conquer this hex.'
-                                : 'Fortress: takes 2 hits to conquer (first hit damages it).'}
-                            </p>
-                          )}
-                          {getNeurosporaMomentumSteps(gameState, 'player') > 0 && (
-                            <p className="mt-0.5 text-[11px] leading-snug text-orange-300/90">
-                              Momentum: −{getNeurosporaMomentumSteps(gameState, 'player') * 10}% conquest cost
-                            </p>
-                          )}
-                        </>
-                      )}
-                      {(() => {
-                        const wornN = getHexWornLevel(selectedHex, gameState.turn);
-                        if (wornN <= 0) return null;
-                        return (
-                          <p className="mt-0.5 text-[11px] leading-snug text-slate-300/90">
-                            {!selectedIsRivalHex
-                              ? `Worn hex ×${formatWornMultiplier(getHexWornMultiplier(wornN))} · `
-                              : ''}
-                            Worn: fought over recently. Conquest costs +50% per recent flip. Resets after 3 quiet turns.
-                          </p>
-                        );
-                      })()}
-                    </div>
-                  </div>
-
-                  {selectedCanClaim && selectedClaimCost !== null ? (
-                    <button
-                      ref={claimBtnRef}
-                      type="button"
-                      onClick={handleClaimSelected}
-                      disabled={!canAffordSelectedClaim || isRivalTurn}
-                      className={`flex min-h-[44px] shrink-0 flex-col items-center justify-center rounded-lg px-4 py-1.5 text-xs font-bold tracking-wide transition-all active:scale-[0.97] whitespace-nowrap ${
-                        canAffordSelectedClaim && !isRivalTurn
-                          ? 'hover:brightness-110'
-                          : 'cursor-not-allowed border border-white/12 bg-white/6 text-slate-400'
-                      }`}
-                      style={
-                        canAffordSelectedClaim && !isRivalTurn
-                          ? {
-                              backgroundColor: playerMoldDef.color,
-                              color: playerMoldDef.contrastText,
-                            }
-                          : undefined
-                      }
-                    >
-                      <span>CLAIM</span>
-                      <span className="font-mono text-[11px] font-semibold tabular-nums opacity-90">
-                        {selectedClaimCost} Sugar
-                      </span>
-                    </button>
-                  ) : selectedCanConquer && selectedConquestCost !== null ? (
-                    <button
-                      type="button"
-                      onClick={handleConquerSelected}
-                      disabled={!canAffordSelectedConquest || isRivalTurn}
-                      className={`flex min-h-[44px] shrink-0 flex-col items-center justify-center rounded-lg px-4 py-1.5 text-xs font-bold tracking-wide transition-all active:scale-[0.97] whitespace-nowrap ${
-                        canAffordSelectedConquest && !isRivalTurn
-                          ? 'hover:brightness-110'
-                          : 'cursor-not-allowed border border-white/12 bg-white/6 text-slate-400'
-                      }`}
-                      style={
-                        canAffordSelectedConquest && !isRivalTurn
-                          ? {
-                              backgroundColor: rivalMoldDef.color,
-                              color: rivalMoldDef.contrastText,
-                            }
-                          : undefined
-                      }
-                    >
-                      <span>
-                        {selectedConquestBreakdown?.isCladosporiumTwoHit &&
-                        !selectedConquestBreakdown.isDamagedByAttacker
-                          ? 'HIT (1/2)'
-                          : 'CONQUER'}
-                      </span>
-                      <span className="font-mono text-[11px] font-semibold tabular-nums opacity-95">
-                        {selectedConquestCost} Sugar
-                      </span>
-                    </button>
-                  ) : selectedCanAttack ? (
-                    <button
-                      type="button"
-                      onClick={handleAttackSelected}
-                      disabled={!canAffordAttack || isRivalTurn}
-                      className={`flex min-h-[44px] shrink-0 flex-col items-center justify-center rounded-lg px-4 py-1.5 text-xs font-bold tracking-wide transition-transform active:scale-[0.97] whitespace-nowrap ${
-                        canAffordAttack && !isRivalTurn
-                          ? 'bg-rose-500 text-white hover:bg-rose-400'
-                          : 'cursor-not-allowed border border-white/12 bg-white/6 text-slate-400'
-                      }`}
-                    >
-                      <span>ATTACK</span>
-                      <span className="font-mono text-[11px] font-semibold tabular-nums opacity-95">
-                        {playerBacteriaAttackCost} Sugar · {CONFIG.attackDamage} dmg
-                      </span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setSelectedKey(null)}
-                      aria-label="Close selection"
-                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-sm text-slate-400 transition-colors hover:bg-white/8 hover:text-slate-200"
-                    >
-                      ✕
-                    </button>
-                  )}
-                </div>
-
-                {/* Compact info strip for a Yeast cell on the selected hex (+ ATTACK button for reachable enemy yeast) */}
-                {selectedYeast && (() => {
-                  const yeastOwnerDef =
-                    selectedYeast.owner === 'player'
-                      ? playerMoldDef
-                      : rivalMoldDef;
-                  const ownerLabel =
-                    selectedYeast.owner === 'player'
-                      ? 'Your Yeast'
-                      : `${rivalMoldDef.name} Yeast`;
-                  const isDry = selectedYeast.strain === 'dry';
-                  const isBiofilm = selectedYeast.strain === 'biofilm';
-                  const maxLife = getYeastMaxLifespan(selectedYeast.strain);
-                  const turnsLeft =
-                    typeof selectedYeast.turnsLeft === 'number' && selectedYeast.turnsLeft > 0
-                      ? selectedYeast.turnsLeft
-                      : maxLife;
-                  const isBiofilmLastTurn = isBiofilm && turnsLeft === 1;
-                  const isBlocked = isYeastBlocked(
-                    gameState.yeastCells,
-                    selectedYeast
-                  );
-                  const ownerHasStrongLeech = hasColonyTrait(
-                    gameState,
-                    selectedYeast.owner,
-                    'osmotic_yeast'
-                  );
-                  const touchesPlayer =
-                    selectedYeast.owner === 'rival' &&
-                    isYeastReachableByColony(
-                      gameState.hexes,
-                      selectedYeast,
-                      'player'
-                    );
-                  return (
-                    <div className="flex flex-col gap-1.5 border-t border-white/10 pt-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex min-w-0 items-center gap-2">
-                          <span
-                            className="relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full font-mono text-[11px] font-extrabold text-[#101620]"
-                            style={{
-                              backgroundColor: isBiofilm
-                                ? CONFIG.colors.yeastBiofilmFill
-                                : isDry
-                                  ? CONFIG.colors.yeastDryFill
-                                  : CONFIG.colors.yeastFill,
-                              boxShadow: `0 0 0 2px ${yeastOwnerDef.color}, 0 0 0 3.5px ${
-                                isBiofilm
-                                  ? CONFIG.colors.yeastBiofilmRing
-                                  : isDry
-                                    ? CONFIG.colors.yeastDryRing
-                                    : CONFIG.colors.yeastLeechRing
-                              }`,
-                            }}
-                            aria-hidden="true"
-                          >
-                            {isBiofilm ? 'B' : isDry ? 'D' : 'L'}
-                          </span>
-                          <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 text-xs font-semibold text-white">
-                            <span style={{ color: yeastOwnerDef.textColor }}>
-                              {ownerLabel}
-                            </span>
-                            <span className="text-slate-500" aria-hidden="true">
-                              ·
-                            </span>
-                            <span
-                              className={
-                                isBiofilm
-                                  ? 'text-teal-300'
-                                  : isDry
-                                    ? 'text-sky-300'
-                                    : 'text-rose-300'
-                              }
-                            >
-                              {isBiofilm ? 'BIOFILM' : isDry ? 'DRY' : 'LEECH'}
-                            </span>
-                            <span className="text-slate-500" aria-hidden="true">
-                              ·
-                            </span>
-                            <span className="font-mono text-[11px] font-semibold tabular-nums text-amber-200">
-                              {selectedYeast.hp}/{selectedYeast.maxHp} HP
-                            </span>
-                            <span className="text-slate-500" aria-hidden="true">
-                              ·
-                            </span>
-                            <span className="font-mono text-[11px] font-semibold tabular-nums text-slate-200">
-                              {turnsLeft}/{maxLife} {turnsLeft === 1 ? 'turn' : 'turns'}
-                            </span>
-                            {isBiofilmLastTurn && (
-                              <>
-                                <span className="text-slate-500" aria-hidden="true">
-                                  ·
-                                </span>
-                                <span className="font-semibold text-amber-300">
-                                  Open next turn
-                                </span>
-                              </>
-                            )}
-                            {isBlocked && (
-                              <>
-                                <span className="text-slate-500" aria-hidden="true">
-                                  ·
-                                </span>
-                                <span className="font-semibold text-rose-300">
-                                  Blocked (−1 extra turn)
-                                </span>
-                              </>
-                            )}
-                            <span className="text-slate-500" aria-hidden="true">
-                              ·
-                            </span>
-                            <span className="font-mono text-[11px] font-normal tabular-nums text-slate-300">
-                              {CONFIG.yeastUpkeepCost} Sugar/turn ·{' '}
-                              {isBiofilm
-                                ? 'Blocks conquest'
-                                : isDry
-                                  ? `−${CONFIG.yeastDryDrain} Moisture/enemy hex`
-                                  : ownerHasStrongLeech
-                                    ? '¼ yield & easier to conquer'
-                                    : '½ yield & easier to conquer'}
-                            </span>
-                          </div>
-                        </div>
-                        {touchesPlayer && (
-                          <button
-                            type="button"
-                            onClick={handleKillSelectedYeast}
-                            disabled={!selectedCanKillEnemyYeast || isRivalTurn}
-                            className={`flex min-h-[34px] shrink-0 flex-col items-center justify-center rounded-lg px-2.5 py-1 text-[11px] font-bold tracking-wide transition-all active:scale-[0.97] whitespace-nowrap ${
-                              selectedCanKillEnemyYeast && !isRivalTurn
-                                ? 'bg-rose-500 text-white hover:bg-rose-400'
-                                : 'cursor-not-allowed border border-white/12 bg-white/6 text-slate-400'
-                            }`}
-                          >
-                            <span>ATTACK YEAST</span>
-                            <span className="font-mono text-[10px] font-semibold tabular-nums opacity-95">
-                              {playerYeastAttackCost} Sugar · {playerYeastAttackDamage} dmg
-                            </span>
-                          </button>
-                        )}
-                      </div>
-                      {isBiofilm && !CONFIG.playtestMinimal && (
-                        <p className="text-[11px] italic text-teal-200/80">
-                          Yeasts build a sticky biofilm that shields them, then break it up and spread.
-                        </p>
-                      )}
-                    </div>
-                  );
-                })()}
-
-                {/* BUILD buttons on an owned empty non-Capital hex */}
-                {selectedCanBuild && (
-                  <div
-                    ref={buildGridRef}
-                    className="grid grid-cols-2 gap-1.5 border-t border-white/10 pt-2.5"
-                  >
-                    {DISTRICT_ORDER.map((distType) => {
-                      const distDef = getDistrictDefinition(distType);
-                      const cost = getDistrictCost(
-                        distType,
-                        gameState.districtsBuiltCount
-                      );
-                      const canBuildThis =
-                        canBuildSpecificDistrictForColony(
-                          gameState,
-                          'player',
-                          selectedHex.key,
-                          distType
-                        ) && !isRivalTurn;
-                      const yieldObj = getDistrictYield(
-                        distType,
-                        selectedHex.terrain,
-                        gameState.playerTraits
-                      );
-                      const isBonus =
-                        distDef.bonusTerrain === selectedHex.terrain;
-                      const brushDmg = gameState.playerTraits.includes(
-                        'antibiotic_surge'
-                      )
-                        ? CONFIG.antibioticSurgeBrushDamage
-                        : CONFIG.brushDamage;
-
-                      let effectText = '';
-                      if (distDef.fightsBacteria) {
-                        effectText = `${brushDmg} dmg/turn`;
-                      } else if (yieldObj.sugar > 0) {
-                        effectText = `+${yieldObj.sugar} Sugar`;
-                      } else if (yieldObj.moisture > 0) {
-                        effectText = `+${yieldObj.moisture} Moisture`;
-                      } else if (yieldObj.spores > 0) {
-                        effectText = `+${yieldObj.spores} Spores`;
-                      }
-
-                      return (
-                        <button
-                          key={distType}
-                          type="button"
-                          onClick={() => handleBuildDistrict(distType)}
-                          disabled={!canBuildThis}
-                          className={`flex min-h-[44px] flex-col items-start justify-center rounded-lg border px-2.5 py-1.5 text-left transition-all active:scale-[0.98] ${
-                            canBuildThis
-                              ? 'hover:brightness-115'
-                              : 'cursor-not-allowed border-white/8 bg-white/4 opacity-50'
-                          }`}
-                          style={
-                            canBuildThis
-                              ? {
-                                  borderColor: `${playerMoldDef.color}59`,
-                                  backgroundColor: `${playerMoldDef.color}1a`,
-                                }
-                              : undefined
-                          }
-                        >
-                          <div className="flex w-full items-baseline justify-between gap-1">
-                            <span className="text-xs font-semibold leading-tight text-white">
-                              {distDef.name}
-                            </span>
-                            <span className="shrink-0 font-mono text-[11px] font-semibold tabular-nums text-amber-200">
-                              {cost}S
-                            </span>
-                          </div>
-                          <span
-                            className={`text-[11px] leading-snug ${
-                              isBonus ? 'font-semibold' : 'text-slate-300'
-                            }`}
-                            style={
-                              isBonus
-                                ? { color: playerMoldDef.textColor }
-                                : undefined
-                            }
-                          >
-                            {effectText}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            ) : null;
+            <HexCard
+              gameState={gameState}
+              hex={selectedHex}
+              isRivalTurn={isRivalTurn}
+              playerDef={playerMoldDef}
+              rivalDef={rivalMoldDef}
+              claimBtnRef={claimBtnRef}
+              buildGridRef={buildGridRef}
+              onClaim={handleClaimSelected}
+              onConquer={handleConquerSelected}
+              onAttack={handleAttackSelected}
+              onAttackYeast={handleKillSelectedYeast}
+              onBuild={handleBuildDistrict}
+              onUnlock={handleOpenUnlock}
+              onClose={() =>
+                isGuidedLocked ? triggerGuidedWrongTap() : setSelectedKey(null)
+              }
+            />
+          ) : null;
 
         return (
           <>
@@ -6229,250 +5319,80 @@ export default function App() {
 
             <div
               ref={bottomHudRef}
-              className="pointer-events-none fixed inset-x-0 bottom-0 z-20 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+              className="pointer-events-none fixed inset-x-0 bottom-0 z-20 px-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))]"
             >
               <div className="mx-auto flex w-full max-w-md flex-col gap-2">
                 {(!isWideScreen || !floatingCardPos) && selectedHexCard}
 
-            {/* Expandable event log history (shows rival alerts with rival-coloured dot) */}
-            {showLogHistory && logHistory.length > 0 && (
-              <div className="pointer-events-auto max-h-40 overflow-y-auto rounded-lg border border-white/12 bg-[#0e131e]/95 px-2.5 py-2 shadow-xl backdrop-blur-md">
-                <div className="mb-1 flex items-center justify-between border-b border-white/8 pb-1">
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                    Event Log
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setShowLogHistory(false)}
-                    className="rounded px-1.5 py-0.5 text-[10px] font-medium text-slate-400 hover:bg-white/10 hover:text-white"
-                  >
-                    Close
-                  </button>
-                </div>
-                <div className="flex flex-col gap-1">
-                  {[...logHistory].reverse().map((entry) => {
-                    const clickable = Boolean(entry.coord && entry.key);
-                    return (
-                      <button
-                        key={entry.id}
-                        type="button"
-                        disabled={!clickable}
-                        onClick={() => {
-                          if (!entry.coord || !entry.key) return;
-                          setFocusTarget((prev) => ({
-                            coord: { q: entry.coord!.q, r: entry.coord!.r },
-                            token: (prev?.token ?? 0) + 1,
-                          }));
-                          setAlertPulse((prev) => ({
-                            key: entry.key!,
-                            color: rivalMoldDef.color,
-                            token: (prev?.token ?? 0) + 1,
-                          }));
-                        }}
-                        className={`flex w-full items-center gap-2 rounded px-1.5 py-1 text-left text-[11px] leading-snug ${
-                          clickable
-                            ? 'cursor-pointer text-slate-100 hover:bg-white/8'
-                            : 'cursor-default text-slate-300'
-                        }`}
-                      >
-                        <span className="shrink-0 font-mono text-[10px] tabular-nums text-slate-500">
-                          T{entry.turn}
-                        </span>
-                        {entry.isRivalAlert && (
-                          <span
-                            className="h-2 w-2 shrink-0 rounded-full"
-                            style={{ backgroundColor: rivalMoldDef.color }}
-                            aria-hidden="true"
-                          />
-                        )}
-                        <span className="min-w-0 flex-1 truncate">
-                          {entry.text}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {/* One log line above END TURN */}
-            {(() => {
-              const latestLogEntry =
-                logHistory.length > 0
-                  ? logHistory[logHistory.length - 1]
-                  : null;
-              const displayText =
-                gameState.lastEvent ?? latestLogEntry?.text ?? null;
-              if (!displayText) return null;
-              const showRivalDot =
-                latestLogEntry !== null &&
-                latestLogEntry.isRivalAlert &&
-                latestLogEntry.text === displayText;
-              return (
-                <button
-                  type="button"
-                  role="status"
-                  aria-live="polite"
-                  onClick={() => {
-                    if (isGuidedLocked) {
-                      triggerGuidedWrongTap();
-                      return;
-                    }
-                    if (logHistory.length > 0) {
-                      setShowLogHistory((v) => !v);
-                    }
-                  }}
-                  className="pointer-events-auto flex w-full items-center justify-center gap-2 truncate rounded-lg border border-white/10 bg-[#0e131e]/88 px-3 py-1.5 text-center text-xs text-slate-200 backdrop-blur-sm transition-colors hover:border-white/20"
-                >
-                  {showRivalDot && (
-                    <span
-                      className="h-2 w-2 shrink-0 rounded-full"
-                      style={{ backgroundColor: rivalMoldDef.color }}
-                      aria-hidden="true"
-                    />
-                  )}
-                  <span className="min-w-0 truncate">{displayText}</span>
-                </button>
-              );
-            })()}
-
-            <div className="pointer-events-auto flex items-center gap-2">
-              <button
-                ref={yeastBtnRef}
-                type="button"
-                onClick={handleToggleSpreadYeast}
-                disabled={
-                  !isGuidedLocked &&
-                  (isRivalTurn ||
-                    (!spreadYeastMode && !hasAnySpreadableYeast))
-                }
-                aria-disabled={isGuidedLocked || undefined}
-                title={
-                  spreadYeastMode
-                    ? 'Cancel placing Yeast'
-                    : `Place Yeast (Free · ${CONFIG.yeastUpkeepCost} Sugar/turn upkeep · ${playerYeastCount}/${playerMaxYeastAlive} alive)`
-                }
-                className={`flex h-12 shrink-0 flex-col items-center justify-center rounded-xl border px-3 text-xs font-bold tracking-wider transition-all active:scale-[0.98] whitespace-nowrap ${
-                  isGuidedLocked ||
-                  isRivalTurn ||
-                  (!spreadYeastMode && !hasAnySpreadableYeast)
-                    ? 'cursor-not-allowed border-white/10 bg-[#121722]/70 text-slate-500 opacity-55'
-                    : spreadYeastMode
-                      ? 'border-[#f3e2b3] bg-[#f3e2b3]/22 text-[#f3e2b3]'
-                      : 'border-[#f3e2b3]/45 bg-[#161a24]/94 text-[#f3e2b3] hover:border-[#f3e2b3]/75 hover:bg-[#1e2330]'
-                }`}
-              >
-                <span>{spreadYeastMode ? 'CANCEL' : 'YEAST'}</span>
-                <span className="font-mono text-[10px] font-semibold tabular-nums opacity-85">
-                  Free · {playerYeastCount}/{playerMaxYeastAlive}
-                </span>
-              </button>
-
-              {playerHasFerment && (
-                <button
-                  type="button"
-                  onClick={handleFerment}
-                  disabled={!isGuidedLocked && (isRivalTurn || !playerCanFerment)}
-                  aria-disabled={isGuidedLocked || undefined}
-                  title={
-                    gameState.playerFermentedThisTurn
-                      ? 'Already fermented this turn'
-                      : `Turn ${CONFIG.fermentSugarCost} Sugar into +${CONFIG.fermentSporeGain} Spores (once per turn)`
-                  }
-                  className={`flex h-12 shrink-0 flex-col items-center justify-center rounded-xl border px-2.5 text-xs font-bold tracking-wider transition-all active:scale-[0.98] whitespace-nowrap ${
-                    isGuidedLocked || isRivalTurn || !playerCanFerment
-                      ? 'cursor-not-allowed border-white/10 bg-[#121722]/70 text-slate-500 opacity-55'
-                      : 'border-amber-400/55 bg-[#1b1812]/94 text-amber-300 hover:border-amber-300/85 hover:bg-[#262016]'
-                  }`}
-                >
-                  <span>FERMENT</span>
-                  <span className="font-mono text-[10px] font-semibold tabular-nums opacity-85">
-                    {gameState.playerFermentedThisTurn
-                      ? 'Done'
-                      : `${CONFIG.fermentSugarCost}S→+${CONFIG.fermentSporeGain}Sp`}
-                  </span>
-                </button>
-              )}
-
-              <button
-                ref={endTurnBtnRef}
-                type="button"
-                onClick={handleEndTurn}
-                disabled={isRivalTurn}
-                aria-disabled={!isEndTurnEnabledInTutorial || undefined}
-                className={`flex h-12 flex-1 items-center justify-center rounded-xl text-sm font-bold tracking-wider shadow-lg transition-all active:scale-[0.985] ${
-                  isRivalTurn
-                    ? 'cursor-wait border'
-                    : !isEndTurnEnabledInTutorial
-                      ? 'cursor-not-allowed opacity-45'
-                      : 'hover:brightness-110'
-                }`}
-                style={
-                  isRivalTurn
-                    ? {
-                        borderColor: `${rivalMoldDef.color}66`,
-                        backgroundColor: `${rivalMoldDef.color}38`,
-                        color: rivalMoldDef.textColor,
-                      }
-                    : {
-                        backgroundColor: playerMoldDef.color,
-                        color: playerMoldDef.contrastText,
-                        boxShadow: `0 10px 24px -8px ${playerMoldDef.color}55`,
-                      }
-                }
-              >
-                {isRivalTurn
-                  ? `${rivalMoldDef.name.toUpperCase()} ACTING...`
-                  : 'END TURN'}
-              </button>
-
-              <button
-                ref={evolveBtnRef}
-                type="button"
-                onClick={handleToggleEvolve}
-                disabled={!isGuidedLocked && isRivalTurn}
-                aria-disabled={isGuidedLocked || undefined}
-                className={`relative flex h-12 shrink-0 items-center justify-center rounded-xl border px-3.5 text-xs font-bold tracking-wider transition-all active:scale-[0.98] whitespace-nowrap ${
-                  isGuidedLocked || isRivalTurn
-                    ? 'cursor-not-allowed border-white/10 bg-[#121722]/70 text-slate-500 opacity-55'
-                    : showEvolve || hasAffordableTrait
-                      ? 'hover:brightness-115'
-                      : 'border-white/16 bg-[#121722]/94 text-slate-200 hover:border-white/30 hover:text-white'
-                }`}
-                style={
-                  !isGuidedLocked && !isRivalTurn && showEvolve
-                    ? {
-                        borderColor: playerMoldDef.color,
-                        backgroundColor: `${playerMoldDef.color}36`,
-                        color: playerMoldDef.textColor,
-                      }
-                    : !isGuidedLocked && !isRivalTurn && hasAffordableTrait
-                      ? {
-                          borderColor: `${playerMoldDef.color}99`,
-                          backgroundColor: '#121a28f2',
-                          color: playerMoldDef.textColor,
-                        }
-                      : undefined
-                }
-              >
-                EVOLVE
-                {hasAffordableTrait && !isRivalTurn && !isGuidedLocked && (
-                  <span
-                    className="absolute right-2 top-2 h-2 w-2 rounded-full"
-                    style={{
-                      backgroundColor: playerMoldDef.color,
-                      boxShadow: `0 0 8px ${playerMoldDef.color}`,
-                    }}
-                    aria-label="Trait affordable"
+                {spreadYeastMode ? (
+                  <YeastHint
+                    canLeech={spreadableLeechKeys.size > 0}
+                    canBiofilm={spreadableBiofilmKeys.size > 0}
                   />
+                ) : (
+                  !isRivalTurn &&
+                  (flashText !== null ||
+                    ((isWideScreen || !selectedHexCard) && !activeNotice)) && (
+                    <ReportStrip
+                      report={turnReport}
+                      flash={selectedHexCard && !isWideScreen ? null : flashText}
+                      rivalDef={rivalMoldDef}
+                      onVisit={handleVisitMark}
+                    />
+                  )
                 )}
-              </button>
+
+                <ActionBar
+                  playerDef={playerMoldDef}
+                  rivalDef={rivalMoldDef}
+                  isRivalTurn={isRivalTurn}
+                  locked={isGuidedLocked}
+                  endTurnEnabled={isEndTurnEnabledInTutorial}
+                  ripe={isRipe || (isGuidedLocked && isEndTurnEnabledInTutorial)}
+                  onEndTurn={handleEndTurn}
+                  endTurnBtnRef={endTurnBtnRef}
+                  yeastVisible={
+                    bordersTouch || playerYeastCount > 0 || hasAnySpreadableYeast
+                  }
+                  yeastEnabled={hasAnySpreadableYeast}
+                  yeastMode={spreadYeastMode}
+                  yeastCount={playerYeastCount}
+                  yeastMax={playerMaxYeastAlive}
+                  onYeast={handleToggleSpreadYeast}
+                  yeastBtnRef={yeastBtnRef}
+                  evolveOpen={showEvolve}
+                  evolveReady={evolveReadiness.affordable}
+                  spores={gameState.resources.spores}
+                  evolveGoal={evolveReadiness.cheapest}
+                  onEvolve={handleToggleEvolve}
+                  evolveBtnRef={evolveBtnRef}
+                  hasFerment={playerHasFerment}
+                  canFerment={playerCanFerment}
+                  onFerment={handleFerment}
+                />
+              </div>
             </div>
-          </div>
-        </div>
           </>
         );
       })()}
+
+      {/* Where you lost land or are under attack, on the board and at the screen edge */}
+      {!isRivalTurn && !gameState.isGameOver && !showEvolve && (
+        <BoardMarks
+          marks={boardMarks}
+          projectCoordRef={projectCoordRef}
+          headerRef={headerRef}
+          bottomRef={bottomHudRef}
+          onJump={handleVisitMark}
+        />
+      )}
+      {bruiseToken > 0 && (
+        <div
+          key={bruiseToken}
+          className="bruise pointer-events-none fixed inset-0 z-[17]"
+          aria-hidden="true"
+        />
+      )}
 
       {/* Gated 7-Step Interactive Tutorial Overlay (first game / tutorial on) */}
       {guidedStepInfo && (
@@ -6542,6 +5462,7 @@ export default function App() {
       {showEvolve && !gameState.isGameOver && (
         <EvolutionModal
           gameState={gameState}
+          initialItem={evolveItem}
           isRivalThinking={isRivalTurn}
           previewTrait={previewTrait}
           previewSummary={traitPreviewData.summary}
@@ -6591,6 +5512,16 @@ export default function App() {
             cloudUser={cloudUser}
             reduceEffects={reduceEffects}
             onToggleReduceEffects={handleToggleReduceEffects}
+            soundOn={soundOn}
+            onToggleSound={handleToggleSound}
+            onOpenTestPanel={
+              CONFIG.playtestMinimal && playtestConsented
+                ? () => {
+                    setShowSaves(false);
+                    setShowTestPanel(true);
+                  }
+                : undefined
+            }
             onClose={() => setShowSaves(false)}
           />
         </Suspense>
@@ -6600,116 +5531,27 @@ export default function App() {
       {renderUploadToast()}
 
       {/* Victory / Defeat Endgame Panel */}
-      {gameState.isGameOver && gameOverSummary && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="game-over-title"
-          className="fixed inset-0 z-30 flex items-center justify-center bg-[#0b0d12]/78 p-4 backdrop-blur-sm"
-        >
-          <div className="w-full max-w-sm rounded-2xl border border-white/14 bg-[#121722] p-6 shadow-2xl">
-            <h2
-              id="game-over-title"
-              className="text-2xl font-bold tracking-tight"
-              style={{
-                color: gameOverSummary.isVictory
-                  ? playerMoldDef.textColor
-                  : rivalMoldDef.textColor,
-              }}
-            >
-              {gameOverSummary.title}
-            </h2>
-            <p className="mt-1.5 text-sm leading-snug text-slate-300">
-              {gameOverSummary.reasonText}
-            </p>
-
-            <div className="mt-5 grid grid-cols-2 gap-4 border-y border-white/10 py-4">
-              <div>
-                <div
-                  className="text-xs font-semibold"
-                  style={{ color: playerMoldDef.textColor }}
-                >
-                  You · {playerMoldDef.name}
-                </div>
-                <div className="mt-2">
-                  <div className="text-[11px] text-slate-400">Score</div>
-                  <div className="font-mono text-2xl font-semibold tabular-nums text-white">
-                    {playerScoreBreakdown.total}
-                  </div>
-                  <div className="mt-0.5 font-mono text-[10px] leading-snug tabular-nums text-slate-300">
-                    Spores {playerScoreBreakdown.spores} + Land {playerScoreBreakdown.land} = {playerScoreBreakdown.total}
-                  </div>
-                </div>
-                <div className="mt-2.5">
-                  <div className="text-[11px] text-slate-400">Hexes</div>
-                  <div className="font-mono text-base font-semibold tabular-nums text-slate-200">
-                    {ownedCount}
-                  </div>
-                </div>
-              </div>
-
-              <div className="border-l border-white/10 pl-4">
-                <div
-                  className="text-xs font-semibold"
-                  style={{ color: rivalMoldDef.textColor }}
-                >
-                  {rivalMoldDef.name}
-                </div>
-                <div className="mt-2">
-                  <div className="text-[11px] text-slate-400">Score</div>
-                  <div className="font-mono text-2xl font-semibold tabular-nums text-white">
-                    {rivalScoreBreakdown.total}
-                  </div>
-                  <div className="mt-0.5 font-mono text-[10px] leading-snug tabular-nums text-slate-300">
-                    Spores {rivalScoreBreakdown.spores} + Land {rivalScoreBreakdown.land} = {rivalScoreBreakdown.total}
-                  </div>
-                </div>
-                <div className="mt-2.5">
-                  <div className="text-[11px] text-slate-400">Hexes</div>
-                  <div className="font-mono text-base font-semibold tabular-nums text-slate-200">
-                    {rivalOwnedCount}
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div className="mt-5 flex flex-col gap-2">
-              <button
-                type="button"
-                onClick={handleStartMatch}
-                className="flex h-12 w-full items-center justify-center rounded-xl text-sm font-bold tracking-wide transition-all hover:brightness-110 active:scale-[0.985]"
-                style={{
-                  backgroundColor: playerMoldDef.color,
-                  color: playerMoldDef.contrastText,
-                }}
-              >
-                Play again
-              </button>
-              <div
-                className={`grid gap-2 ${
-                  CONFIG.playtestMinimal ? 'grid-cols-1' : 'grid-cols-2'
-                }`}
-              >
-                {!CONFIG.playtestMinimal && (
-                  <button
-                    type="button"
-                    onClick={() => setShowFeedback(true)}
-                    className="flex h-11 items-center justify-center rounded-xl border border-white/16 bg-white/6 text-sm font-semibold text-slate-100 transition-colors hover:border-white/30 hover:bg-white/10 active:scale-[0.985]"
-                  >
-                    Feedback
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={handleChangeMold}
-                  className="flex h-11 items-center justify-center rounded-xl border border-white/16 bg-white/6 text-sm font-semibold text-slate-200 transition-colors hover:border-white/30 hover:bg-white/10 hover:text-white active:scale-[0.985]"
-                >
-                  Change mold
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
+      {gameState.isGameOver && !isRivalTurn && (
+        <EndScreen
+          victory={gameState.winner === 'player'}
+          reason={gameState.gameOverReason}
+          turn={gameState.turn}
+          playerDef={playerMoldDef}
+          rivalDef={rivalMoldDef}
+          playerHexes={ownedCount}
+          rivalHexes={rivalOwnedCount}
+          playerSpores={gameState.resources.spores}
+          rivalSpores={gameState.rival.resources.spores}
+          playerPoints={playerScoreBreakdown.total}
+          rivalPoints={rivalScoreBreakdown.total}
+          goalHexes={goalHexes}
+          history={history}
+          onPlayAgain={handleStartMatch}
+          onChangeMold={handleChangeMold}
+          onFeedback={
+            CONFIG.playtestMinimal ? undefined : () => setShowFeedback(true)
+          }
+        />
       )}
 
       {/* Field Guide, Welcome Replay & Feedback Sheets */}

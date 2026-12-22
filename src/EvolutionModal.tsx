@@ -1,8 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Cable,
-  Check,
-  ChevronLeft,
   ChevronsRight,
   CircleDot,
   CupSoda,
@@ -10,10 +8,8 @@ import {
   DropletOff,
   Egg,
   Eye,
-  FlaskConical,
   Grid2x2,
   Layers,
-  Lock,
   MoveUpRight,
   Network,
   Pickaxe,
@@ -24,7 +20,6 @@ import {
   Sprout,
   Swords,
   Wind,
-  X,
   Zap,
   type LucideIcon,
 } from 'lucide-react';
@@ -33,31 +28,44 @@ import {
   ENZYME_ORDER,
   EnzymeId,
   GameState,
-  MUTATION_PATH_ORDER,
   MutationPath,
   TRAIT_PATHS,
-  TRAIT_PATH_ORDER,
   TraitId,
   WIN_PATH_ORDER,
+  WinTraitPath,
   canBuyEnzymeForColony,
   canBuyMutationForColony,
   countPathTier1TraitsOwned,
+  getColonyScoreBreakdown,
   getEnzymesBoughtThisTurn,
+  getHabitableControlSummary,
+  getMapTypeDefinition,
   getMutationCost,
   getMutationLevel,
   getMutationsBoughtThisTurn,
+  getTerrainDefinition,
   getTraitStatusInfo,
   hasColonyCoreUnlocked,
   hasColonyEnzyme,
+  hexDistance,
   isMutationUnlocked,
   mutationPathToTraitPath,
   traitPathToMutationPath,
 } from './rules';
 import { TraitDiagram } from './TraitDiagram';
+import { Amount, Glyph, HexPip, RESOURCE_ORDER, ResourceIcon, RichText } from './icons';
+import {
+  EvolutionItem,
+  readConquest,
+  readPlayerNet,
+  readPurchaseImpact,
+} from './readouts';
 
 interface EvolutionModalProps {
   gameState: GameState;
   isRivalThinking: boolean;
+  /** Opens with this node's details showing (used by UNLOCK on a locked hex). */
+  initialItem?: EvolutionItem | null;
   previewTrait: TraitId | null;
   previewSummary: string | null;
   onSelectPreviewTrait: (trait: TraitId | null) => void;
@@ -67,10 +75,7 @@ interface EvolutionModalProps {
   onClose: () => void;
 }
 
-type SelectedItem =
-  | { kind: 'trait'; id: TraitId }
-  | { kind: 'enzyme'; id: EnzymeId }
-  | { kind: 'mutation'; id: MutationPath };
+type NodeState = 'owned' | 'can_buy' | 'unaffordable' | 'locked';
 
 const TRAIT_ICONS: Record<string, LucideIcon> = {
   MoveUpRight,
@@ -90,7 +95,6 @@ const TRAIT_ICONS: Record<string, LucideIcon> = {
   Wind,
   Pickaxe,
   Cable,
-  FlaskConical,
   Layers,
   Swords,
   Sprout,
@@ -103,151 +107,171 @@ const ENZYME_SHORT_LABELS: Record<EnzymeId, string> = {
   amylase: 'Flour',
 };
 
-const HEX_CLIP =
-  'polygon(25% 0%, 75% 0%, 100% 50%, 75% 100%, 25% 100%, 0% 50%)';
+/** Traits whose rules text reads like a formula, said plainly. */
+const PLAIN_LINES: Partial<Record<TraitId, readonly string[]>> = {
+  apical_growth: ['Your hexes just behind the border push harder'],
+  fairy_ring: ['Even hexes three steps back push'],
+  osmotic_yeast: ['Hexes your Leech touches give almost nothing'],
+  dimorphic_switch: ['One more yeast', 'The first is free to keep and bites harder'],
+  melanin_wall: ['The rival needs far more hexes around yours to take it'],
+};
+const PLAIN_LABELS: Partial<Record<TraitId, string>> = {
+  apical_growth: 'Push harder',
+  osmotic_yeast: 'Leech drains more',
+  dimorphic_switch: 'One more yeast',
+  fairy_ring: 'Push from afar',
+};
 
-function findDefaultSelectedItem(gameState: GameState): SelectedItem {
-  if (!hasColonyCoreUnlocked(gameState, 'player')) {
-    const amylaseStatus = getTraitStatusInfo(
-      gameState,
-      'player',
-      'amylase_burst'
-    );
-    if (amylaseStatus.affordable) {
-      return { kind: 'trait', id: 'amylase_burst' };
-    }
-    for (const enzId of ENZYME_ORDER) {
-      if (canBuyEnzymeForColony(gameState, 'player', enzId)) {
-        return { kind: 'enzyme', id: enzId };
-      }
-    }
-    return { kind: 'trait', id: 'amylase_burst' };
-  }
+const HEX_PATH = 'M30 3 55 17.5v29L30 61 5 46.5v-29Z';
 
-  for (const pathId of TRAIT_PATH_ORDER) {
-    const pathDef = TRAIT_PATHS[pathId];
-    for (const traitId of [...pathDef.tier1, ...pathDef.tier2]) {
-      const status = getTraitStatusInfo(gameState, 'player', traitId);
-      if (status.affordable) return { kind: 'trait', id: traitId };
-    }
-  }
-  for (const mPath of MUTATION_PATH_ORDER) {
-    if (canBuyMutationForColony(gameState, 'player', mPath)) {
-      return { kind: 'mutation', id: mPath };
-    }
-  }
-  return { kind: 'trait', id: 'amylase_burst' };
-}
-
-function getMutationCurrentBonusText(
-  path: MutationPath,
-  level: number
-): string {
-  if (level <= 0) return 'Not mutated yet';
-  if (path === 'spread') {
-    const disc = level * CONFIG.matClaimDiscount;
-    return `−${disc} Sugar claim cost (min 1)`;
-  }
-  if (path === 'invade') {
-    const bonus = level * CONFIG.siegeSupport;
-    return `+${bonus} support on/next to rival Capital`;
-  }
-  const spores = level * CONFIG.sporulationSpores;
-  return `+${spores} Spores per turn`;
-}
-
-interface HexBadgeProps {
-  iconName: string;
+/** A cell of the colony: full = yours, glowing = can be bought, hollow = too expensive, dark = locked. */
+const Cell: React.FC<{
+  state: NodeState;
   color: string;
-  state: 'owned' | 'can_buy' | 'unaffordable' | 'locked';
-  selected?: boolean;
-  size: 'xs' | 'sm' | 'md' | 'lg';
-}
-
-const HexBadge: React.FC<HexBadgeProps> = ({
-  iconName,
-  color,
-  state,
-  selected = false,
-  size,
-}) => {
-  const Icon = TRAIT_ICONS[iconName] ?? Zap;
-
-  const dims =
-    size === 'lg'
-      ? { w: 48, h: 41, icon: 19 }
-      : size === 'md'
-        ? { w: 44, h: 38, icon: 17 }
-        : size === 'sm'
-          ? { w: 36, h: 31, icon: 14 }
-          : { w: 32, h: 28, icon: 13 };
-
-  const isOwned = state === 'owned';
-  const isLocked = state === 'locked';
-  const outlineColor = isLocked ? '#475569' : color;
-  const innerBg = isOwned ? color : isLocked ? '#141b29' : '#0d1320';
-  const iconColor = isOwned ? '#0b0f17' : isLocked ? '#64748b' : color;
-  const opacityClass =
-    state === 'locked'
-      ? 'opacity-40'
-      : state === 'unaffordable'
-        ? 'opacity-70'
-        : 'opacity-100';
-
+  selected: boolean;
+  size?: number;
+  food?: string;
+  children?: React.ReactNode;
+}> = ({ state, color, selected, size = 54, food, children }) => {
+  const owned = state === 'owned';
+  const buy = state === 'can_buy';
+  const locked = state === 'locked';
+  const fill = food
+    ? food
+    : owned
+      ? color
+      : buy
+        ? `color-mix(in srgb, ${color} 26%, #0d1316)`
+        : '#0d1316';
   return (
     <span
-      className="relative inline-flex shrink-0 items-center justify-center"
-      style={{ width: dims.w + 8, height: dims.h + 8 }}
+      className="relative inline-flex items-center justify-center"
+      style={{
+        width: size,
+        height: size * 1.07,
+        filter: buy ? `drop-shadow(0 0 9px ${color}bb)` : undefined,
+      }}
     >
-      {selected && (
-        <svg
-          width={dims.w + 8}
-          height={dims.h + 8}
-          viewBox="0 0 108 94"
-          className="pointer-events-none absolute inset-0"
-          aria-hidden="true"
-        >
-          <polygon
-            points="28,3 80,3 105,47 80,91 28,91 3,47"
-            fill="none"
-            stroke={isLocked ? '#cbd5e1' : color}
-            strokeWidth="4"
-            strokeLinejoin="round"
-          />
-        </svg>
-      )}
-
+      <svg viewBox="0 0 60 64" className="absolute inset-0 h-full w-full" aria-hidden="true">
+        {selected && (
+          <path d={HEX_PATH} fill="none" stroke="#fff" strokeWidth="8" strokeLinejoin="round" />
+        )}
+        <path
+          d={HEX_PATH}
+          fill={fill}
+          fillOpacity={food && !owned ? (locked ? 0.25 : buy ? 0.62 : 0.32) : 1}
+          stroke={locked ? '#4d5c58' : color}
+          strokeOpacity={owned || buy ? 1 : locked ? 1 : 0.75}
+          strokeWidth={owned || buy ? 4 : 2.6}
+          strokeDasharray={locked ? '5 5' : undefined}
+          strokeLinejoin="round"
+        />
+      </svg>
       <span
-        className={`relative inline-flex items-center justify-center transition-opacity ${opacityClass}`}
-        style={{
-          width: dims.w,
-          height: dims.h,
-          clipPath: HEX_CLIP,
-          backgroundColor: outlineColor,
-        }}
+        className="relative flex"
+        style={{ color: owned ? '#0a0f11' : locked ? '#8b9b96' : food ? '#fff' : color }}
       >
-        <span
-          className="flex items-center justify-center"
-          style={{
-            width: dims.w - 4,
-            height: dims.h - 4,
-            clipPath: HEX_CLIP,
-            backgroundColor: innerBg,
-          }}
-        >
-          <Icon
-            style={{ width: dims.icon, height: dims.icon, color: iconColor }}
-            strokeWidth={2.2}
-          />
-        </span>
+        {children}
       </span>
+      {owned && (
+        <span className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-[#eafff7] text-[#0a3b2e]">
+          <Glyph id="check" size={13} stroke={3.4} />
+        </span>
+      )}
     </span>
   );
 };
 
+const NodeButton: React.FC<{
+  label: string;
+  state: NodeState;
+  color: string;
+  cost: number | null;
+  selected: boolean;
+  food?: string;
+  size?: number;
+  icon: React.ReactNode;
+  extra?: React.ReactNode;
+  onPress: () => void;
+}> = ({ label, state, color, cost, selected, food, size, icon, extra, onPress }) => (
+  <button
+    type="button"
+    onClick={(e) => {
+      e.stopPropagation();
+      onPress();
+    }}
+    aria-pressed={selected}
+    data-node-state={state}
+    className="press flex w-full min-w-0 flex-col items-center px-0.5 py-1 text-center"
+  >
+    <Cell state={state} color={color} selected={selected} food={food} size={size}>
+      {icon}
+    </Cell>
+    <span
+      className={`mt-1 text-[12px] font-bold leading-[1.18] ${
+        selected || state === 'can_buy' || state === 'owned'
+          ? 'text-white'
+          : state === 'locked'
+            ? 'text-[#90a09a]'
+            : 'text-[color:var(--ink-soft)]'
+      }`}
+    >
+      <RichText text={label} size={12} />
+    </span>
+    {extra}
+    {cost !== null && state !== 'owned' && (
+      <span
+        className={`mt-0.5 text-[13px] font-extrabold ${
+          state === 'can_buy' ? 'text-white' : 'text-[#93a49d]'
+        }`}
+      >
+        {state === 'locked' ? (
+          <span className="inline-flex items-center gap-1">
+            <Glyph id="lock" size={12} stroke={2.4} />
+            <Amount id="spores" value={cost} size={12} />
+          </span>
+        ) : (
+          <Amount id="spores" value={cost} size={12} />
+        )}
+      </span>
+    )}
+  </button>
+);
+
+/** How far each way of winning has come, so a path always reads as a goal. */
+function readRoutes(state: GameState): Record<WinTraitPath, { fill: number; text: string }> {
+  const control = getHabitableControlSummary(state.hexes, state.mapType);
+  const goal = Math.ceil(
+    control.totalHabitable * getMapTypeDefinition(state.mapType).dominationFraction
+  );
+  let away = Infinity;
+  for (const h of state.hexes.values()) {
+    if (h.owner === 'player') away = Math.min(away, hexDistance(h, state.rival.capitalCoord));
+  }
+  const span = Math.max(2, hexDistance(state.playerCapitalCoord, state.rival.capitalCoord));
+  const siege = readConquest(state, state.rival.capitalKey);
+  const you = getColonyScoreBreakdown(state, 'player').total;
+  const rival = getColonyScoreBreakdown(state, 'rival').total;
+  return {
+    mycelium: {
+      fill: control.playerHabitable / Math.max(1, goal),
+      text: `${control.playerHabitable} of ${goal} hexes`,
+    },
+    fermentation: {
+      fill: away <= 1 && siege ? 0.7 + 0.3 * Math.min(1, siege.push / siege.need) : 0.7 * (1 - away / span),
+      text: away <= 1 ? 'at its Capital' : `Capital ${away} away`,
+    },
+    chemistry: {
+      fill: you / Math.max(1, you + rival),
+      text: `${you} v ${rival} points`,
+    },
+  };
+}
+
 export const EvolutionModal: React.FC<EvolutionModalProps> = ({
   gameState,
   isRivalThinking,
+  initialItem = null,
   previewTrait,
   previewSummary,
   onSelectPreviewTrait,
@@ -256,1016 +280,496 @@ export const EvolutionModal: React.FC<EvolutionModalProps> = ({
   onBuyMutation,
   onClose,
 }) => {
-  const [selectedItem, setSelectedItem] = useState<SelectedItem | null>(null);
-
-  const activeItem: SelectedItem = useMemo(
-    () => selectedItem ?? findDefaultSelectedItem(gameState),
-    [selectedItem, gameState]
-  );
-
+  const [item, setItem] = useState<EvolutionItem | null>(initialItem);
+  const treeRef = useRef<HTMLDivElement | null>(null);
   const coreUnlocked = hasColonyCoreUnlocked(gameState, 'player');
+  const routes = useMemo(() => readRoutes(gameState), [gameState]);
+  const net = useMemo(() => readPlayerNet(gameState), [gameState]);
 
-  // Compact live map preview bar when "Show on map" is tapped
+  // Keep the tapped cell in view when its details take the lower part of the screen
+  useEffect(() => {
+    if (!item) return;
+    const id = requestAnimationFrame(() => {
+      treeRef.current
+        ?.querySelector('[aria-pressed="true"]')
+        ?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    });
+    return () => cancelAnimationFrame(id);
+  }, [item]);
+
+  const traitState = (id: TraitId): NodeState => {
+    const s = getTraitStatusInfo(gameState, 'player', id);
+    return s.owned ? 'owned' : s.locked ? 'locked' : s.affordable ? 'can_buy' : 'unaffordable';
+  };
+  const isItem = (kind: EvolutionItem['kind'], id: string) =>
+    item !== null && item.kind === kind && item.id === id;
+  const pick = (next: EvolutionItem) =>
+    setItem((cur) => (cur && cur.kind === next.kind && cur.id === next.id ? null : next));
+
   if (previewTrait) {
     const def = CONFIG.traits[previewTrait];
-    const pathDef = TRAIT_PATHS[def.path];
-    const status = getTraitStatusInfo(gameState, 'player', previewTrait);
-    const canBuy = status.affordable && !isRivalThinking;
-
+    const path = TRAIT_PATHS[def.path];
     return (
-      <div className="pointer-events-none fixed inset-x-0 bottom-0 z-50 flex justify-center p-3 sm:p-5">
-        <div
-          className="pointer-events-auto w-full max-w-2xl rounded-xl border border-slate-600/80 bg-[#0d111a]/95 p-3.5 text-slate-100 shadow-2xl backdrop-blur-md sm:p-4"
-          style={{ borderTopColor: pathDef.color, borderTopWidth: 2 }}
-        >
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                <span style={{ color: pathDef.color }}>{pathDef.name}</span>
-                <span>·</span>
-                <span>Tier {def.tier}</span>
-                <span>·</span>
-                <span className="inline-flex items-center gap-1 text-slate-300">
-                  <Eye className="h-3 w-3" /> Map preview
-                </span>
-              </div>
-              <h3 className="mt-0.5 text-base font-bold text-white">
-                {def.name}
-              </h3>
-              <p className="mt-1 text-xs leading-relaxed text-slate-300">
-                {def.effectText}
+      <div className="pointer-events-none fixed inset-x-0 bottom-0 z-50 flex justify-center p-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))]">
+        <div className="agar rise-in pointer-events-auto flex w-full max-w-md items-center gap-3 px-4 py-3">
+          <div className="min-w-0 flex-1">
+            <h3 className="text-[16px] font-extrabold" style={{ color: path.color }}>
+              {def.name}
+            </h3>
+            {previewSummary && (
+              <p className="mt-0.5 text-[13px] font-semibold leading-snug text-white">
+                <RichText text={previewSummary} />
               </p>
-              {previewSummary && (
-                <p
-                  className="mt-1.5 text-xs font-medium"
-                  style={{ color: pathDef.color }}
-                >
-                  {previewSummary}
-                </p>
-              )}
-              <p className="mt-1 text-[11px] text-slate-400">
-                {status.isHalfPrice
-                  ? `Half price active (${status.currentCost} Spores instead of ${status.baseCost})`
-                  : `Half price when: ${def.adaptConditionLabel} (${Math.min(status.progress, status.target)}/${status.target})`}
-              </p>
-            </div>
-
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close Evolution"
-              className="shrink-0 rounded-lg border border-slate-700/80 bg-slate-900/90 p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white"
-            >
-              <X className="h-4 w-4" />
-            </button>
+            )}
           </div>
-
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/90 pt-3">
-            <button
-              type="button"
-              onClick={() => onSelectPreviewTrait(null)}
-              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-700/80 bg-slate-900/80 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-800"
-            >
-              <ChevronLeft className="h-3.5 w-3.5" />
-              Back to tree
-            </button>
-
-            <div className="flex items-center gap-2">
-              {status.owned ? (
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-300">
-                  <Check className="h-3.5 w-3.5" />
-                  Owned
-                </span>
-              ) : status.lockedReason === 'need_core' ? (
-                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-300/90">
-                  <Lock className="h-3.5 w-3.5" />
-                  Buy a Core item first
-                </span>
-              ) : status.lockedReason === 'chose_other' &&
-                status.lockedByTrait ? (
-                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400">
-                  <Lock className="h-3.5 w-3.5" />
-                  Locked: you chose {CONFIG.traits[status.lockedByTrait].name}
-                </span>
-              ) : status.lockedReason === 'need_tier1' ? (
-                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400">
-                  <Lock className="h-3.5 w-3.5" />
-                  Need 2 Tier 1 in {pathDef.name}
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  disabled={!canBuy}
-                  onClick={() => {
-                    onBuyTrait(previewTrait);
-                    onSelectPreviewTrait(null);
-                  }}
-                  className={`whitespace-nowrap rounded-lg px-3.5 py-1.5 text-xs font-bold transition ${
-                    canBuy
-                      ? 'text-slate-950 hover:brightness-110'
-                      : 'cursor-not-allowed border border-slate-700 bg-slate-900 text-slate-500'
-                  }`}
-                  style={canBuy ? { backgroundColor: pathDef.color } : undefined}
-                >
-                  {canBuy
-                    ? `Evolve · ${status.currentCost} Spores`
-                    : `Need ${status.currentCost} Spores`}
-                </button>
-              )}
-            </div>
-          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setItem({ kind: 'trait', id: previewTrait });
+              onSelectPreviewTrait(null);
+            }}
+            className="press blob-btn act-off h-12 shrink-0 px-5 text-[14px] font-extrabold text-white"
+          >
+            Back
+          </button>
         </div>
       </div>
     );
   }
 
-  const getVisualState = (
-    traitId: TraitId
-  ): 'owned' | 'can_buy' | 'unaffordable' | 'locked' => {
-    const status = getTraitStatusInfo(gameState, 'player', traitId);
-    if (status.owned) return 'owned';
-    if (status.locked) return 'locked';
-    if (status.affordable) return 'can_buy';
-    return 'unaffordable';
-  };
-
-  const renderCoreStrip = () => {
-    const coreDef = TRAIT_PATHS.digestion;
-    const amylaseId: TraitId = 'amylase_burst';
-    const amylaseDef = CONFIG.traits[amylaseId];
-    const amylaseStatus = getTraitStatusInfo(gameState, 'player', amylaseId);
-    const amylaseState = getVisualState(amylaseId);
-    const amylaseSelected =
-      activeItem.kind === 'trait' && activeItem.id === amylaseId;
-
+  const renderTrait = (id: TraitId, color: string, label?: string) => {
+    const def = CONFIG.traits[id];
+    const Icon = TRAIT_ICONS[def.icon] ?? Zap;
     return (
-      <div className="rounded-xl border border-amber-400/20 bg-slate-900/55 px-2 py-2 lg:px-3 lg:py-2.5">
-        <div className="mb-1.5 flex items-baseline justify-between gap-2 px-0.5">
-          <div className="flex min-w-0 items-baseline gap-2">
-            <h3
-              className="text-xs font-bold tracking-tight lg:text-sm"
-              style={{ color: coreDef.color }}
-            >
-              {coreDef.name}
-            </h3>
-            <span className="truncate text-[10.5px] text-slate-400 lg:text-xs">
-              {coreDef.subtitle}
-            </span>
-          </div>
-          {coreUnlocked && (
-            <span className="shrink-0 text-[10px] font-semibold text-emerald-300">
-              Paths open ✓
-            </span>
-          )}
-        </div>
-
-        <div className="grid grid-cols-5 gap-0.5 sm:gap-2">
-          {/* 1. Amylase Burst trait */}
-          <button
-            type="button"
-            onClick={() => setSelectedItem({ kind: 'trait', id: amylaseId })}
-            aria-pressed={amylaseSelected}
-            className="flex min-w-0 flex-col items-center rounded-md px-0.5 py-0.5 text-center transition-transform focus:outline-none focus-visible:ring-1 focus-visible:ring-slate-300 active:scale-[0.97]"
-          >
-            <span className="lg:hidden">
-              <HexBadge
-                iconName={amylaseDef.icon}
-                color={coreDef.color}
-                state={amylaseState}
-                selected={amylaseSelected}
-                size="xs"
-              />
-            </span>
-            <span className="hidden lg:inline-flex">
-              <HexBadge
-                iconName={amylaseDef.icon}
-                color={coreDef.color}
-                state={amylaseState}
-                selected={amylaseSelected}
-                size="md"
-              />
-            </span>
-            <span
-              className={`mt-0.5 w-full truncate text-[10px] font-semibold leading-tight lg:text-[11px] ${
-                amylaseSelected
-                  ? 'text-white'
-                  : amylaseStatus.owned
-                    ? 'text-slate-100'
-                    : 'text-slate-300'
-              }`}
-            >
-              Amylase
-            </span>
-            <span
-              className={`mt-0.5 whitespace-nowrap font-mono text-[9px] leading-none tabular-nums lg:text-[10px] ${
-                amylaseStatus.owned
-                  ? 'font-bold text-emerald-300'
-                  : amylaseStatus.affordable
-                    ? 'font-semibold text-amber-300'
-                    : 'text-slate-500'
-              }`}
-            >
-              {amylaseStatus.owned ? '✓' : `${amylaseStatus.currentCost} Spores`}
-            </span>
-          </button>
-
-          {/* 2–5. Enzymes (Butter, Jam, Salt, Flour) */}
-          {ENZYME_ORDER.map((enzymeId) => {
-            const enzDef = CONFIG.enzymes[enzymeId];
-            const owned = hasColonyEnzyme(gameState, 'player', enzymeId);
-            const affordable =
-              !owned &&
-              !isRivalThinking &&
-              canBuyEnzymeForColony(gameState, 'player', enzymeId);
-            const visualState: 'owned' | 'can_buy' | 'unaffordable' = owned
-              ? 'owned'
-              : affordable
-                ? 'can_buy'
-                : 'unaffordable';
-            const isSelected =
-              activeItem.kind === 'enzyme' && activeItem.id === enzymeId;
-
-            return (
-              <button
-                key={enzymeId}
-                type="button"
-                onClick={() => setSelectedItem({ kind: 'enzyme', id: enzymeId })}
-                aria-pressed={isSelected}
-                className="flex min-w-0 flex-col items-center rounded-md px-0.5 py-0.5 text-center transition-transform focus:outline-none focus-visible:ring-1 focus-visible:ring-slate-300 active:scale-[0.97]"
-              >
-                <span className="lg:hidden">
-                  <HexBadge
-                    iconName="FlaskConical"
-                    color={enzDef.color}
-                    state={visualState}
-                    selected={isSelected}
-                    size="xs"
-                  />
-                </span>
-                <span className="hidden lg:inline-flex">
-                  <HexBadge
-                    iconName="FlaskConical"
-                    color={enzDef.color}
-                    state={visualState}
-                    selected={isSelected}
-                    size="md"
-                  />
-                </span>
-                <span
-                  className={`mt-0.5 w-full truncate text-[10px] font-semibold leading-tight lg:text-[11px] ${
-                    isSelected
-                      ? 'text-white'
-                      : owned
-                        ? 'text-slate-100'
-                        : 'text-slate-300'
-                  }`}
-                >
-                  {ENZYME_SHORT_LABELS[enzymeId]}
-                </span>
-                <span
-                  className={`mt-0.5 whitespace-nowrap font-mono text-[9px] leading-none tabular-nums lg:text-[10px] ${
-                    owned
-                      ? 'font-bold text-emerald-300'
-                      : affordable
-                        ? 'font-semibold text-amber-300'
-                        : 'text-slate-500'
-                  }`}
-                >
-                  {owned ? '✓' : `${CONFIG.enzymeCost} Spores`}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
+      <NodeButton
+        key={id}
+        label={label ?? PLAIN_LABELS[id] ?? def.shortText}
+        state={traitState(id)}
+        color={color}
+        cost={getTraitStatusInfo(gameState, 'player', id).currentCost}
+        selected={isItem('trait', id)}
+        icon={<Icon size={23} strokeWidth={2.3} />}
+        onPress={() => pick({ kind: 'trait', id })}
+      />
     );
   };
 
-  const renderTraitNode = (traitId: TraitId, pathColor: string) => {
-    const def = CONFIG.traits[traitId];
-    const visualState = getVisualState(traitId);
-    const isSelected =
-      activeItem.kind === 'trait' && activeItem.id === traitId;
+  const enzymeState = (id: EnzymeId): NodeState =>
+    hasColonyEnzyme(gameState, 'player', id)
+      ? 'owned'
+      : !isRivalThinking && canBuyEnzymeForColony(gameState, 'player', id)
+        ? 'can_buy'
+        : 'unaffordable';
 
-    return (
-      <button
-        key={traitId}
-        type="button"
-        onClick={() => setSelectedItem({ kind: 'trait', id: traitId })}
-        aria-pressed={isSelected}
-        className="group flex w-full flex-col items-center rounded-md px-0.5 py-0.5 text-center transition-transform focus:outline-none focus-visible:ring-1 focus-visible:ring-slate-300 active:scale-[0.97]"
-      >
-        <span className="lg:hidden">
-          <HexBadge
-            iconName={def.icon}
-            color={pathColor}
-            state={visualState}
-            selected={isSelected}
-            size="sm"
-          />
-        </span>
-        <span className="hidden lg:inline-flex">
-          <HexBadge
-            iconName={def.icon}
-            color={pathColor}
-            state={visualState}
-            selected={isSelected}
-            size="lg"
-          />
-        </span>
-
-        <span
-          className={`mt-0.5 line-clamp-2 max-w-[104px] text-[10px] leading-[1.15] lg:mt-1 lg:max-w-[144px] lg:text-[11px] ${
-            isSelected
-              ? 'font-semibold text-white'
-              : visualState === 'locked'
-                ? 'text-slate-500'
-                : visualState === 'owned'
-                  ? 'font-medium text-slate-100'
-                  : 'text-slate-300'
-          }`}
-        >
-          {def.shortText}
-        </span>
-      </button>
-    );
-  };
-
-  const renderMutationNode = (mPath: MutationPath, pathColor: string) => {
-    const def = CONFIG.mutations[mPath];
-    const level = getMutationLevel(gameState, 'player', mPath);
-    const unlocked = isMutationUnlocked(gameState, 'player', mPath);
-    const canBuy =
-      !isRivalThinking && canBuyMutationForColony(gameState, 'player', mPath);
+  const renderMutation = (id: MutationPath, color: string) => {
+    const def = CONFIG.mutations[id];
+    const Icon = TRAIT_ICONS[def.icon] ?? Zap;
+    const level = getMutationLevel(gameState, 'player', id);
     const maxed = level >= CONFIG.mutationMaxLevel;
-    const nextCost = getMutationCost(level);
-    const isSelected =
-      activeItem.kind === 'mutation' && activeItem.id === mPath;
-
-    const visualState: 'owned' | 'can_buy' | 'unaffordable' | 'locked' =
-      level > 0
-        ? 'owned'
-        : !unlocked
-          ? 'locked'
-          : canBuy
-            ? 'can_buy'
-            : 'unaffordable';
-
-    return (
-      <button
-        type="button"
-        onClick={() => setSelectedItem({ kind: 'mutation', id: mPath })}
-        aria-pressed={isSelected}
-        className="group flex w-full flex-col items-center rounded-md px-0.5 py-0.5 text-center transition-transform focus:outline-none focus-visible:ring-1 focus-visible:ring-slate-300 active:scale-[0.97]"
-      >
-        <span className="lg:hidden">
-          <HexBadge
-            iconName={def.icon}
-            color={pathColor}
-            state={visualState}
-            selected={isSelected}
-            size="sm"
-          />
-        </span>
-        <span className="hidden lg:inline-flex">
-          <HexBadge
-            iconName={def.icon}
-            color={pathColor}
-            state={visualState}
-            selected={isSelected}
-            size="lg"
-          />
-        </span>
-
-        <span
-          className={`mt-0.5 w-full truncate text-[10px] font-semibold leading-tight lg:mt-1 lg:text-[11px] ${
-            isSelected
-              ? 'text-white'
-              : visualState === 'locked'
-                ? 'text-slate-500'
-                : 'text-slate-200'
-          }`}
-        >
-          {def.name}
-        </span>
-
-        {/* 3 level dots */}
-        <div
-          className="mt-1 flex items-center justify-center gap-1"
-          aria-label={`Level ${level} of ${CONFIG.mutationMaxLevel}`}
-        >
-          {Array.from({ length: CONFIG.mutationMaxLevel }).map((_, idx) => {
-            const filled = idx < level;
-            return (
-              <span
-                key={idx}
-                className="h-1.5 w-1.5 rounded-full lg:h-2 lg:w-2"
-                style={{
-                  backgroundColor: filled ? pathColor : 'transparent',
-                  border: `1.5px solid ${
-                    filled ? pathColor : unlocked ? '#64748b' : '#334155'
-                  }`,
-                }}
-              />
-            );
-          })}
-        </div>
-
-        <span
-          className={`mt-0.5 whitespace-nowrap font-mono text-[9.5px] leading-none tabular-nums lg:text-[10.5px] ${
-            maxed
-              ? 'font-bold text-emerald-300'
-              : canBuy
-                ? 'font-semibold text-amber-300'
-                : 'text-slate-500'
-          }`}
-        >
-          {maxed ? 'Max' : `${nextCost} Spores`}
-        </span>
-      </button>
-    );
-  };
-
-  // Compute accent color for the detail sheet border
-  const activeAccentColor =
-    activeItem.kind === 'enzyme'
-      ? CONFIG.enzymes[activeItem.id].color
-      : activeItem.kind === 'mutation'
-        ? TRAIT_PATHS[mutationPathToTraitPath(activeItem.id)].color
-        : TRAIT_PATHS[CONFIG.traits[activeItem.id].path].color;
-
-  const renderDetailSheet = () => {
-    if (activeItem.kind === 'enzyme') {
-      const enzDef = CONFIG.enzymes[activeItem.id];
-      const owned = hasColonyEnzyme(gameState, 'player', activeItem.id);
-      const boughtThisTurn = getEnzymesBoughtThisTurn(gameState, 'player');
-      const limitReached = boughtThisTurn >= CONFIG.enzymesPerTurn;
-      const canBuy =
-        !owned &&
-        !isRivalThinking &&
-        canBuyEnzymeForColony(gameState, 'player', activeItem.id);
-      const visualState: 'owned' | 'can_buy' | 'unaffordable' = owned
-        ? 'owned'
-        : canBuy
+    const state: NodeState = maxed
+      ? 'owned'
+      : !isMutationUnlocked(gameState, 'player', id)
+        ? 'locked'
+        : canBuyMutationForColony(gameState, 'player', id)
           ? 'can_buy'
           : 'unaffordable';
-
-      let btnLabel = `Release · ${CONFIG.enzymeCost} Spores`;
-      if (owned) {
-        btnLabel = 'Owned ✓';
-      } else if (limitReached) {
-        btnLabel = '1 enzyme per turn (used)';
-      } else if (gameState.resources.spores < CONFIG.enzymeCost) {
-        btnLabel = `Need ${CONFIG.enzymeCost} Spores`;
-      }
-
-      return (
-        <>
-          <div className="space-y-2.5 lg:space-y-4">
-            <div className="flex items-center gap-2.5">
-              <HexBadge
-                iconName="FlaskConical"
-                color={enzDef.color}
-                state={visualState}
-                size="md"
-              />
-              <div className="min-w-0 flex-1">
-                <h3 className="truncate text-sm font-bold text-white sm:text-base">
-                  {enzDef.name}
-                </h3>
-                <p
-                  className="truncate text-xs font-semibold"
-                  style={{ color: enzDef.color }}
-                >
-                  Core Enzyme · {CONFIG.enzymeCost} Spores
-                </p>
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <p className="text-sm font-bold leading-snug text-white">
-                {enzDef.shortText}
-              </p>
-              {!CONFIG.playtestMinimal && (
-                <p className="text-[11px] leading-snug text-slate-400">
-                  Max 1 enzyme per turn · paid in Spores · opens the 3 win paths.
-                </p>
-              )}
-            </div>
-
-            {!CONFIG.playtestMinimal && (
-              <p className="text-[11px] italic leading-snug text-slate-400">
-                {enzDef.fact}
-              </p>
-            )}
-          </div>
-
-          <div className="mt-3 flex items-center gap-2 border-t border-slate-800/80 pt-2.5 lg:mt-5 lg:pt-3.5">
-            {owned ? (
-              <button
-                type="button"
-                disabled
-                className="min-h-[40px] flex-1 cursor-default whitespace-nowrap rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-2 text-xs font-bold text-emerald-300"
-              >
-                Owned ✓
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={!canBuy}
-                onClick={() => onBuyEnzyme(activeItem.id)}
-                className={`min-h-[40px] min-w-0 flex-1 truncate rounded-lg px-3 py-2 text-xs font-bold transition ${
-                  canBuy
-                    ? 'text-slate-950 hover:brightness-110 active:scale-[0.99]'
-                    : 'cursor-not-allowed border border-slate-700/90 bg-slate-900/90 text-slate-400'
-                }`}
-                style={canBuy ? { backgroundColor: enzDef.color } : undefined}
-              >
-                {btnLabel}
-              </button>
-            )}
-          </div>
-        </>
-      );
-    }
-
-    if (activeItem.kind === 'mutation') {
-      const mPath = activeItem.id;
-      const mutDef = CONFIG.mutations[mPath];
-      const traitPath = mutationPathToTraitPath(mPath);
-      const pathDef = TRAIT_PATHS[traitPath];
-      const level = getMutationLevel(gameState, 'player', mPath);
-      const maxed = level >= CONFIG.mutationMaxLevel;
-      const unlocked = isMutationUnlocked(gameState, 'player', mPath);
-      const boughtThisTurn = getMutationsBoughtThisTurn(gameState, 'player');
-      const limitReached = boughtThisTurn >= CONFIG.mutationsPerTurn;
-      const nextCost = getMutationCost(level);
-      const canBuy =
-        !isRivalThinking && canBuyMutationForColony(gameState, 'player', mPath);
-
-      const visualState: 'owned' | 'can_buy' | 'unaffordable' | 'locked' =
-        level > 0
-          ? 'owned'
-          : !unlocked
-            ? 'locked'
-            : canBuy
-              ? 'can_buy'
-              : 'unaffordable';
-
-      let btnLabel = `Mutate · ${nextCost} Spores`;
-      if (maxed) {
-        btnLabel = 'Max level ✓';
-      } else if (!coreUnlocked) {
-        btnLabel = 'Buy a Core item first';
-      } else if (!unlocked) {
-        btnLabel = `Need 2 Tier 1 in ${pathDef.name}`;
-      } else if (limitReached) {
-        btnLabel = '1 mutation per turn (used)';
-      } else if (gameState.resources.spores < nextCost) {
-        btnLabel = `Need ${nextCost} Spores`;
-      }
-
-      return (
-        <>
-          <div className="space-y-2.5 lg:space-y-4">
-            <div className="flex items-center gap-2.5">
-              <HexBadge
-                iconName={mutDef.icon}
-                color={pathDef.color}
-                state={visualState}
-                size="md"
-              />
-              <div className="min-w-0 flex-1">
-                <h3 className="truncate text-sm font-bold text-white sm:text-base">
-                  {mutDef.name}
-                </h3>
-                <p
-                  className="truncate text-xs font-semibold"
-                  style={{ color: pathDef.color }}
-                >
-                  {mutDef.shortText}
-                </p>
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2 text-xs">
-                <span className="font-mono font-semibold tabular-nums text-slate-200">
-                  Level {level} / {CONFIG.mutationMaxLevel}
-                </span>
-                <div className="flex items-center gap-1.5">
-                  {Array.from({ length: CONFIG.mutationMaxLevel }).map(
-                    (_, idx) => (
-                      <span
-                        key={idx}
-                        className="h-2 w-2 rounded-full"
-                        style={{
-                          backgroundColor:
-                            idx < level ? pathDef.color : 'transparent',
-                          border: `1.5px solid ${
-                            idx < level ? pathDef.color : '#64748b'
-                          }`,
-                        }}
-                      />
-                    )
-                  )}
-                </div>
-              </div>
-
-              <p className="text-xs font-medium text-slate-300">
-                Current: {getMutationCurrentBonusText(mPath, level)}
-              </p>
-
-              {!maxed ? (
-                <p className="text-xs font-bold text-white">
-                  Next level: {mutDef.effectPerLevel} ·{' '}
-                  <span className="font-mono text-amber-300">
-                    {nextCost} Spores
-                  </span>
-                </p>
-              ) : (
-                <p className="text-xs font-semibold text-emerald-300">
-                  Maximum level reached
-                </p>
-              )}
-
-              {!CONFIG.playtestMinimal && (
-                <p className="text-[11px] leading-snug text-slate-400">
-                  Repeatable Tier 3 ({CONFIG.mutationBaseCost} /{' '}
-                  {CONFIG.mutationBaseCost + CONFIG.mutationStepCost} /{' '}
-                  {CONFIG.mutationBaseCost + CONFIG.mutationStepCost * 2} Spores,
-                  1 per turn). Opens after {CONFIG.tier2UnlockPerPath} Tier 1 in{' '}
-                  {pathDef.name} (no Tier 2 needed).
-                </p>
-              )}
-            </div>
-
-            {!CONFIG.playtestMinimal && (
-              <p className="text-[11px] italic leading-snug text-slate-400">
-                {mutDef.fact}
-              </p>
-            )}
-          </div>
-
-          <div className="mt-3 flex items-center gap-2 border-t border-slate-800/80 pt-2.5 lg:mt-5 lg:pt-3.5">
-            {maxed ? (
-              <button
-                type="button"
-                disabled
-                className="min-h-[40px] flex-1 cursor-default whitespace-nowrap rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-2 text-xs font-bold text-emerald-300"
-              >
-                Max level ✓
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={!canBuy}
-                onClick={() => onBuyMutation(mPath)}
-                className={`min-h-[40px] min-w-0 flex-1 truncate rounded-lg px-3 py-2 text-xs font-bold transition ${
-                  canBuy
-                    ? 'text-slate-950 hover:brightness-110 active:scale-[0.99]'
-                    : 'cursor-not-allowed border border-slate-700/90 bg-slate-900/90 text-slate-400'
-                }`}
-                style={canBuy ? { backgroundColor: pathDef.color } : undefined}
-              >
-                {btnLabel}
-              </button>
-            )}
-          </div>
-        </>
-      );
-    }
-
-    const activeTrait = activeItem.id;
-    const selDef = CONFIG.traits[activeTrait];
-    const selPathDef = TRAIT_PATHS[selDef.path];
-    const selStatus = getTraitStatusInfo(gameState, 'player', activeTrait);
-    const selVisualState = getVisualState(activeTrait);
-    const canBuySelected = selStatus.affordable && !isRivalThinking;
-
-    let mainBtnLabel = `Evolve · ${selStatus.currentCost} Spores`;
-    if (selStatus.owned) {
-      mainBtnLabel = 'Owned ✓';
-    } else if (selStatus.lockedReason === 'need_core') {
-      mainBtnLabel = 'Buy a Core item first';
-    } else if (selStatus.lockedReason === 'need_tier1') {
-      mainBtnLabel = `Need 2 Tier 1 in ${selPathDef.name}`;
-    } else if (
-      selStatus.lockedReason === 'chose_other' &&
-      selStatus.lockedByTrait
-    ) {
-      mainBtnLabel = `Locked: you chose ${CONFIG.traits[selStatus.lockedByTrait].name}`;
-    } else if (!selStatus.affordable) {
-      mainBtnLabel = `Need ${selStatus.currentCost} Spores`;
-    }
-
     return (
-      <>
-        <div className="space-y-2.5 lg:space-y-4">
-          <div className="flex items-center gap-2.5">
-            <HexBadge
-              iconName={selDef.icon}
-              color={selPathDef.color}
-              state={selVisualState}
-              size="md"
-            />
-            <div className="min-w-0 flex-1">
-              <h3 className="truncate text-sm font-bold text-white sm:text-base">
-                {selDef.name}
-              </h3>
-              <p
-                className="truncate text-xs font-semibold"
-                style={{ color: selPathDef.color }}
-              >
-                {selDef.shortText}
-              </p>
-            </div>
-          </div>
+      <NodeButton
+        label={def.shortText.replace(' per level', '')}
+        state={state}
+        color={color}
+        cost={maxed ? null : getMutationCost(level)}
+        selected={isItem('mutation', id)}
+        icon={<Icon size={23} strokeWidth={2.3} />}
+        extra={
+          <span className="mt-1 flex gap-1" aria-label={`Level ${level} of ${CONFIG.mutationMaxLevel}`}>
+            {Array.from({ length: CONFIG.mutationMaxLevel }).map((_, i) => (
+              <HexPip key={i} size={10} filled={i < level} color={color} />
+            ))}
+          </span>
+        }
+        onPress={() => pick({ kind: 'mutation', id })}
+      />
+    );
+  };
 
-          <div className="flex items-start gap-3">
-            <TraitDiagram traitId={activeTrait} color={selPathDef.color} />
-
-            <div className="min-w-0 flex-1 space-y-1">
-              {selDef.detailLines.map((line, idx) => {
-                const hasNumber = /\d/.test(line);
-                return (
-                  <p
-                    key={idx}
-                    className={`text-xs leading-snug ${
-                      hasNumber
-                        ? 'font-bold text-white'
-                        : 'font-normal text-slate-300'
-                    }`}
-                  >
-                    {line}
-                  </p>
-                );
-              })}
-
-              {!selStatus.owned && selStatus.lockedReason !== 'chose_other' && (
-                <p className="pt-1 text-[11px] leading-snug text-slate-400">
-                  {selStatus.isHalfPrice ? (
-                    <span className="font-medium text-emerald-300">
-                      Half price unlocked ({selStatus.currentCost} Spores)
-                    </span>
-                  ) : (
-                    <>
-                      Half price: {selDef.adaptConditionLabel} (
-                      <span className="font-mono tabular-nums text-slate-300">
-                        {Math.min(selStatus.progress, selStatus.target)}/
-                        {selStatus.target}
-                      </span>
-                      )
-                    </>
-                  )}
-                </p>
-              )}
-            </div>
-          </div>
-
-          {!CONFIG.playtestMinimal && (
-            <p className="text-[11px] italic leading-snug text-slate-400">
-              {selDef.fact}
-            </p>
-          )}
-        </div>
-
-        <div className="mt-3 flex items-center gap-2 border-t border-slate-800/80 pt-2.5 lg:mt-5 lg:pt-3.5">
-          {selStatus.owned ? (
-            <button
-              type="button"
-              disabled
-              className="min-h-[40px] flex-1 cursor-default whitespace-nowrap rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-2 text-xs font-bold text-emerald-300"
-            >
-              Owned ✓
-            </button>
-          ) : (
-            <button
-              type="button"
-              disabled={!canBuySelected}
-              onClick={() => onBuyTrait(activeTrait)}
-              className={`min-h-[40px] min-w-0 flex-1 truncate rounded-lg px-3 py-2 text-xs font-bold transition ${
-                canBuySelected
-                  ? 'text-slate-950 hover:brightness-110 active:scale-[0.99]'
-                  : 'cursor-not-allowed border border-slate-700/90 bg-slate-900/90 text-slate-400'
-              }`}
-              style={
-                canBuySelected
-                  ? { backgroundColor: selPathDef.color }
-                  : undefined
-              }
-            >
-              {mainBtnLabel}
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => onSelectPreviewTrait(activeTrait)}
-            className="inline-flex min-h-[40px] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-700/90 bg-slate-900/90 px-2.5 py-2 text-xs font-semibold text-slate-200 transition hover:border-slate-500 hover:bg-slate-800 hover:text-white"
-          >
-            <Eye className="h-3.5 w-3.5" />
-            Show on map
-          </button>
-        </div>
-      </>
+  /** The gate between two tiers: two cells to fill before the next tier opens. */
+  const renderGate = (pathId: WinTraitPath) => {
+    const color = TRAIT_PATHS[pathId].color;
+    const have = Math.min(
+      CONFIG.tier2UnlockPerPath,
+      countPathTier1TraitsOwned(gameState, 'player', pathId)
+    );
+    return (
+      <div
+        className="flex items-center justify-center gap-1.5 py-1"
+        aria-label={`${have} of ${CONFIG.tier2UnlockPerPath} owned to open the next step`}
+      >
+        <span className="h-px w-5" style={{ backgroundColor: `${color}66` }} />
+        {Array.from({ length: CONFIG.tier2UnlockPerPath }).map((_, i) => (
+          <HexPip key={i} size={12} filled={i < have} color={color} />
+        ))}
+        <span className="h-px w-5" style={{ backgroundColor: `${color}66` }} />
+      </div>
     );
   };
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-1.5 backdrop-blur-sm sm:p-4"
-      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="evolve-title"
+      className="dish-bg fixed inset-0 z-50 flex flex-col text-[color:var(--ink)]"
     >
+      <div className="mx-auto flex w-full max-w-2xl shrink-0 items-center gap-3 pl-4 pr-1.5 pt-[max(4px,env(safe-area-inset-top))]">
+        <h2 id="evolve-title" className="text-[22px] font-extrabold tracking-tight text-white">
+          Evolve
+        </h2>
+        <span className="ml-auto flex items-baseline gap-1.5 text-[18px] font-extrabold tabular-nums text-white">
+          <Amount id="spores" value={gameState.resources.spores} size={19} />
+          <span className="text-[13px] font-bold text-[#d9b8ff]">
+            {net.spores >= 0 ? '+' : '−'}
+            {Math.abs(net.spores)} a turn
+          </span>
+        </span>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close Evolution"
+          className="press flex h-12 w-12 items-center justify-center text-white"
+        >
+          <Glyph id="close" size={22} stroke={2.4} />
+        </button>
+      </div>
+
       <div
-        className="flex max-h-[97dvh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-slate-700/80 bg-[#0b0f17] text-slate-100 shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
+        ref={treeRef}
+        onClick={() => setItem(null)}
+        className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-2 pb-6"
       >
-        {/* Header */}
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800/90 px-3.5 py-2.5 sm:px-5 sm:py-3">
-          <h2 className="text-base font-bold tracking-tight text-white sm:text-lg">
-            Evolve
-          </h2>
-
-          <div className="flex shrink-0 items-center gap-3.5">
-            <div className="flex items-baseline gap-1 font-mono text-xs font-bold tabular-nums text-yellow-200 sm:text-sm">
-              <span>{gameState.resources.sugar}</span>
-              <span className="font-sans text-[11px] font-medium text-yellow-200/75">
-                Sugar
-              </span>
-            </div>
-
-            <div className="flex items-baseline gap-1 font-mono text-xs font-bold tabular-nums text-amber-300 sm:text-sm">
-              <span>{gameState.resources.spores}</span>
-              <span className="font-sans text-[11px] font-medium text-amber-200/80">
-                Spores
-              </span>
-            </div>
-
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close Evolution"
-              className="rounded-lg border border-slate-700/80 bg-slate-900/90 p-1.5 text-slate-300 transition hover:bg-slate-800 hover:text-white"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-        </div>
-
-        {/* Body: stacked (tree top, sheet bottom) on phone; side-by-side on lg+ */}
-        <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
-          {/* Tree section: zero horizontal scroll, aligned tiers across all 3 columns */}
-          <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-2 pt-2 pb-2 lg:px-5 lg:py-4">
-            <div className="flex flex-col gap-2.5 lg:gap-3.5">
-              {/* Full-width Core strip */}
-              {renderCoreStrip()}
-
-              {/* Core lock callout when no Core item is owned yet */}
-              {!coreUnlocked && (
-                <div className="flex items-center justify-center gap-1.5 text-[11px] font-medium text-amber-300/90">
-                  <Lock className="h-3 w-3 shrink-0" />
-                  <span>Buy a Core item first</span>
-                </div>
-              )}
-
-              {/* 3 aligned columns: Spread, Invade, Endure */}
-              <div
-                className={`grid grid-cols-3 gap-x-1.5 sm:gap-x-3 lg:gap-x-4 ${
-                  !coreUnlocked ? 'opacity-55' : ''
-                }`}
-              >
-                {/* Row 1: Path names & win-condition subtitles */}
-                {WIN_PATH_ORDER.map((pathId) => {
-                  const pathDef = TRAIT_PATHS[pathId];
-                  return (
-                    <div
-                      key={`hdr-${pathId}`}
-                      className="mb-1.5 flex min-w-0 flex-col items-center text-center lg:mb-2"
-                    >
-                      <h3
-                        className="w-full truncate text-xs font-bold tracking-tight lg:text-sm"
-                        style={{ color: pathDef.color }}
-                      >
-                        {pathDef.name}
-                      </h3>
-                      <p className="line-clamp-2 text-[9.5px] leading-tight text-slate-400 lg:text-[11px]">
-                        {pathDef.subtitle}
-                      </p>
-                    </div>
-                  );
-                })}
-
-                {/* Row 2: Tier 1 traits (all 3 columns share the same row height) */}
-                {WIN_PATH_ORDER.map((pathId) => {
-                  const pathDef = TRAIT_PATHS[pathId];
-                  return (
-                    <div
-                      key={`t1-${pathId}`}
-                      className="flex min-w-0 flex-col items-center gap-1 lg:gap-2"
-                    >
-                      {pathDef.tier1.map((traitId) =>
-                        renderTraitNode(traitId, pathDef.color)
-                      )}
-                    </div>
-                  );
-                })}
-
-                {/* Row 3: Connector Tier 1 -> Tier 2 */}
-                {WIN_PATH_ORDER.map((pathId) => {
-                  const pathDef = TRAIT_PATHS[pathId];
-                  const t1Owned = countPathTier1TraitsOwned(
-                    gameState,
-                    'player',
-                    pathId
-                  );
-                  const active =
-                    coreUnlocked && t1Owned >= CONFIG.tier2UnlockPerPath;
-                  return (
-                    <div
-                      key={`c12-${pathId}`}
-                      className="my-1 flex justify-center lg:my-1.5"
-                      aria-hidden="true"
-                    >
-                      <span
-                        className="h-3 w-[2px] rounded-full lg:h-4"
-                        style={{
-                          backgroundColor: active ? pathDef.color : '#334155',
-                          opacity: active ? 0.85 : 0.7,
-                        }}
-                      />
-                    </div>
-                  );
-                })}
-
-                {/* Row 4: Tier 2 traits (all 3 columns start at the exact same height) */}
-                {WIN_PATH_ORDER.map((pathId) => {
-                  const pathDef = TRAIT_PATHS[pathId];
-                  return (
-                    <div
-                      key={`t2-${pathId}`}
-                      className="flex min-w-0 flex-col items-center gap-1 lg:gap-2"
-                    >
-                      {pathDef.tier2.map((traitId) =>
-                        renderTraitNode(traitId, pathDef.color)
-                      )}
-                    </div>
-                  );
-                })}
-
-                {/* Row 5: Connector Tier 2 -> Tier 3 Mutation */}
-                {WIN_PATH_ORDER.map((pathId) => {
-                  const pathDef = TRAIT_PATHS[pathId];
-                  const mPath = traitPathToMutationPath(pathId);
-                  const active =
-                    mPath !== null &&
-                    isMutationUnlocked(gameState, 'player', mPath);
-                  return (
-                    <div
-                      key={`c23-${pathId}`}
-                      className="my-1 flex justify-center lg:my-1.5"
-                      aria-hidden="true"
-                    >
-                      <span
-                        className="h-3 w-[2px] rounded-full lg:h-4"
-                        style={{
-                          backgroundColor: active ? pathDef.color : '#334155',
-                          opacity: active ? 0.85 : 0.7,
-                        }}
-                      />
-                    </div>
-                  );
-                })}
-
-                {/* Row 6: Tier 3 repeatable Mutations (all 3 columns start at the exact same height) */}
-                {WIN_PATH_ORDER.map((pathId) => {
-                  const pathDef = TRAIT_PATHS[pathId];
-                  const mPath = traitPathToMutationPath(pathId);
-                  return (
-                    <div
-                      key={`t3-${pathId}`}
-                      className="flex min-w-0 flex-col items-center"
-                    >
-                      {mPath && renderMutationNode(mPath, pathDef.color)}
-                    </div>
-                  );
-                })}
-              </div>
-
-              <p className="pt-0.5 text-center text-[10px] text-slate-400 lg:pt-1 lg:text-xs">
-                Filled = yours · Outline = can buy · Faded = locked
-              </p>
-            </div>
-          </div>
-
-          {/* Detail sheet: compact bottom sheet on phone, right sidebar on lg+ */}
-          <aside
-            className="flex max-h-[42dvh] shrink-0 flex-col justify-between overflow-y-auto border-t-2 bg-[#0e1421] px-3.5 py-3 lg:max-h-none lg:w-[350px] lg:border-t-0 lg:border-l-2 lg:p-5"
-            style={{ borderColor: activeAccentColor }}
+        <div className="mx-auto max-w-2xl">
+          <section
+            className="rounded-[26px] border px-1 pb-1.5 pt-2.5"
+            style={{
+              borderColor: coreUnlocked ? 'rgba(203,238,224,0.12)' : 'rgba(251,191,36,0.6)',
+              backgroundColor: 'rgba(251,191,36,0.05)',
+            }}
           >
-            {renderDetailSheet()}
-          </aside>
+            <h3 className="flex items-baseline gap-2 px-2.5 text-[15px] font-extrabold text-[#fbbf24]">
+              {TRAIT_PATHS.digestion.name}
+              {!coreUnlocked && (
+                <span className="text-[13px] font-semibold text-[color:var(--ink-soft)]">
+                  any one opens the paths below
+                </span>
+              )}
+            </h3>
+            <div className="mt-1 grid grid-cols-5">
+              {TRAIT_PATHS.digestion.tier1.map((id) =>
+                renderTrait(id, TRAIT_PATHS.digestion.color, 'Crumb')
+              )}
+              {ENZYME_ORDER.map((id) => {
+                const def = CONFIG.enzymes[id];
+                return (
+                  <NodeButton
+                    key={id}
+                    label={ENZYME_SHORT_LABELS[id]}
+                    state={enzymeState(id)}
+                    color={def.color}
+                    food={getTerrainDefinition(def.terrain).color}
+                    cost={CONFIG.enzymeCost}
+                    selected={isItem('enzyme', id)}
+                    icon={<Glyph id="flask" size={22} stroke={2.2} />}
+                    onPress={() => pick({ kind: 'enzyme', id })}
+                  />
+                );
+              })}
+            </div>
+          </section>
+
+          <div className="mt-3 grid grid-cols-3 gap-x-1.5">
+            {WIN_PATH_ORDER.map((pathId) => {
+              const path = TRAIT_PATHS[pathId];
+              const route = routes[pathId];
+              const mutation = traitPathToMutationPath(pathId);
+              return (
+                <section
+                  key={pathId}
+                  aria-label={`${path.name}: ${path.subtitle}`}
+                  className="flex min-w-0 flex-col items-center rounded-[22px] px-0.5 pb-3 pt-2.5"
+                  style={{
+                    background: `linear-gradient(180deg, ${path.color}1f 0%, ${path.color}08 40%, transparent 100%)`,
+                  }}
+                >
+                  <h3 className="text-[16px] font-extrabold leading-none" style={{ color: path.color }}>
+                    {path.name}
+                  </h3>
+                  <span className="mt-2 h-[7px] w-[84%] overflow-hidden rounded-full bg-black/60">
+                    <span
+                      className="block h-full rounded-full"
+                      style={{
+                        width: `${Math.max(3, Math.min(1, route.fill) * 100)}%`,
+                        backgroundColor: path.color,
+                      }}
+                    />
+                  </span>
+                  <span className="mb-1.5 mt-1.5 whitespace-nowrap text-[12px] font-bold tabular-nums text-[color:var(--ink-soft)]">
+                    {route.text}
+                  </span>
+                  {path.tier1.map((id) => renderTrait(id, path.color))}
+                  <div className="mt-auto w-full">
+                    {renderGate(pathId)}
+                    {path.tier2.map((id) => renderTrait(id, path.color))}
+                    {mutation && renderMutation(mutation, path.color)}
+                  </div>
+                </section>
+              );
+            })}
+          </div>
         </div>
+      </div>
+
+      {item && (
+        <DetailSheet
+          key={`${item.kind}:${item.id}`}
+          item={item}
+          gameState={gameState}
+          isRivalThinking={isRivalThinking}
+          coreUnlocked={coreUnlocked}
+          onBuy={() => {
+            if (item.kind === 'trait') onBuyTrait(item.id);
+            else if (item.kind === 'enzyme') onBuyEnzyme(item.id);
+            else onBuyMutation(item.id);
+          }}
+          onShowOnMap={
+            item.kind === 'trait' ? () => onSelectPreviewTrait(item.id) : undefined
+          }
+          onClose={() => setItem(null)}
+        />
+      )}
+    </div>
+  );
+};
+
+const DetailSheet: React.FC<{
+  item: EvolutionItem;
+  gameState: GameState;
+  isRivalThinking: boolean;
+  coreUnlocked: boolean;
+  onBuy: () => void;
+  onShowOnMap?: () => void;
+  onClose: () => void;
+}> = ({ item, gameState, isRivalThinking, coreUnlocked, onBuy, onShowOnMap, onClose }) => {
+  const spores = gameState.resources.spores;
+  let name = '';
+  let color = '#fff';
+  let lines: readonly string[] = [];
+  let owned = false;
+  let cost = 0;
+  let canBuy = false;
+  let blocked: string | null = null;
+  let half: { label: string; progress: number; target: number; active: boolean } | null = null;
+
+  if (item.kind === 'trait') {
+    const def = CONFIG.traits[item.id];
+    const s = getTraitStatusInfo(gameState, 'player', item.id);
+    name = def.name;
+    color = TRAIT_PATHS[def.path].color;
+    lines = PLAIN_LINES[item.id] ?? def.detailLines;
+    owned = s.owned;
+    cost = s.currentCost;
+    canBuy = s.affordable;
+    if (s.lockedReason === 'need_core') blocked = 'Core first';
+    else if (s.lockedReason === 'need_tier1')
+      blocked = `Needs ${s.unlockTarget} above it (${s.tier1OwnedCount} now)`;
+    else if (s.lockedReason === 'chose_other' && s.lockedByTrait)
+      blocked = `You chose ${CONFIG.traits[s.lockedByTrait].name}`;
+    if (!s.owned && s.lockedReason !== 'chose_other') {
+      half = {
+        label: def.adaptConditionLabel,
+        progress: Math.min(s.progress, s.target),
+        target: s.target,
+        active: s.isHalfPrice,
+      };
+    }
+  } else if (item.kind === 'enzyme') {
+    const def = CONFIG.enzymes[item.id];
+    name = def.name;
+    color = def.color;
+    lines = [def.shortText];
+    owned = hasColonyEnzyme(gameState, 'player', item.id);
+    cost = CONFIG.enzymeCost;
+    canBuy = canBuyEnzymeForColony(gameState, 'player', item.id);
+    if (!owned && getEnzymesBoughtThisTurn(gameState, 'player') >= CONFIG.enzymesPerTurn) {
+      blocked = 'One food a turn';
+    }
+  } else {
+    const def = CONFIG.mutations[item.id];
+    const level = getMutationLevel(gameState, 'player', item.id);
+    name = level > 0 ? `${def.name} ${level}` : def.name;
+    color = TRAIT_PATHS[mutationPathToTraitPath(item.id)].color;
+    lines = [def.effectPerLevel];
+    owned = level >= CONFIG.mutationMaxLevel;
+    cost = getMutationCost(level);
+    canBuy = canBuyMutationForColony(gameState, 'player', item.id);
+    if (!coreUnlocked) blocked = 'Core first';
+    else if (!isMutationUnlocked(gameState, 'player', item.id))
+      blocked = `Needs ${CONFIG.tier2UnlockPerPath} above it`;
+    else if (!owned && getMutationsBoughtThisTurn(gameState, 'player') >= CONFIG.mutationsPerTurn)
+      blocked = 'One a turn';
+  }
+  canBuy = canBuy && !isRivalThinking;
+
+  const impact = useMemo(
+    () => (owned ? null : readPurchaseImpact(gameState, item)),
+    [owned, gameState, item]
+  );
+  const incomeParts = impact ? RESOURCE_ORDER.filter((r) => impact.income[r] !== 0) : [];
+  const nowParts: React.ReactNode[] = [];
+  if (impact) {
+    for (const r of incomeParts) {
+      nowParts.push(
+        <span key={r} className="inline-flex items-center gap-1 whitespace-nowrap">
+          <Amount id={r} value={impact.income[r]} signed size={16} /> a turn
+        </span>
+      );
+    }
+    if (impact.newClaims > 0)
+      nowParts.push(<span key="claims">{impact.newClaims} more hexes to claim</span>);
+    if (impact.newConquests > 0)
+      nowParts.push(<span key="conq">{impact.newConquests} rival hexes open up</span>);
+    if (impact.claimSaving > 0)
+      nowParts.push(
+        <span key="save" className="inline-flex items-center gap-1">
+          Claims cost <Amount id="sugar" value={impact.claimSaving} size={15} /> less
+        </span>
+      );
+    if (nowParts.length === 0 && item.kind === 'enzyme')
+      nowParts.push(<span key="none">none in reach yet</span>);
+  }
+
+  return (
+    <div
+      role="region"
+      aria-label={name}
+      data-evolve-detail=""
+      className="agar rise-in mx-auto max-h-[52dvh] w-[calc(100%-12px)] max-w-2xl shrink-0 overflow-y-auto px-4 pb-3.5 pt-3"
+      style={{
+        marginBottom: 'max(6px, env(safe-area-inset-bottom))',
+        borderColor: `color-mix(in srgb, ${color} 60%, transparent)`,
+      }}
+    >
+      <div className="flex items-start gap-2">
+        <h3 className="flex-1 text-[19px] font-extrabold leading-tight" style={{ color }}>
+          {name}
+        </h3>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close details"
+          className="press -mr-3 -mt-2 flex h-11 w-11 items-center justify-center text-[color:var(--ink-soft)]"
+        >
+          <Glyph id="close" size={18} />
+        </button>
+      </div>
+
+      <div className="flex items-start gap-3">
+        {item.kind === 'trait' && <TraitDiagram traitId={item.id} color={color} />}
+        <div className="min-w-0 flex-1 space-y-1">
+          {lines.map((l) => (
+            <p key={l} className="text-[15px] font-semibold leading-snug text-white">
+              <RichText text={l} size={15} />
+            </p>
+          ))}
+          {nowParts.length > 0 && (
+            <p
+              data-impact=""
+              className="flex flex-wrap items-center gap-x-3 gap-y-0.5 pt-1 text-[15px] font-extrabold text-[color:var(--mold-text)]"
+            >
+              <span className="text-[13px] font-bold text-[color:var(--ink-dim)]">Now</span>
+              {nowParts}
+            </p>
+          )}
+        </div>
+      </div>
+
+      {half && (
+        <div className="mt-2.5 flex items-center gap-2 text-[13px] font-semibold leading-snug text-[color:var(--ink-soft)]">
+          {half.active ? (
+            <span className="flex items-center gap-1.5 font-extrabold text-[#8df0c2]">
+              Half price <Glyph id="check" size={15} stroke={3} />
+            </span>
+          ) : (
+            <>
+              <span className="min-w-0 flex-1">
+                Half price: <RichText text={half.label} />
+              </span>
+              <span className="h-[6px] w-14 shrink-0 overflow-hidden rounded-full bg-black/60">
+                <span
+                  className="block h-full rounded-full"
+                  style={{ width: `${(half.progress / half.target) * 100}%`, backgroundColor: color }}
+                />
+              </span>
+              <span className="shrink-0 font-extrabold tabular-nums text-white">
+                {half.progress}/{half.target}
+              </span>
+            </>
+          )}
+        </div>
+      )}
+
+      <div className="mt-3 flex items-stretch gap-2">
+        {onShowOnMap && (
+          <button
+            type="button"
+            onClick={onShowOnMap}
+            aria-label="Show on map"
+            className="press blob-btn act-off flex h-[52px] w-[60px] items-center justify-center text-white"
+          >
+            <Eye size={22} />
+          </button>
+        )}
+        <button
+          type="button"
+          data-action="evolve"
+          onClick={onBuy}
+          disabled={!canBuy}
+          className={`press blob-btn flex h-[52px] flex-1 items-center justify-center gap-2.5 text-[16px] font-extrabold ${
+            canBuy ? '' : 'act-off'
+          }`}
+          style={
+            canBuy
+              ? {
+                  color: '#0a0f11',
+                  background: `radial-gradient(90% 90% at 26% 8%, rgba(255,255,255,0.42) 0%, transparent 55%), ${color}`,
+                  boxShadow: `inset 0 -8px 14px -8px rgba(0,0,0,0.38), 0 8px 22px -10px ${color}`,
+                }
+              : undefined
+          }
+        >
+          {owned ? (
+            <>
+              <Glyph id="check" size={18} stroke={3} /> Yours
+            </>
+          ) : blocked ? (
+            <>
+              <Glyph id="lock" size={16} /> {blocked}
+            </>
+          ) : canBuy ? (
+            <>
+              Evolve
+              <span className="inline-flex rounded-full bg-black/80 px-2.5 py-1 text-[15px] text-white">
+                <Amount id="spores" value={cost} size={15} />
+              </span>
+            </>
+          ) : (
+            <span className="inline-flex items-center gap-2">
+              <span className="inline-flex items-center gap-1 tabular-nums">
+                {spores}/{cost}
+                <ResourceIcon id="spores" size={15} />
+              </span>
+            </span>
+          )}
+        </button>
       </div>
     </div>
   );
