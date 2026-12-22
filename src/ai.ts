@@ -72,6 +72,7 @@ import {
   hasColonyTrait,
   hexDistance,
   hexKey,
+  isAdjacentToColony,
   isColonyWithinDistance,
   isHabitableForColony,
   isHexDamagedBy,
@@ -518,6 +519,7 @@ function findThreatenedRivalHexes(
 
   for (const hex of state.hexes.values()) {
     if (hex.owner !== 'rival') continue;
+    if (!isAdjacentToColony(state.hexes, hex, 'player')) continue;
     const bd = getConquestBreakdown(state, 'player', hex.key);
     if (!bd || !bd.touching) continue;
 
@@ -559,6 +561,7 @@ function computeBestPlayerConquestThreat(
   let bestThreat = 0;
   for (const hex of state.hexes.values()) {
     if (hex.owner !== 'rival') continue;
+    if (!isAdjacentToColony(state.hexes, hex, 'player')) continue;
     const bd = getConquestBreakdown(state, 'player', hex.key);
     if (!bd || bd.biofilmProtected || !bd.touching || bd.support < bd.needed) continue;
 
@@ -711,6 +714,7 @@ function buildBoardContext(state: GameState): BoardContext {
   const plannedConquests: PlannedConquestInfo[] = [];
   for (const hex of state.hexes.values()) {
     if (hex.owner !== 'player') continue;
+    if (!isAdjacentToColony(state.hexes, hex, 'rival')) continue;
     const bd = getConquestBreakdown(state, 'rival', hex.key);
     if (!bd || !bd.touching) continue;
 

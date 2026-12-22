@@ -1634,7 +1634,15 @@ export const HEX_RING3_OFFSETS: readonly AxialCoord[] = [
   { q: 2, r: 1 },
 ];
 
+const HEX_KEY_SPAN = 32;
+const hexKeyCache: (string | undefined)[] = [];
+
 export function hexKey(q: number, r: number): string {
+  if (q >= -HEX_KEY_SPAN && q < HEX_KEY_SPAN && r >= -HEX_KEY_SPAN && r < HEX_KEY_SPAN) {
+    // Reusing the same string objects keeps map lookups fast on phones
+    const i = (q + HEX_KEY_SPAN) * HEX_KEY_SPAN * 2 + r + HEX_KEY_SPAN;
+    return (hexKeyCache[i] ??= `${q},${r}`);
+  }
   return `${q},${r}`;
 }
 
@@ -2018,6 +2026,38 @@ export function countColonyHexes(
     if (hex.owner === colony) count++;
   }
   return count;
+}
+
+const hexCountCache = new WeakMap<
+  Map<string, HexTile>,
+  Record<ColonyId, number>
+>();
+
+/**
+ * Hex counts of a finished GameState (its hex map is never changed in place), counted once.
+ * Never call this on a map that is still being edited.
+ */
+function getStateHexCounts(
+  state: Pick<GameState, 'hexes'>
+): Record<ColonyId, number> {
+  let counts = hexCountCache.get(state.hexes);
+  if (!counts) {
+    counts = { player: 0, rival: 0 };
+    for (const hex of state.hexes.values()) {
+      if (hex.owner !== null) counts[hex.owner] += 1;
+    }
+    hexCountCache.set(state.hexes, counts);
+  }
+  return counts;
+}
+
+function isStateColonyOverextended(
+  state: Pick<GameState, 'hexes'>,
+  colony: ColonyId
+): boolean {
+  const counts = getStateHexCounts(state);
+  const enemy: ColonyId = colony === 'player' ? 'rival' : 'player';
+  return counts[colony] - counts[enemy] >= CONFIG.overextendGap;
 }
 
 export function countOwnedHexes(hexes: Map<string, HexTile>): number {
@@ -2538,7 +2578,7 @@ export function getClaimCostForHex(
 ): number | null {
   const hex = state.hexes.get(key);
   if (!hex) return null;
-  const ownedCount = countColonyHexes(state.hexes, colony);
+  const ownedCount = getStateHexCounts(state)[colony];
   const isDrought = colony === 'player' ? state.isDrought : state.rival.isDrought;
   const traits = getColonyTraits(state, colony);
   const mold = getColonyMold(state, colony);
@@ -2647,7 +2687,7 @@ export function getConquestCostForHex(
   const hex = state.hexes.get(key);
   if (!hex) return 0;
   const defender: ColonyId = attacker === 'player' ? 'rival' : 'player';
-  const ownedCount = countColonyHexes(state.hexes, attacker);
+  const ownedCount = getStateHexCounts(state)[attacker];
   const isDrought =
     attacker === 'player' ? state.isDrought : state.rival.isDrought;
   const attackerTraits = getColonyTraits(state, attacker);
@@ -3100,7 +3140,7 @@ export function getRequiredConquestMarginForHex(
     'leech'
   );
   const leechDiscount = getLeechYeastBonus(leechCount, attackerTraits);
-  const overextendDiscount = isColonyOverextended(state.hexes, defender) ? 1 : 0;
+  const overextendDiscount = isStateColonyOverextended(state, defender) ? 1 : 0;
   return base - leechDiscount - overextendDiscount;
 }
 
@@ -3198,6 +3238,7 @@ export function getClaimableHexKeysForColony(
 
   const traits = getColonyTraits(state, colony);
   const mold = getColonyMold(state, colony);
+  const enzymes = getColonyEnzymes(state, colony);
   const maxRange = traits.includes('airborne_conidia')
     ? CONFIG.airborneClaimRange
     : 1;
@@ -3217,21 +3258,19 @@ export function getClaimableHexKeysForColony(
 
     // Any mold can claim a Counter hex directly adjacent to its territory (bridge)
     if (hex.terrain === 'counter') {
-      for (const owned of ownedTiles) {
-        if (hexDistance(owned, hex) === 1) {
-          claimable.add(hex.key);
-          break;
-        }
-      }
+      if (isAdjacentToColony(state.hexes, hex, colony)) claimable.add(hex.key);
       continue;
     }
 
-    const enzymes = getColonyEnzymes(state, colony);
     if (!isHabitableForColony(colony, hex.terrain, traits, mold, enzymes)) continue;
 
+    if (isAdjacentToColony(state.hexes, hex, colony)) {
+      claimable.add(hex.key);
+      continue;
+    }
+    if (maxRange <= 1) continue;
     for (const owned of ownedTiles) {
-      const d = hexDistance(owned, hex);
-      if (d >= 1 && d <= maxRange) {
+      if (hexDistance(owned, hex) <= maxRange) {
         claimable.add(hex.key);
         break;
       }
@@ -3313,7 +3352,7 @@ export function getConquestBreakdown(
   const currentSugar =
     attacker === 'player' ? state.resources.sugar : state.rival.resources.sugar;
   const baseMargin = getRequiredConquestMargin(state, defender);
-  const overextendDiscount = isColonyOverextended(state.hexes, defender) ? 1 : 0;
+  const overextendDiscount = isStateColonyOverextended(state, defender) ? 1 : 0;
   const baseNeeded = baseMargin - overextendDiscount;
 
   const hex = state.hexes.get(key);
@@ -3625,6 +3664,7 @@ export function getConquerableHexKeysForColony(
   const defender: ColonyId = attacker === 'player' ? 'rival' : 'player';
   for (const hex of state.hexes.values()) {
     if (hex.owner !== defender) continue;
+    if (!isAdjacentToColony(state.hexes, hex, attacker)) continue;
     if (getConquestBreakdown(state, attacker, hex.key).canConquerIgnoringSugar) {
       result.add(hex.key);
     }
@@ -3907,6 +3947,22 @@ function cloneHexMap(hexes: Map<string, HexTile>): Map<string, HexTile> {
     next.set(k, {
       ...v,
       ...(v.flipTurns ? { flipTurns: [...v.flipTurns] } : {}),
+    });
+  }
+  return next;
+}
+
+/** Copies the map but only clones one hex: enough for actions that change a single hex. */
+function cloneHexMapForOneHex(
+  hexes: Map<string, HexTile>,
+  key: string
+): Map<string, HexTile> {
+  const next = new Map(hexes);
+  const target = next.get(key);
+  if (target) {
+    next.set(key, {
+      ...target,
+      ...(target.flipTurns ? { flipTurns: [...target.flipTurns] } : {}),
     });
   }
   return next;
@@ -4888,7 +4944,7 @@ export function claimHexForColony(
     colony === 'player' ? state.resources.sugar : state.rival.resources.sugar;
   if (currentSugar < cost) return state;
 
-  const nextHexes = cloneHexMap(state.hexes);
+  const nextHexes = cloneHexMapForOneHex(state.hexes, key);
   const nextTarget = nextHexes.get(key);
   if (!nextTarget) return state;
   const wasCrust = nextTarget.terrain === 'crust';
@@ -4964,7 +5020,7 @@ export function conquerHexForColony(
     attacker === 'player' ? state.resources.sugar : state.rival.resources.sugar;
   if (currentSugar < cost) return state;
 
-  const nextHexes = cloneHexMap(state.hexes);
+  const nextHexes = cloneHexMapForOneHex(state.hexes, key);
   const nextTarget = nextHexes.get(key);
   if (!nextTarget) return state;
 
@@ -5145,7 +5201,7 @@ export function buildDistrictForColony(
     colony === 'player' ? state.resources.sugar : state.rival.resources.sugar;
   if (currentSugar < cost) return state;
 
-  const nextHexes = cloneHexMap(state.hexes);
+  const nextHexes = cloneHexMapForOneHex(state.hexes, key);
   const target = nextHexes.get(key);
   if (!target) return state;
   target.district = district;
