@@ -537,14 +537,14 @@ export const HowToPlayGuide: React.FC<HowToPlayGuideProps> = ({
               Each enemy hex touching your colony shows a{' '}
               <strong className="font-mono text-emerald-300">support/needed</strong>{' '}
               badge (costs {CONFIG.conquestCostMultiplier}× normal claim cost,{' '}
-              {CONFIG.maxConquestsPerTurn} conquest/turn). Support counts your
+              up to {CONFIG.maxConquestsPerTurn} per turn, the second one {CONFIG.extraConquestCostMultiplier}× the price). Support counts your
               neighbours minus theirs, plus{' '}
               <strong className="text-amber-200">Attacker Pressure</strong> from
               your hexes 2 steps away (+1/3 each, or +2/3 with a district; never
               on a Capital), plus Leech Yeast.
             </p>
             <p className="text-xs leading-relaxed text-amber-200/90">
-              A hex you just lost is Settling for one turn – you need +{CONFIG.settlingExtraSupport} support to take it back. Build pressure or flank it first.
+              A hex you just lost is Settling for {CONFIG.settlingTurns} turns – you need +{CONFIG.settlingExtraSupport} support to take it back. Build pressure or flank it first.
             </p>
             <p className="text-xs leading-relaxed text-slate-300">
               Worn hexes: a hex fought over repeatedly costs +50% more to conquer per recent flip (resets after {CONFIG.wornHexWindow} quiet turns).
@@ -574,25 +574,29 @@ export const HowToPlayGuide: React.FC<HowToPlayGuideProps> = ({
               caption="Leech attacks enemy hexes (4 turns) · Biofilm shields your hex (3 turns)"
             />
             <p className="text-sm leading-relaxed text-slate-300">
-              Tap <strong className="text-[#f3e2b3]">YEAST</strong> and choose{' '}
-              <strong className="text-rose-300">Leech (attack)</strong> or{' '}
-              <strong className="text-teal-300">Biofilm (defend)</strong>.
+              Tap <strong className="text-[#f3e2b3]">YEAST</strong>, then a
+              hex: on an enemy hex it is a{' '}
+              <strong className="text-rose-300">Leech (attack)</strong>, on your
+              own a <strong className="text-teal-300">Biofilm (defend)</strong>.
             </p>
             <ul className="space-y-1 text-xs leading-relaxed text-slate-200">
               <li>
-                • <strong className="text-amber-200">Free to place</strong> (0
-                Sugar), costs{' '}
+                • Costs{' '}
                 <strong className="font-mono text-amber-200">
-                  {CONFIG.yeastUpkeepCost} Sugar/turn
+                  {CONFIG.yeastSpreadCost} Sugar
                 </strong>{' '}
-                upkeep (oldest starves if unpaid; max {CONFIG.yeastMaxAlive}{' '}
-                alive, 1 new/turn).
+                to place and{' '}
+                <strong className="font-mono text-sky-300">
+                  {CONFIG.yeastUpkeepCost} Moisture/turn
+                </strong>{' '}
+                while it lives (max {CONFIG.yeastMaxAlive} alive,{' '}
+                {CONFIG.yeastPerTurn} new/turn).
               </li>
               <li>
                 • <strong className="text-rose-300">Leech (attack):</strong>{' '}
                 placed on an enemy border hex; lives {CONFIG.yeastLeechLifespan}{' '}
                 turns, halves adjacent enemy yields (¼ with Osmotic Yeast), and
-                gives −2/−3/−4 conquest margin. Removed if you take its hex.
+                adds +2/+3/+4 push when you conquer. Removed if you take its hex.
               </li>
               <li>
                 • <strong className="text-teal-300">Biofilm (defend):</strong>{' '}
@@ -601,18 +605,8 @@ export const HowToPlayGuide: React.FC<HowToPlayGuideProps> = ({
                 turn so the enemy always gets an open turn.
               </li>
               <li>
-                • <strong className="text-slate-100">Blocking:</strong> a Leech
-                touching an enemy yeast has no effect and loses 1 extra turn of
-                life each turn. Biofilm is not weakened by touching.
-              </li>
-              <li>
-                • Every Yeast has {CONFIG.yeastMaxHp} HP: attack an enemy Yeast
-                for{' '}
-                <strong className="font-mono text-white">
-                  {CONFIG.yeastKillCost} Sugar
-                </strong>{' '}
-                (1 damage), or wear it down with a Brush ({CONFIG.brushDamage}{' '}
-                dmg/turn).
+                • A Leech next to an enemy Biofilm does nothing. Nobody can
+                attack yeast; it leaves when its time is up.
               </li>
             </ul>
             <p className="text-[11px] italic text-teal-200/85">

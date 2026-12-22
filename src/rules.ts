@@ -178,6 +178,8 @@ export interface DifficultyDefinition {
   aiMaxConquestsPerTurn: number;
   /** The rival only conquers every Nth turn. */
   aiConquestEvery: number;
+  /** For this many turns the rival leaves a hex you just took from it alone (except near its Capital). */
+  aiRetakeRest: number;
   /** Turns of peace: the rival does not conquer before this turn. */
   aiFirstConquestTurn: number;
   /** How much the rival is drawn to your Capital (1 = full). */
@@ -654,28 +656,28 @@ export const CONFIG = {
   baseConquestMargin: 1,
   settlingExtraSupport: 2,
   /** How many of the loser's own turns a freshly taken hex stays Settling. */
-  settlingTurns: 2,
+  settlingTurns: 3,
   overextendGap: 10,
   maxConquestsPerTurn: 2,
   /** Each further conquest in the same turn costs this many times more Sugar. */
-  extraConquestCostMultiplier: 2,
-  dominationFraction: 0.45,
+  extraConquestCostMultiplier: 3,
+  dominationFraction: 0.3,
   landScorePerHex: 10,
 
   // Mold identity modifiers (all applied to final Sugar cost, Math.round, min 1)
   identity: {
-    penicilliumConquestMult: 1.2,
+    penicilliumConquestMult: 1.1,
     rhizopusClaimMult: 0.8,
     rhizopusDefendConquestMult: 0.8,
-    aspergillusDefendConquestMult: 1.3,
-    aspergillusClaimMult: 1.05,
-    cladosporiumHitConquestMult: 0.65,
+    aspergillusDefendConquestMult: 1.2,
+    aspergillusClaimMult: 1.1,
+    cladosporiumHitConquestMult: 0.55,
     cladosporiumAttackConquestMult: 1.5,
     cladosporiumDamageDurationTurns: 1,
     fusariumSameTerrainMult: 0.8,
     fusariumOtherTerrainMult: 1.3,
     neurosporaMomentumStep: 0.1,
-    neurosporaMomentumMaxSteps: 3,
+    neurosporaMomentumMaxSteps: 2,
   },
 
   // Evolution trait effect & discount numbers
@@ -686,7 +688,7 @@ export const CONFIG = {
   /** Amylase Burst feeds on at most this many Crumb hexes. */
   amylaseCrumbCap: 8,
   glycerolJamSeaYield: {
-    sugar: 3,
+    sugar: 2,
     moisture: 0,
     spores: 0,
   },
@@ -698,9 +700,9 @@ export const CONFIG = {
   /** Spores for the first Core item (enzyme). */
   enzymeCost: 10,
   /** Each Core item you already own makes the next enzyme this much more expensive. */
-  enzymeCostStep: 12,
+  enzymeCostStep: 15,
   /** Each trait or mutation you already own (Core excluded) adds this to the price of the next one. */
-  traitCostStep: 14,
+  traitCostStep: 18,
   enzymesPerTurn: 1,
   amylaseFlourDunesYield: {
     sugar: 2,
@@ -803,7 +805,7 @@ export const CONFIG = {
     bread_slice: {
       id: 'bread_slice',
       label: 'Bread Slice',
-      dominationFraction: 0.45,
+      dominationFraction: 0.3,
       checkDominationAtRoundEnd: false,
     },
     leftovers: {
@@ -836,6 +838,7 @@ export const CONFIG = {
       aiLandLeadCap: 2,
       aiMaxConquestsPerTurn: 1,
       aiConquestEvery: 2,
+      aiRetakeRest: 5,
       aiFirstConquestTurn: 16,
       aiCapitalDrive: 0.2,
       aiUsesPressure: false,
@@ -857,10 +860,11 @@ export const CONFIG = {
       aiLandLeadCap: 12,
       aiMaxConquestsPerTurn: 1,
       aiConquestEvery: 1,
+      aiRetakeRest: 3,
       aiFirstConquestTurn: 10,
-      aiCapitalDrive: 0.3,
+      aiCapitalDrive: 0.4,
       aiUsesPressure: false,
-      aiBuildBias: 2,
+      aiBuildBias: 2.5,
       aiYeastEvery: 2,
     },
     hard: {
@@ -874,14 +878,15 @@ export const CONFIG = {
       aiNestAware: 1,
       aiSporeFarm: 0.6,
       aiBrushBias: 3,
-      aiSugarIncomeMult: 1.15,
+      aiSugarIncomeMult: 1,
       aiLandLeadCap: Number.POSITIVE_INFINITY,
       aiMaxConquestsPerTurn: Number.POSITIVE_INFINITY,
       aiConquestEvery: 1,
+      aiRetakeRest: 0,
       aiFirstConquestTurn: 1,
       aiCapitalDrive: 1,
       aiUsesPressure: true,
-      aiBuildBias: 1,
+      aiBuildBias: 2.5,
       aiYeastEvery: 1,
     },
   } as Record<DifficultyId, DifficultyDefinition>,
@@ -894,7 +899,7 @@ export const CONFIG = {
       color: '#19e3c2',
       textColor: '#7afce8',
       contrastText: '#061714',
-      abilityText: 'Bacteria attacks cost 2 Sugar (was 4). Conquests cost ×1.2.',
+      abilityText: 'Bacteria attacks cost 2 Sugar (was 4). Conquests cost ×1.1.',
       startingTrait: null,
       hasFireWaker: false,
     },
@@ -905,7 +910,7 @@ export const CONFIG = {
       color: '#ff6a1a',
       textColor: '#ff9a5c',
       contrastText: '#1a0902',
-      abilityText: 'Fire Waker + Momentum (−10% per streak turn, max −30%). Conquered hexes never get Settling.',
+      abilityText: 'Fire Waker + Momentum (−10% per streak turn, max −20%). Conquered hexes never get Settling.',
       startingTrait: null,
       hasFireWaker: true,
     },
@@ -927,7 +932,7 @@ export const CONFIG = {
       color: '#f2b632',
       textColor: '#fbd16b',
       contrastText: '#191202',
-      abilityText: 'Enemy pays ×1.3 to conquer your hexes. Claiming costs ×1.05.',
+      abilityText: 'Enemy pays ×1.2 to conquer your hexes. Claiming costs ×1.1.',
       startingTrait: null,
       hasFireWaker: false,
     },
@@ -949,7 +954,7 @@ export const CONFIG = {
       color: '#6f5cff',
       textColor: '#b0a6ff',
       contrastText: '#ffffff',
-      abilityText: 'Hexes need 2 hits to fall (×0.65/hit; not Capital). Own conquests cost ×1.5.',
+      abilityText: 'Hexes need 2 hits to fall (×0.55/hit; not Capital). Own conquests cost ×1.5.',
       startingTrait: null,
       hasFireWaker: false,
     },
@@ -1364,10 +1369,10 @@ export const CONFIG = {
       category: 'digestion',
       name: 'Osmotolerance',
       effectText:
-        'You can claim Jam Sea (+3 Sugar each) and Salt Fields (+2 Spores each).',
+        'You can claim Jam Sea (+2 Sugar each) and Salt Fields (+2 Spores each).',
       shortText: 'Eat Jam and Salt',
       detailLines: [
-        'You can claim Jam Sea (+3 Sugar each)',
+        'You can claim Jam Sea (+2 Sugar each)',
         'and Salt Fields (+2 Spores each)',
       ],
       fact: 'A few tough molds grow on jam and salted food.',
@@ -1588,7 +1593,7 @@ export const CONFIG = {
       name: 'Pectinase',
       terrain: 'jam_sea',
       color: '#c83760',
-      shortText: 'Eat Jam, +3 Sugar each.',
+      shortText: 'Eat Jam, +2 Sugar each.',
       fact: 'Pectinase is how mold softens fruit.',
       cost: 10,
     },
@@ -2440,23 +2445,19 @@ export function hasAnyAffordableTrait(
 
 export function getHabitableControlSummary(
   hexes: Map<string, HexTile>,
-  mapType: MapTypeId = 'bread_slice'
+  _mapType: MapTypeId = 'bread_slice'
 ): HabitableControlSummary {
   let totalHabitable = 0;
   let playerHabitable = 0;
   let rivalHabitable = 0;
 
-  const isCounterMap = mapType !== 'bread_slice';
-
   for (const hex of hexes.values()) {
     // Crust hexes etched into Crumb via Citric Etch never count for Domination.
     // Counter (bridge) hexes never count for Domination.
     if (hex.etchedFromCrust) continue;
-    if (isCounterMap) {
-      if (hex.terrain === 'crust' || hex.terrain === 'counter') continue;
-    } else {
-      if (!isHabitableTerrain(hex.terrain)) continue;
-    }
+    // Everything else counts on every map, also Burnt Lands, Jam and Salt:
+    // the land you hold is the same number in the territory race and in the Score.
+    if (hex.terrain === 'crust' || hex.terrain === 'counter') continue;
     totalHabitable++;
     if (hex.owner === 'player') playerHabitable++;
     else if (hex.owner === 'rival') rivalHabitable++;

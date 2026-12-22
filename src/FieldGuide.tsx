@@ -104,17 +104,17 @@ const DISTRICT_REAL_LIFE: Record<DistrictType, string> = {
 
 const MOLD_BIOLOGY: Record<MoldId, string> = {
   penicillium:
-    'The blue-green mold on old bread and oranges. In 1928 Alexander Fleming noticed that it killed bacteria around it, and discovered penicillin. In the game: attacks on bacteria cost 2 Sugar instead of 4, while conquests cost ×1.2.',
+    'The blue-green mold on old bread and oranges. In 1928 Alexander Fleming noticed that it killed bacteria around it, and discovered penicillin. In the game: attacks on bacteria cost 2 Sugar instead of 4, while conquests cost ×1.1.',
   neurospora:
-    'An orange-pink bread mold that is famous for appearing after fires: heat wakes up its spores, and it is often the first thing to grow on burnt plants. In the game: claims Burnt Lands and gains Momentum (−10% conquest cost per consecutive conquest turn, up to −30%), but conquered hexes never get Settling.',
+    'An orange-pink bread mold that is famous for appearing after fires: heat wakes up its spores, and it is often the first thing to grow on burnt plants. In the game: claims Burnt Lands and gains Momentum (−10% conquest cost per consecutive conquest turn, up to −20%), but conquered hexes never get Settling.',
   fusarium:
     'A pink-purple mold that attacks living plants from the inside and causes wilt diseases in crops like bananas and wheat. In the game: claiming or conquering terrain that matches an adjacent Fusarium hex costs ×0.8, while any other terrain costs ×1.3.',
   aspergillus:
-    'A yellow-green to black mold. One species, Aspergillus niger, is used by industry to make citric acid, the sour in soft drinks. In the game: enemies pay ×1.3 to conquer its hexes, while its own claims cost ×1.05.',
+    'A yellow-green to black mold. One species, Aspergillus niger, is used by industry to make citric acid, the sour in soft drinks. In the game: enemies pay ×1.2 to conquer its hexes, while its own claims cost ×1.1.',
   rhizopus:
     'Black bread mold. It is one of the fastest-growing molds and spreads with runners that arch over the surface. In the game: claiming empty hexes costs ×0.8, while enemies conquer its hexes at ×0.8 cost.',
   cladosporium:
-    'One of the most common molds in the air, dark olive to black. Its dark pigment, melanin, protects it from sun and drying out. In the game: its non-Capital hexes take 2 hits to fall (×0.65 cost per hit), while its own conquests cost ×1.5.',
+    'One of the most common molds in the air, dark olive to black. Its dark pigment, melanin, protects it from sun and drying out. In the game: its non-Capital hexes take 2 hits to fall (×0.55 cost per hit), while its own conquests cost ×1.5.',
 };
 
 const MAP_DESCRIPTIONS: Record<MapTypeId, string> = {
@@ -574,7 +574,7 @@ export const FieldGuide: React.FC<FieldGuideProps> = ({
                   'Claim: tap an empty hex that touches your colony and pay Sugar. Each new hex costs a bit more than the last.',
                   'Build: tap one of your hexes to build a district on it.',
                   'Evolve: open EVOLVE and spend Spores on a trait.',
-                  `Conquer: take a rival hex if you surround it with more of your hexes than they have around it. A hex you just lost is Settling for one turn – you need +${CONFIG.settlingExtraSupport} support to take it back. Build pressure or flank it first. Worn hexes fought over repeatedly cost +50% more per recent flip (resets after ${CONFIG.wornHexWindow} quiet turns).`,
+                  `Conquer: take a rival hex if you surround it with more of your hexes than they have around it. A hex you just lost is Settling for ${CONFIG.settlingTurns} turns – you need +${CONFIG.settlingExtraSupport} support to take it back. Build pressure or flank it first. Worn hexes fought over repeatedly cost +50% more per recent flip (resets after ${CONFIG.wornHexWindow} quiet turns).`,
                   'Tap END TURN. The rival plays, then bacteria move.',
                 ].map((step, idx) => (
                   <li
@@ -611,8 +611,8 @@ export const FieldGuide: React.FC<FieldGuideProps> = ({
               <div className="rounded-xl border border-white/10 bg-[#111622] p-4">
                 <div className="font-mono text-sm font-bold text-sky-300">Moisture</div>
                 <p className="mt-1 text-sm leading-relaxed text-slate-300">
-                  Keeps you alive. If it runs out you are in drought: claims cost double
-                  and you lose your farthest hex each turn. Max{' '}
+                  Keeps you alive. If it runs out you are in drought: claims cost half as much again
+                  and, from the second dry turn, you lose an outer hex each turn. Max{' '}
                   <span className="font-mono font-semibold text-white">
                     {CONFIG.moistureCap}
                   </span>
@@ -905,22 +905,20 @@ export const FieldGuide: React.FC<FieldGuideProps> = ({
                 <div className="min-w-0 flex-1">
                   <h3 className="text-base font-bold text-white">Yeast</h3>
                   <p className="mt-1.5 text-sm leading-relaxed text-slate-300">
-                    Free to place (0 Sugar),{' '}
-                    {CONFIG.yeastUpkeepCost} Sugar/turn upkeep (oldest starves
-                    if unpaid; max {CONFIG.yeastMaxAlive} alive, or 4 with
-                    Dimorphic Switch, 1 new/turn).{' '}
-                    <strong className="text-rose-300">Leech (attack)</strong>{' '}
-                    sits on an enemy border hex for {CONFIG.yeastLeechLifespan}{' '}
-                    turns, cuts adjacent enemy yields in half (¼ with Osmotic
-                    Yeast), and reduces conquest margin by 2/3/4.{' '}
-                    <strong className="text-teal-300">Biofilm (defend)</strong>{' '}
-                    sits on your own non-Capital border hex for{' '}
-                    {CONFIG.yeastBiofilmLifespan} turns, blocking conquest until
-                    it expires at the end of your turn. A Leech touching an
-                    enemy yeast has no effect and loses 1 extra turn each turn;
-                    Biofilm is not weakened. Every Yeast has {CONFIG.yeastMaxHp}{' '}
-                    HP: attack for {CONFIG.yeastKillCost} Sugar (1 damage) or
-                    damage it with Brushes ({CONFIG.brushDamage} damage/turn).
+                    Costs {CONFIG.yeastSpreadCost} Sugar to place and{' '}
+                    {CONFIG.yeastUpkeepCost} Moisture per turn while it lives
+                    (max {CONFIG.yeastMaxAlive} alive, or 4 with Dimorphic
+                    Switch, {CONFIG.yeastPerTurn} new per turn). Where you put
+                    it decides what it is.{' '}
+                    <strong className="text-rose-300">Leech (attack)</strong>:
+                    on an enemy border hex. For {CONFIG.yeastLeechLifespan}{' '}
+                    turns it cuts enemy yields around it in half (¼ with
+                    Osmotic Yeast) and helps you conquer.{' '}
+                    <strong className="text-teal-300">Biofilm (defend)</strong>:
+                    on your own border hex, not the Capital. For{' '}
+                    {CONFIG.yeastBiofilmLifespan} turns that hex cannot be
+                    conquered, and enemy Leeches next to it do nothing. Nobody
+                    can attack yeast; it leaves when its time is up.
                   </p>
                   <p className="mt-1.5 text-xs italic text-teal-200/85">
                     Yeasts build a sticky biofilm that shields them, then break it up and spread.
@@ -943,7 +941,7 @@ export const FieldGuide: React.FC<FieldGuideProps> = ({
                     hexes, then send swarms that eat hexes. Brushes and your Capital
                     damage them. Destroying a swarm gives{' '}
                     <span className="font-mono font-semibold text-amber-200">
-                      {CONFIG.swarmDestroyReward} Sugar
+                      {CONFIG.swarmDestroyReward} Spores
                     </span>
                     , a nest gives{' '}
                     <span className="font-mono font-semibold text-amber-200">
