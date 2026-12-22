@@ -174,6 +174,10 @@ export interface DifficultyDefinition {
   aiSugarIncomeMult: number;
   /** The rival stops claiming empty land once it is this many hexes ahead of you. */
   aiLandLeadCap: number;
+  /** Most empty hexes the rival claims in one turn. */
+  aiMaxClaimsPerTurn: number;
+  /** Chance (0 to 1, fixed by seed and turn) that the rival claims nothing this turn. */
+  aiClaimRestChance: number;
   /** Most hexes the rival conquers in one turn (never above the shared rule limit). */
   aiMaxConquestsPerTurn: number;
   /** The rival only conquers every Nth turn. */
@@ -835,7 +839,9 @@ export const CONFIG = {
       aiSporeFarm: 0,
       aiBrushBias: 0,
       aiSugarIncomeMult: 0.85,
-      aiLandLeadCap: 2,
+      aiLandLeadCap: Number.POSITIVE_INFINITY,
+      aiMaxClaimsPerTurn: 3,
+      aiClaimRestChance: 0.25,
       aiMaxConquestsPerTurn: 1,
       aiConquestEvery: 2,
       aiRetakeRest: 5,
@@ -858,6 +864,8 @@ export const CONFIG = {
       aiBrushBias: 0,
       aiSugarIncomeMult: 1,
       aiLandLeadCap: 12,
+      aiMaxClaimsPerTurn: Number.POSITIVE_INFINITY,
+      aiClaimRestChance: 0,
       aiMaxConquestsPerTurn: 1,
       aiConquestEvery: 1,
       aiRetakeRest: 3,
@@ -880,6 +888,8 @@ export const CONFIG = {
       aiBrushBias: 3,
       aiSugarIncomeMult: 1,
       aiLandLeadCap: Number.POSITIVE_INFINITY,
+      aiMaxClaimsPerTurn: Number.POSITIVE_INFINITY,
+      aiClaimRestChance: 0,
       aiMaxConquestsPerTurn: Number.POSITIVE_INFINITY,
       aiConquestEvery: 1,
       aiRetakeRest: 0,
