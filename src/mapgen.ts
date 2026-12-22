@@ -269,6 +269,42 @@ function placeBacteriaNests(
   }));
 }
 
+/** Turns a few free Crumb hexes near each Capital into Morsels (one-time Spores). */
+function placeStartMorsels(
+  rng: SeededRng,
+  orderedHexes: readonly HexTile[],
+  nests: readonly BacteriaNest[],
+  playerCapitalCoord: AxialCoord,
+  rivalCapitalCoord: AxialCoord
+): void {
+  const nestKeys = new Set(nests.map((n) => n.key));
+  const placed: HexTile[] = [];
+  for (const dist of CONFIG.startMorselDistances) {
+    const picks: HexTile[] = [];
+    for (const [own, other] of [
+      [playerCapitalCoord, rivalCapitalCoord],
+      [rivalCapitalCoord, playerCapitalCoord],
+    ]) {
+      const pool = orderedHexes.filter(
+        (t) =>
+          t.owner === null &&
+          t.terrain === 'crumb' &&
+          !nestKeys.has(t.key) &&
+          hexDistance(t, own) === dist &&
+          hexDistance(t, other) > dist &&
+          placed.every((p) => hexDistance(p, t) >= 2)
+      );
+      if (pool.length > 0) picks.push(pickRandom(rng, pool));
+    }
+    // Fair or not at all
+    if (picks.length < 2) continue;
+    for (const p of picks) {
+      p.terrain = 'morsel';
+      placed.push(p);
+    }
+  }
+}
+
 function generateMapOnce(seed: number, radius: number): GeneratedMap {
   const rng = createSeededRng(seed);
   const hexes = new Map<string, HexTile>();
@@ -436,6 +472,9 @@ function generateMapOnce(seed: number, radius: number): GeneratedMap {
     playerCapitalCoord,
     rivalCapitalCoord
   );
+
+  // Step 7: early finds, the same number at the same distance for both molds.
+  placeStartMorsels(rng, orderedHexes, nests, playerCapitalCoord, rivalCapitalCoord);
 
   return { hexes, nests, playerCapitalCoord, rivalCapitalCoord };
 }

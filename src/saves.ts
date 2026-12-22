@@ -77,6 +77,8 @@ export interface SerializedGameState {
   gameOverReason: GameOverReason;
   winner: ColonyId | null;
   isDrought: boolean;
+  droughtTurns?: number;
+  sporesSpent?: number;
   lastDroughtLostKey: string | null;
   playerConquestsThisTurn: number;
   playerYeastSpreadThisTurn?: number;
@@ -265,6 +267,8 @@ export function serializeGameState(state: GameState): SerializedGameState {
     gameOverReason: state.gameOverReason,
     winner: state.winner,
     isDrought: state.isDrought,
+    droughtTurns: state.droughtTurns ?? 0,
+    sporesSpent: state.sporesSpent ?? 0,
     lastDroughtLostKey: state.lastDroughtLostKey,
     playerConquestsThisTurn: state.playerConquestsThisTurn,
     playerYeastSpreadThisTurn: state.playerYeastSpreadThisTurn,
@@ -386,6 +390,7 @@ export function deserializeGameState(raw: unknown): GameState | null {
       shade: typeof h.shade === 'number' ? h.shade : 0,
       district,
       ...(h.etchedFromCrust ? { etchedFromCrust: true } : {}),
+      ...(h.morselEaten ? { morselEaten: true } : {}),
       ...(h.settledBy === 'player' || h.settledBy === 'rival'
         ? { settledBy: h.settledBy }
         : {}),
@@ -498,6 +503,8 @@ export function deserializeGameState(raw: unknown): GameState | null {
           return (
             typeof obj.id === 'string' &&
             (obj.owner === 'player' || obj.owner === 'rival') &&
+            // Dry yeast from old saves no longer exists
+            obj.strain !== 'dry' &&
             typeof obj.q === 'number' &&
             typeof obj.r === 'number'
           );
@@ -506,9 +513,7 @@ export function deserializeGameState(raw: unknown): GameState | null {
           const strain: YeastStrain =
             y.strain === 'biofilm'
               ? 'biofilm'
-              : y.strain === 'dry'
-                ? 'dry'
-                : 'leech';
+              : 'leech';
           const turnsLeft =
             typeof y.turnsLeft === 'number' &&
             Number.isFinite(y.turnsLeft) &&
@@ -567,6 +572,8 @@ export function deserializeGameState(raw: unknown): GameState | null {
     gameOverReason,
     winner,
     isDrought: Boolean(s.isDrought),
+    droughtTurns: typeof s.droughtTurns === 'number' ? s.droughtTurns : 0,
+    sporesSpent: typeof s.sporesSpent === 'number' ? s.sporesSpent : 0,
     lastDroughtLostKey:
       typeof s.lastDroughtLostKey === 'string' ? s.lastDroughtLostKey : null,
     playerConquestsThisTurn:
@@ -613,6 +620,8 @@ export function deserializeGameState(raw: unknown): GameState | null {
       mold: r.mold,
       resources: rivalResources,
       isDrought: Boolean(r.isDrought),
+      droughtTurns: typeof r.droughtTurns === 'number' ? r.droughtTurns : 0,
+      sporesSpent: typeof r.sporesSpent === 'number' ? r.sporesSpent : 0,
       lastDroughtLostKey:
         typeof r.lastDroughtLostKey === 'string' ? r.lastDroughtLostKey : null,
       districtsBuiltCount: normalizeDistrictCounts(r.districtsBuiltCount),

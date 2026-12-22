@@ -434,7 +434,7 @@ export const HowToPlayGuide: React.FC<HowToPlayGuideProps> = ({
             </h2>
             <p className="text-xs leading-relaxed text-slate-300">
               Tap one of your own empty hexes to build a district (each copy of
-              the same type costs +{CONFIG.districtCostStep} more Sugar):
+              the same type costs more Sugar):
             </p>
             <div className="space-y-1.5 text-xs">
               {DISTRICT_ORDER.map((did) => {
