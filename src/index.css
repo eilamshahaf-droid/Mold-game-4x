@@ -164,3 +164,250 @@ body,
   animation: raceCountPop 0.32s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+
+/* ------------------------------------------------------------------
+   MoldX surfaces: agar, glass and growth.
+   Panels are slabs of dark agar with a wet rim, never perfectly square.
+   --mold / --mold-ink / --mold-text are set per match from the player's mold.
+   ------------------------------------------------------------------ */
+:root {
+  --agar-deep: #090c10;
+  --agar: #10171a;
+  --agar-lit: #1b2729;
+  --rim: rgba(203, 238, 224, 0.16);
+  --rim-strong: rgba(203, 238, 224, 0.32);
+  --ink: #eef5f1;
+  --ink-soft: #b9c8c2;
+  --ink-dim: #93a49d;
+  --danger: #ff6b5e;
+  --danger-ink: #ffc9c2;
+  --warn: #ffc163;
+  --mold: #19e3c2;
+  --mold-ink: #061714;
+  --mold-text: #7afce8;
+}
+
+.agar {
+  color: var(--ink);
+  background:
+    radial-gradient(130% 150% at 14% -20%, rgba(120, 190, 170, 0.15) 0%, transparent 52%),
+    linear-gradient(180deg, #162023 0%, var(--agar) 45%, #0c1215 100%);
+  border: 1px solid var(--rim);
+  border-radius: 22px 18px 24px 17px / 18px 23px 17px 24px;
+  box-shadow:
+    inset 0 1px 0 rgba(235, 255, 247, 0.12),
+    inset 0 -16px 26px -20px rgba(0, 0, 0, 0.9),
+    0 14px 30px -14px rgba(0, 0, 0, 0.9);
+}
+
+.agar-danger {
+  border-color: rgba(255, 107, 94, 0.75);
+  background:
+    radial-gradient(120% 160% at 10% -10%, rgba(255, 107, 94, 0.34) 0%, transparent 60%),
+    linear-gradient(180deg, #34161a 0%, #1f1013 100%);
+}
+
+.agar-warn {
+  border-color: rgba(255, 193, 99, 0.55);
+  background:
+    radial-gradient(120% 160% at 10% -10%, rgba(255, 193, 99, 0.2) 0%, transparent 60%),
+    linear-gradient(180deg, #2a2116 0%, #171310 100%);
+}
+
+/* Fullscreen sheets */
+.dish-bg {
+  background:
+    radial-gradient(90% 55% at 50% 0%, rgba(112, 178, 158, 0.14) 0%, transparent 70%),
+    linear-gradient(180deg, #0f1619 0%, #0a0d11 60%);
+}
+
+/* Buttons are soft bodies: they sink and spread a little when pressed */
+.press {
+  transition:
+    transform 0.22s cubic-bezier(0.3, 1.7, 0.5, 1),
+    filter 0.15s ease,
+    background-color 0.2s ease,
+    border-color 0.2s ease,
+    box-shadow 0.25s ease,
+    color 0.2s ease;
+  touch-action: manipulation;
+}
+.press:active:not(:disabled):not([aria-disabled='true']) {
+  transform: scale(1.025, 0.93);
+  filter: brightness(1.16);
+  transition-duration: 0.05s;
+}
+button:focus-visible {
+  outline: 2px solid var(--rim-strong);
+  outline-offset: 2px;
+}
+
+.blob-btn {
+  border-radius: 17px 20px 16px 21px / 20px 16px 21px 17px;
+}
+
+.act-primary {
+  color: var(--mold-ink);
+  background:
+    radial-gradient(90% 90% at 26% 8%, rgba(255, 255, 255, 0.42) 0%, transparent 55%),
+    var(--mold);
+  box-shadow:
+    inset 0 -8px 14px -8px rgba(0, 0, 0, 0.38),
+    0 8px 20px -10px var(--mold);
+}
+.act-fight {
+  color: #fff;
+  background:
+    radial-gradient(90% 90% at 26% 8%, rgba(255, 255, 255, 0.3) 0%, transparent 55%),
+    #cf2f45;
+  box-shadow:
+    inset 0 -8px 14px -8px rgba(0, 0, 0, 0.45),
+    0 8px 20px -10px #ff4d63;
+}
+.act-off {
+  color: var(--ink-soft);
+  background: rgba(214, 236, 228, 0.05);
+  box-shadow: inset 0 0 0 1.5px rgba(214, 236, 228, 0.2);
+}
+
+/* END TURN: a quiet outline while there is still something to do, a ripe body when there is not */
+.end-quiet {
+  color: var(--mold-text);
+  background: linear-gradient(180deg, #172124 0%, #0f1619 100%);
+  box-shadow:
+    inset 0 0 0 1.5px color-mix(in srgb, var(--mold) 46%, transparent),
+    0 10px 22px -14px #000;
+}
+.end-ripe {
+  color: var(--mold-ink);
+  background:
+    radial-gradient(80% 90% at 26% 6%, rgba(255, 255, 255, 0.45) 0%, transparent 55%),
+    var(--mold);
+  animation: ripe 2.6s ease-in-out infinite;
+}
+@keyframes ripe {
+  0%, 100% {
+    box-shadow:
+      inset 0 -8px 14px -8px rgba(0, 0, 0, 0.35),
+      0 0 0 0 color-mix(in srgb, var(--mold) 50%, transparent),
+      0 8px 22px -8px var(--mold);
+  }
+  50% {
+    box-shadow:
+      inset 0 -8px 14px -8px rgba(0, 0, 0, 0.35),
+      0 0 0 6px color-mix(in srgb, var(--mold) 0%, transparent),
+      0 8px 30px -4px var(--mold);
+  }
+}
+
+@keyframes riseIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.985);
+  }
+}
+.rise-in {
+  animation: riseIn 0.24s cubic-bezier(0.2, 1.1, 0.35, 1);
+}
+
+@keyframes dropIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -12px, 0);
+  }
+}
+.drop-in {
+  animation: dropIn 0.24s cubic-bezier(0.2, 1.1, 0.35, 1);
+}
+
+@keyframes numberPop {
+  35% {
+    transform: scale(1.18);
+  }
+}
+.number-pop {
+  display: inline-block;
+  animation: numberPop 0.34s cubic-bezier(0.2, 1.4, 0.4, 1);
+}
+
+@keyframes thirst {
+  50% {
+    opacity: 0.55;
+  }
+}
+.thirst {
+  animation: thirst 1.3s ease-in-out infinite;
+}
+
+/* Losing land bruises the edge of the screen once */
+@keyframes bruise {
+  0% {
+    opacity: 0;
+  }
+  18% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+.bruise {
+  opacity: 0;
+  box-shadow: inset 0 0 90px 26px rgba(255, 62, 50, 0.62);
+  animation: bruise 1.5s ease-out;
+}
+
+@keyframes markPulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.55;
+    transform: scale(1.09);
+  }
+}
+.mark-pulse {
+  transform-origin: center;
+  animation: markPulse 1.2s ease-in-out infinite;
+}
+
+.lane-grow {
+  transition: width 0.5s cubic-bezier(0.3, 1, 0.4, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .end-ripe,
+  .rise-in,
+  .drop-in,
+  .number-pop,
+  .thirst,
+  .mark-pulse {
+    animation: none !important;
+  }
+  .press {
+    transition: none;
+  }
+  .press:active:not(:disabled) {
+    transform: none;
+  }
+}
+
+/* A petri dish: agar under a glass rim with one hard highlight */
+.dish {
+  position: relative;
+  border-radius: 9999px;
+  padding: 3.5%;
+  background: linear-gradient(150deg, rgba(235, 255, 247, 0.55), rgba(140, 180, 168, 0.14) 45%, rgba(235, 255, 247, 0.32));
+}
+.dish::after {
+  content: '';
+  position: absolute;
+  inset: 3.5%;
+  border-radius: 9999px;
+  box-shadow:
+    inset 0 0 0 1px rgba(0, 0, 0, 0.55),
+    inset 0 0 22px 2px rgba(0, 0, 0, 0.62);
+  background: radial-gradient(42% 24% at 32% 13%, rgba(255, 255, 255, 0.34) 0%, transparent 100%);
+  pointer-events: none;
+}
