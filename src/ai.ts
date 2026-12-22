@@ -14,7 +14,6 @@ import {
   MoldId,
   MutationPath,
   TRAIT_ORDER,
-  TraitId,
   TraitPath,
   applyRivalStartOfTurn,
   attackBacteriaForColony,
@@ -51,6 +50,8 @@ import {
   getDifficultyDefinition,
   getDistrictCost,
   getDistrictYield,
+  getDistrictYieldOnHex,
+  getEnzymeCost,
   getLeechYeastBonus,
   getMaxConquestsPerTurn,
   getMaxYeastAlive,
@@ -173,6 +174,8 @@ interface BoardContext {
   nestAware: number;
   sporeFarm: number;
   brushBias: number;
+  capitalDrive: number;
+  buildBias: number;
   isNearPlayer: boolean;
   isTouchingPlayer: boolean;
   minDistToPlayerCap: number;
@@ -441,11 +444,12 @@ function evaluatePlayerHexValueForRival(
   }
 
   // Capital Siege bonus: conquering hexes adjacent to the player's Capital collapses its defense!
+  const capitalDrive = getDifficultyDefinition(state.difficulty).aiCapitalDrive;
   const distToPlayerCap = hexDistance(hex, state.playerCapitalCoord);
   if (distToPlayerCap === 1) {
-    value += 28;
+    value += 28 * capitalDrive;
   } else if (distToPlayerCap === 2) {
-    value += 9;
+    value += 9 * capitalDrive;
   }
 
   // Capital is x3 value plus instant-victory priority
@@ -774,6 +778,8 @@ function buildBoardContext(state: GameState): BoardContext {
     nestAware: diffDef.aiNestAware,
     sporeFarm: diffDef.aiSporeFarm,
     brushBias: diffDef.aiBrushBias,
+    capitalDrive: diffDef.aiCapitalDrive,
+    buildBias: diffDef.aiBuildBias,
     isNearPlayer,
     isTouchingPlayer,
     minDistToPlayerCap,
@@ -808,7 +814,7 @@ function generateYeastCandidates(
     : CONFIG.yeastLeechDiscount;
 
   // Leech: Sugar to place, Moisture to keep. Never placed when Moisture is low.
-  if (ctx.moisture < CONFIG.aiYeastMinMoisture) return;
+  if (!canRivalUseYeastNow(state)) return;
   const nextYeastIsFree =
     state.rival.traits.includes('dimorphic_switch') &&
     !state.yeastCells.some((c) => c.owner === 'rival');
@@ -820,7 +826,7 @@ function generateYeastCandidates(
     CONFIG.yeastSpreadCost * costFactor + upkeepPenalty;
 
   const canConquerMoreThisTurn =
-    state.rival.conquestsThisTurn < getMaxConquestsPerTurn(state, 'rival');
+    state.rival.conquestsThisTurn < getRivalConquestAllowance(state);
   const rivalHasOsmotic = hasColonyTrait(state, 'rival', 'osmotic_yeast');
   const leechYieldMult = rivalHasOsmotic ? 1.55 : 1.1;
 
@@ -931,13 +937,27 @@ function generateYeastCandidates(
   }
 }
 
+/** The rival keeps its yeast for when Moisture allows it, and uses less of it on lower difficulties. */
+function canRivalUseYeastNow(state: GameState): boolean {
+  if (state.rival.resources.moisture < CONFIG.aiYeastMinMoisture) return false;
+  return state.turn % getDifficultyDefinition(state.difficulty).aiYeastEvery === 0;
+}
+
+/** Difficulty pacing: how many hexes the rival may conquer this turn (never above the shared rule). */
+function getRivalConquestAllowance(state: GameState): number {
+  const d = getDifficultyDefinition(state.difficulty);
+  if (state.turn < d.aiFirstConquestTurn) return 0;
+  if (d.aiConquestEvery > 1 && state.turn % d.aiConquestEvery !== 0) return 0;
+  return Math.min(d.aiMaxConquestsPerTurn, getMaxConquestsPerTurn(state, 'rival'));
+}
+
 function generateConquestCandidates(
   state: GameState,
   ctx: BoardContext,
   candidates: CandidateAction[],
   unaffordable: UnaffordableOpportunity[]
 ): void {
-  if (state.rival.conquestsThisTurn >= getMaxConquestsPerTurn(state, 'rival')) {
+  if (state.rival.conquestsThisTurn >= getRivalConquestAllowance(state)) {
     return;
   }
 
@@ -1030,6 +1050,13 @@ function generateClaimCandidates(
   ctx: BoardContext,
   candidates: CandidateAction[]
 ): void {
+  // Less greedy on lower difficulties: no more free land while well ahead of the player
+  if (
+    ctx.ownedCount - ctx.playerOwnedCount >=
+    getDifficultyDefinition(state.difficulty).aiLandLeadCap
+  ) {
+    return;
+  }
   const claimableKeys = getClaimableHexKeysForColony(state, 'rival');
   if (claimableKeys.size === 0) return;
 
@@ -1237,10 +1264,10 @@ function generateClaimCandidates(
 
     // Strategic advance toward the player's Capital to contest center & crack the enemy border
     const distToPlayerCap = hexDistance(hex, state.playerCapitalCoord);
-    value += Math.max(0, 14 - distToPlayerCap) * 0.65;
+    value += Math.max(0, 14 - distToPlayerCap) * 0.65 * ctx.capitalDrive;
     if (distToPlayerCap < ctx.minDistToPlayerCap && ctx.ownedCount >= 9) {
       // Spearhead bonus: strictly pushing our frontier closer to the player's Capital!
-      value += ctx.income.sugar >= 18 ? 9.5 : 6.0;
+      value += (ctx.income.sugar >= 18 ? 9.5 : 6.0) * ctx.capitalDrive;
     }
 
     // Close in on nearby awake nests sitting just out of attack range (distance 2) so we can kill them
@@ -1307,7 +1334,7 @@ function generateDistrictCandidates(
     let bestHexScore = -Infinity;
 
     for (const hex of freeRivalHexes) {
-      const y = getDistrictYield(type, hex.terrain, state.rival.traits);
+      const y = getDistrictYieldOnHex(state.hexes, hex, type, state.rival.traits);
       const perTurn = weightedYield(y, ctx.weights);
       // Income per turn * turns left / cost
       let score = ((perTurn * economyHorizon) / Math.max(1, cost)) * 2.1 - cost * 0.35;
@@ -1330,16 +1357,22 @@ function generateDistrictCandidates(
       }
 
       if (type === 'pin_forest') {
-        if (ctx.turnsLeft >= 15 && state.rival.districtsBuiltCount.pin_forest < 4) {
-          score += 2.2;
+        const wantedPins = 4 * ctx.buildBias;
+        if (
+          ctx.turnsLeft >= 15 &&
+          state.rival.districtsBuiltCount.pin_forest < wantedPins
+        ) {
+          score += 2.2 * ctx.buildBias;
         } else if (ctx.income.sugar >= 30) {
           score -= 6;
         }
       }
 
       if (type === 'spore_head') {
-        if (ctx.income.spores >= 7 && ctx.turnsLeft > 15) {
+        if (ctx.income.spores >= 7 * ctx.buildBias && ctx.turnsLeft > 15) {
           score -= 6;
+        } else if (ctx.turnsLeft > 5) {
+          score += 4 * (ctx.buildBias - 1);
         }
       }
 
@@ -1746,7 +1779,7 @@ function generateEvolutionCandidates(
         break;
       case 'amylase_burst':
         rawValue =
-          (ownedCrumb * 1.15 * Math.min(12, ctx.turnsLeft)) / 6 +
+          (Math.min(CONFIG.amylaseCrumbCap, ownedCrumb) * 1.15 * Math.min(12, ctx.turnsLeft)) / 6 +
           2 +
           (!rivalCoreUnlocked ? 8 : 0);
         break;
@@ -1997,7 +2030,7 @@ export function planRivalTurnActions(
   // using Spores (keeping its Sugar for expansion).
   if (
     !current.isGameOver &&
-    current.rival.resources.spores >= CONFIG.enzymeCost
+    current.rival.resources.spores >= getEnzymeCost(current, 'rival')
   ) {
     const rivalHexes: HexTile[] = [];
     for (const h of current.hexes.values()) {
@@ -2153,7 +2186,7 @@ export function planRivalTurnActions(
     !canWinImmediately &&
     current.rival.yeastSpreadThisTurn < 1 &&
     current.rival.resources.sugar >= 6 &&
-    current.rival.resources.moisture >= CONFIG.aiYeastMinMoisture &&
+    canRivalUseYeastNow(current) &&
     current.yeastCells.filter((c) => c.owner === 'rival').length <
       getMaxYeastAlive(current.rival.traits)
   ) {

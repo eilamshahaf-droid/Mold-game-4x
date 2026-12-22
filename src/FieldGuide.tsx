@@ -697,7 +697,7 @@ export const FieldGuide: React.FC<FieldGuideProps> = ({
               {DISTRICT_ORDER.map((districtId) => {
                 const def = CONFIG.districts[districtId];
                 const backdrop: TerrainType = def.bonusTerrain ?? 'crumb';
-                const costLabel = `Base ${def.baseCost} Sugar (+${CONFIG.districtCostStep} each)`;
+                const costLabel = `Base ${def.baseCost} Sugar (+${def.costStep} each)`;
 
                 let effectLine = '';
                 if (districtId === 'brush') {
