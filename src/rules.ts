@@ -3493,6 +3493,115 @@ export function getConquestBreakdown(
   };
 }
 
+export interface ConquestReason {
+  /** 1-3 word English label, e.g. "Your hexes". */
+  label: string;
+  /** Always a positive integer. */
+  amount: number;
+}
+
+export interface ConquestReadout {
+  /** Everything helping the attacker, added up. Never negative. */
+  push: number;
+  /** What the hex demands. Never negative. push >= need means the hex can be taken. */
+  need: number;
+  /** max(0, need - push) */
+  missing: number;
+  /** True when tapping Conquer right now works (push, turn limit, Biofilm and Sugar all fine). */
+  canConquer: boolean;
+  cost: number;
+  /** What adds up to `push`. */
+  reasons: ConquestReason[];
+  /** What adds up to `need`. */
+  needReasons: ConquestReason[];
+  /** Why it is blocked when canConquer is false ('support' = push too low). */
+  blockedCode: ConquestBlockedCode;
+}
+
+/**
+ * The one conquest summary the UI and the canvas show. `side` is the attacker.
+ * It is the same rule as getConquestBreakdown, with every minus moved to the other side,
+ * so both numbers are plain positive integers.
+ */
+export function getConquestReadout(
+  state: GameState,
+  key: string,
+  side: ColonyId
+): ConquestReadout {
+  const bd = getConquestBreakdown(state, side, key);
+  const add = (list: ConquestReason[], label: string, amount: number) => {
+    if (amount > 0) list.push({ label, amount });
+  };
+  const reasons: ConquestReason[] = [];
+  const needReasons: ConquestReason[] = [];
+  const touchesTarget = bd.touching;
+  add(reasons, 'Touching hexes', bd.attackerNeighbors);
+  add(reasons, 'Hexes behind', bd.pressure);
+  add(reasons, 'Leech', bd.yeastBonus);
+  add(reasons, 'Siege', bd.siegeBonus);
+  add(reasons, 'Enemy overstretched', touchesTarget ? bd.overextendDiscount : 0);
+  if (touchesTarget) {
+    add(needReasons, 'Enemy hexes', bd.defenderNeighbors);
+    add(needReasons, 'Base', CONFIG.baseConquestMargin);
+    add(needReasons, 'Melanin Wall', bd.baseMargin - CONFIG.baseConquestMargin);
+    add(needReasons, 'Settling', bd.settlingExtra);
+  }
+  const sum = (list: ConquestReason[]) => list.reduce((n, r) => n + r.amount, 0);
+  const push = sum(reasons);
+  const need = sum(needReasons);
+  return {
+    push,
+    need,
+    missing: Math.max(0, need - push),
+    canConquer: bd.canConquerWithSugar,
+    cost: bd.cost,
+    reasons,
+    needReasons,
+    blockedCode: bd.blockedCode,
+  };
+}
+
+/** `turnsLeft` value that means "no drought in sight". */
+export const MOISTURE_SAFE_TURNS = 99;
+
+export interface MoistureForecast {
+  /** Moisture change at the start of this side's next turn (can be negative). */
+  net: number;
+  /**
+   * Turns until drought starts if nothing changes: 1 = next turn, 0 = in drought now
+   * and still losing Moisture, MOISTURE_SAFE_TURNS = never.
+   */
+  turnsLeft: number;
+}
+
+export function getMoistureForecast(
+  state: GameState,
+  side: ColonyId
+): MoistureForecast {
+  const enemy: ColonyId = side === 'player' ? 'rival' : 'player';
+  const income = calculateTurnIncomeForColony(
+    state.hexes,
+    side,
+    getColonyTraits(state, side),
+    getColonyMold(state, side),
+    state.yeastCells,
+    getColonyEnzymes(state, side),
+    getColonyMutations(state, side),
+    getColonyTraits(state, enemy)
+  );
+  const net =
+    income.moisture - getNextUpkeep(countColonyHexes(state.hexes, side));
+  const moisture =
+    side === 'player' ? state.resources.moisture : state.rival.resources.moisture;
+  const inDrought = side === 'player' ? state.isDrought : state.rival.isDrought;
+  if (net >= 0) return { net, turnsLeft: MOISTURE_SAFE_TURNS };
+  if (inDrought) return { net, turnsLeft: 0 };
+  return {
+    net,
+    turnsLeft: Math.min(MOISTURE_SAFE_TURNS, Math.floor(moisture / -net) + 1),
+  };
+}
+
 export function canConquerHexForColony(
   state: GameState,
   attacker: ColonyId,
