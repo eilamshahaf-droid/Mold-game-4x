@@ -102,12 +102,12 @@ import { PlaytestSurveyV2Modal } from './PlaytestSurveyV2Modal';
 import { AdminExportPage } from './AdminExportPage';
 import { OnboardingCardsModal } from './OnboardingCardsModal';
 import {
-  GuidedStepInfo,
-  GuidedStepNumber,
-  GuidedTutorialOverlay,
-  SugarIncomeFlight,
-  formatTouchVerb,
-} from './GuidedTutorial';
+  FIRST_DISH_STEPS,
+  createFirstDishState,
+  planFirstDishRivalTurn,
+  type DishAction,
+} from './firstDish';
+import { FirstDishEndCard, FirstDishOverlay } from './FirstDishOverlay';
 import { EndTurnNudgeModal, WinConditionsModal } from './EndTurnNudgeModal';
 import { TopBar, RaceBar, StretchedChip } from './TopBar';
 import { HexCard } from './HexCard';
@@ -809,18 +809,10 @@ export default function App() {
     createInitialTutorialState()
   );
   const [showOnboardingCards, setShowOnboardingCards] = useState<boolean>(false);
-  const [guidedStep, setGuidedStep] = useState<GuidedStepNumber | null>(null);
-  const [step2ClaimsDone, setStep2ClaimsDone] = useState<number>(0);
-  const [step6Phase, setStep6Phase] = useState<'end_turn' | 'watch_rival'>(
-    'end_turn'
-  );
-  const [guidedShakeToken, setGuidedShakeToken] = useState<number>(0);
-  const [guidedWrongTapsOnStep, setGuidedWrongTapsOnStep] = useState<number>(0);
+  // First Dish (scripted tutorial): index into FIRST_DISH_STEPS, null in a normal game
+  const [dishStep, setDishStep] = useState<number | null>(null);
+  const [dishShakeToken, setDishShakeToken] = useState<number>(0);
   const [happyBurst, setHappyBurst] = useState<AlertPulseTarget | null>(null);
-  const [guidedToast, setGuidedToast] = useState<string | null>(null);
-  const [sugarFlightAmount, setSugarFlightAmount] = useState<number | null>(
-    null
-  );
   const [showEndTurnNudge, setShowEndTurnNudge] = useState<boolean>(false);
   const [nudgeHighlightActive, setNudgeHighlightActive] =
     useState<boolean>(false);
@@ -963,12 +955,11 @@ export default function App() {
     createEmptyBacteriaEvents()
   );
   const turnLoggedForGameOverRef = useRef<boolean>(false);
-  const guidedStepRef = useRef<GuidedStepNumber | null>(guidedStep);
-  guidedStepRef.current = guidedStep;
-  const step6PhaseRef = useRef<'end_turn' | 'watch_rival'>(step6Phase);
-  step6PhaseRef.current = step6Phase;
-  const guidedToastTimerRef = useRef<number | null>(null);
-  const sugarFlightTimerRef = useRef<number | null>(null);
+  const startDishRef = useRef<() => void>(() => {});
+  const dishStepRef = useRef<number | null>(dishStep);
+  dishStepRef.current = dishStep;
+  /** The board as it was when the current First Dish step began. */
+  const dishBaseRef = useRef<GameState | null>(null);
   const nudgeHighlightTimerRef = useRef<number | null>(null);
   const startAfterOnboardingRef = useRef<boolean>(false);
   const prevRaceCountsRef = useRef<{ player: number; rival: number }>({
@@ -1001,35 +992,12 @@ export default function App() {
     setFlashText(null);
   }, []);
 
-  const showGuidedToastMessage = useCallback((text: string) => {
-    if (guidedToastTimerRef.current !== null) {
-      window.clearTimeout(guidedToastTimerRef.current);
-    }
-    setGuidedToast(text);
-    guidedToastTimerRef.current = window.setTimeout(() => {
-      setGuidedToast(null);
-      guidedToastTimerRef.current = null;
-    }, 3000);
-  }, []);
-
   const triggerHappyBurst = useCallback((key: string, color: string) => {
     setHappyBurst((prev) => ({
       key,
       color,
       token: (prev?.token ?? 0) + 1,
     }));
-  }, []);
-
-  const triggerSugarFlight = useCallback((amount: number) => {
-    if (amount <= 0) return;
-    if (sugarFlightTimerRef.current !== null) {
-      window.clearTimeout(sugarFlightTimerRef.current);
-    }
-    setSugarFlightAmount(amount);
-    sugarFlightTimerRef.current = window.setTimeout(() => {
-      setSugarFlightAmount(null);
-      sugarFlightTimerRef.current = null;
-    }, 950);
   }, []);
 
   const triggerNudgeHighlight = useCallback(() => {
@@ -1043,16 +1011,29 @@ export default function App() {
     }, 3500);
   }, []);
 
-  const triggerGuidedWrongTap = useCallback(() => {
-    const step = guidedStepRef.current;
+  const triggerDishWrongTap = useCallback(() => {
+    const step = dishStepRef.current;
     if (step === null) return;
-    setGuidedShakeToken((n) => n + 1);
-    setGuidedWrongTapsOnStep((n) => n + 1);
+    setDishShakeToken((n) => n + 1);
     recordPlaytestTutorialWrongTap(
       activePlaytestGameIdRef.current,
-      `step_${step}`
+      `dish_${FIRST_DISH_STEPS[step].id}`
     );
   }, []);
+
+  /** In First Dish only the current goal's action goes through; anything else shakes the goal card. */
+  const allowInDish = useCallback(
+    (action: DishAction, key: string | null = null): boolean => {
+      const step = dishStepRef.current;
+      if (step === null) return true;
+      if (FIRST_DISH_STEPS[step].allow(action, key, gameStateRef.current)) {
+        return true;
+      }
+      triggerDishWrongTap();
+      return false;
+    },
+    [triggerDishWrongTap]
+  );
 
   const syncPlaytestAndRefresh = useCallback((ptId: string | null) => {
     if (!ptId) return;
@@ -1349,14 +1330,6 @@ export default function App() {
       if (uploadToastTimerRef.current !== null) {
         window.clearTimeout(uploadToastTimerRef.current);
         uploadToastTimerRef.current = null;
-      }
-      if (guidedToastTimerRef.current !== null) {
-        window.clearTimeout(guidedToastTimerRef.current);
-        guidedToastTimerRef.current = null;
-      }
-      if (sugarFlightTimerRef.current !== null) {
-        window.clearTimeout(sugarFlightTimerRef.current);
-        sugarFlightTimerRef.current = null;
       }
       if (nudgeHighlightTimerRef.current !== null) {
         window.clearTimeout(nudgeHighlightTimerRef.current);
@@ -1664,10 +1637,9 @@ export default function App() {
     setGameState(initialState);
     activeGameLogIdRef.current = startGameLogEntry(initialState);
     finalizedGameLogIdRef.current = null;
-    const effectiveTutorial = tutorialEnabled || isFirstGame;
     const ptGameId = startPlaytestGame(
       initialState,
-      effectiveTutorial,
+      false,
       isFirstGame
     );
     activePlaytestGameIdRef.current = ptGameId;
@@ -1683,29 +1655,14 @@ export default function App() {
     turnStartTimeRef.current = Date.now();
     turnActionsRef.current = createEmptyPlayerTurnActions();
     turnPlayerBacteriaRef.current = createEmptyBacteriaEvents();
-    if (effectiveTutorial) {
-      setGuidedStep(1);
-      setStep2ClaimsDone(0);
-      setStep6Phase('end_turn');
-      setTutorial({
-        ...createInitialTutorialState(),
-        shownTips: [1, 2, 3, 4, 5],
-      });
-      startPlaytestTutorialStep(ptGameId, 'step_1');
-    } else {
-      setGuidedStep(null);
-      setStep2ClaimsDone(0);
-      setStep6Phase('end_turn');
-      setTutorial(createInitialTutorialState());
-    }
+    setDishStep(null);
+    setTutorial(createInitialTutorialState());
     lastFocusedTipRef.current = null;
     lastRecordedLogKeyRef.current = '';
     rivalCloseToDomAlertedRef.current = false;
     clearTurnReport();
     setAlertPulse(null);
     setHappyBurst(null);
-    setGuidedToast(null);
-    setSugarFlightAmount(null);
     setSpreadYeastMode(false);
     setShowGameLog(false);
     setLogHistory([]);
@@ -1732,13 +1689,17 @@ export default function App() {
   ]);
 
   const handleStartFromStartScreen = useCallback(() => {
+    if (tutorialEnabled) {
+      startDishRef.current();
+      return;
+    }
     if (!CONFIG.playtestMinimal && !hasSeenOnboardingCards()) {
       startAfterOnboardingRef.current = true;
       setShowOnboardingCards(true);
       return;
     }
     handleStartMatch();
-  }, [handleStartMatch]);
+  }, [handleStartMatch, tutorialEnabled]);
 
   const handleFinishOnboardingCards = useCallback(() => {
     markOnboardingCardsSeen();
@@ -1770,9 +1731,7 @@ export default function App() {
     clearTurnReport();
     setAlertPulse(null);
     setHappyBurst(null);
-    setGuidedStep(null);
-    setGuidedToast(null);
-    setSugarFlightAmount(null);
+    setDishStep(null);
     setShowEndTurnNudge(false);
     setNudgeHighlightActive(false);
     setShowWinConditions(false);
@@ -1812,6 +1771,88 @@ export default function App() {
   ]);
 
 
+  /** Opens the scripted tutorial dish. */
+  const handleStartDish = useCallback(() => {
+    abandonActiveGameIfUnfinished();
+    cancelRivalPlayback();
+    clearMatchBannerTimer();
+    setShowMatchBanner(false);
+    clearTurnReport();
+    setAlertPulse(null);
+    setHappyBurst(null);
+    setSpreadYeastMode(false);
+    setShowEvolve(false);
+    setShowSaves(false);
+    setSelectedKey(null);
+    setHoveredHexInfo(null);
+    setLogHistory([]);
+    const state = createFirstDishState();
+    // Logged as a tutorial record of its own, so it never mixes with full games
+    const ptGameId = startPlaytestGame(state, true, true);
+    activePlaytestGameIdRef.current = ptGameId;
+    finalizedPlaytestGameIdRef.current = null;
+    surveyPlaytestGameIdRef.current = null;
+    activeGameLogIdRef.current = null;
+    finalizedGameLogIdRef.current = null;
+    turnLoggedForGameOverRef.current = false;
+    turnStartTimeRef.current = Date.now();
+    turnActionsRef.current = createEmptyPlayerTurnActions();
+    turnPlayerBacteriaRef.current = createEmptyBacteriaEvents();
+    startPlaytestTutorialStep(ptGameId, `dish_${FIRST_DISH_STEPS[0].id}`);
+    dishBaseRef.current = state;
+    setTutorial({ ...createInitialTutorialState(), skipped: true });
+    setGameState(state);
+    setDishStep(0);
+    setResetViewToken((n) => n + 1);
+    setScreen('playing');
+  }, [
+    abandonActiveGameIfUnfinished,
+    cancelRivalPlayback,
+    clearMatchBannerTimer,
+    clearTurnReport,
+  ]);
+
+  startDishRef.current = handleStartDish;
+
+  /** Skip, or the end card: either way the tutorial is behind us and mold choice comes next. */
+  const handleLeaveDish = useCallback(() => {
+    if (!gameStateRef.current.isGameOver) {
+      recordPlaytestTutorialSkipped(activePlaytestGameIdRef.current);
+    }
+    markTutorialCompletedOnce();
+    setIsFirstGame(false);
+    setTutorialEnabled(false);
+    handleChangeMold();
+    setStartView('setup');
+  }, [handleChangeMold]);
+
+  // First Dish: move to the next goal the moment the current one is met
+  useEffect(() => {
+    if (dishStep === null || isRivalTurn) return;
+    const step = FIRST_DISH_STEPS[dishStep];
+    const base = dishBaseRef.current ?? gameState;
+    if (!step.done(gameState, base)) return;
+    const ptId = activePlaytestGameIdRef.current;
+    completePlaytestTutorialStep(ptId, `dish_${step.id}`);
+    const nextStep = FIRST_DISH_STEPS[dishStep + 1];
+    if (!nextStep) return;
+    const entered = nextStep.enter ? nextStep.enter(gameState) : gameState;
+    dishBaseRef.current = entered;
+    startPlaytestTutorialStep(ptId, `dish_${nextStep.id}`);
+    setSelectedKey(null);
+    setSpreadYeastMode(false);
+    if (step.id === 'evolve') setShowEvolve(false);
+    if (entered !== gameState) setGameState(entered);
+    setDishStep(dishStep + 1);
+  }, [dishStep, gameState, isRivalTurn]);
+
+  // A brand-new tester goes from consent straight into the dish
+  useEffect(() => {
+    if (!CONFIG.playtestMinimal || !playtestConsented || !isFirstGame) return;
+    if (screen !== 'start' || getAutosaveRecord()) return;
+    handleStartDish();
+  }, [playtestConsented, isFirstGame, screen, handleStartDish]);
+
   // "End test" (in-game menu, minimal playtest build): close the game record and open the survey
   const handleEndTest = useCallback(() => {
     const ptId = activePlaytestGameIdRef.current;
@@ -1842,8 +1883,6 @@ export default function App() {
       clearTurnReport();
       setAlertPulse(null);
       setHappyBurst(null);
-      setGuidedToast(null);
-      setSugarFlightAmount(null);
       setShowEndTurnNudge(false);
       setNudgeHighlightActive(false);
       setShowWinConditions(false);
@@ -1874,23 +1913,12 @@ export default function App() {
       setSeedDraft(String(loaded.seed));
       setSelectedKey(null);
       setHoveredHexInfo(null);
-      if (loaded.turn > 1 || !tutorialEnabled) {
-        setGuidedStep(null);
-        setTutorial(
-          loaded.turn > 1
-            ? { ...createInitialTutorialState(), skipped: true }
-            : createInitialTutorialState()
-        );
-      } else {
-        setGuidedStep(1);
-        setStep2ClaimsDone(0);
-        setStep6Phase('end_turn');
-        setTutorial({
-          ...createInitialTutorialState(),
-          shownTips: [1, 2, 3, 4, 5],
-        });
-        startPlaytestTutorialStep(ptGameId, 'step_1');
-      }
+      setDishStep(null);
+      setTutorial(
+        loaded.turn > 1
+          ? { ...createInitialTutorialState(), skipped: true }
+          : createInitialTutorialState()
+      );
       lastFocusedTipRef.current = null;
       setResetViewToken((n) => n + 1);
       setScreen('playing');
@@ -1914,9 +1942,9 @@ export default function App() {
 
   // Automatically persist the active match to the autosave slot whenever the player has control
   useEffect(() => {
-    if (screen !== 'playing' || isRivalTurn) return;
+    if (screen !== 'playing' || isRivalTurn || dishStep !== null) return;
     saveToSlot('autosave', gameState);
-  }, [screen, isRivalTurn, gameState]);
+  }, [screen, isRivalTurn, gameState, dishStep]);
 
   const startScreenAutosave = useMemo(
     () => (screen === 'start' ? getAutosaveRecord() : null),
@@ -2298,17 +2326,6 @@ export default function App() {
     () => getAffordableClaimableKeys(gameState, claimableKeys),
     [gameState, claimableKeys]
   );
-  const step1TargetKey = useMemo(
-    () =>
-      guidedStep === 1
-        ? findCheapestClaimableKey(gameState, affordableClaimableKeys)
-        : null,
-    [guidedStep, gameState, affordableClaimableKeys]
-  );
-  const step4TargetKey = useMemo(
-    () => (guidedStep === 4 ? findStep4BuildableKey(gameState) : null),
-    [guidedStep, gameState]
-  );
   const conquerableKeys = useMemo(
     () => getConquerableHexKeysForColony(gameState, 'player'),
     [gameState]
@@ -2439,33 +2456,6 @@ export default function App() {
     screen,
     habitableControl.playerHabitable,
     habitableControl.rivalHabitable,
-  ]);
-
-  // Auto-pan to off-screen target hex when entering guided Step 1 or Step 4
-  useEffect(() => {
-    if (screen !== 'playing' || showMatchBanner || isRivalTurn) return;
-    const key =
-      guidedStep === 1 ? step1TargetKey : guidedStep === 4 ? step4TargetKey : null;
-    if (!key || !projectCoordRef.current) return;
-    const hex = gameState.hexes.get(key);
-    if (!hex) return;
-    const proj = projectCoordRef.current({ q: hex.q, r: hex.r });
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    if (proj.x < 70 || proj.x > vw - 70 || proj.y < 130 || proj.y > vh - 190) {
-      setFocusTarget((prev) => ({
-        coord: { q: hex.q, r: hex.r },
-        token: (prev?.token ?? 0) + 1,
-      }));
-    }
-  }, [
-    screen,
-    showMatchBanner,
-    isRivalTurn,
-    guidedStep,
-    step1TargetKey,
-    step4TargetKey,
-    gameState.hexes,
   ]);
 
   const selectedHex = selectedKey
@@ -2623,7 +2613,7 @@ export default function App() {
     turnStartTimeRef.current = Date.now();
     turnActionsRef.current = createEmptyPlayerTurnActions();
     turnPlayerBacteriaRef.current = createEmptyBacteriaEvents();
-    setGuidedStep(null);
+    setDishStep(null);
     setTutorial(createInitialTutorialState());
     lastFocusedTipRef.current = null;
     setSeedDraft(String(nextSeed));
@@ -2681,7 +2671,7 @@ export default function App() {
       turnStartTimeRef.current = Date.now();
       turnActionsRef.current = createEmptyPlayerTurnActions();
       turnPlayerBacteriaRef.current = createEmptyBacteriaEvents();
-      setGuidedStep(null);
+      setDishStep(null);
       setTutorial(createInitialTutorialState());
       lastFocusedTipRef.current = null;
       setSeedDraft(String(parsed));
@@ -2707,11 +2697,7 @@ export default function App() {
 
   const handleClaimSelected = useCallback(() => {
     if (!selectedKey || isRivalTurn) return;
-    const step = guidedStepRef.current;
-    if (step !== null && step !== 1 && step !== 2 && step !== 5) {
-      triggerGuidedWrongTap();
-      return;
-    }
+    if (!allowInDish('claim', selectedKey)) return;
     notePlayerActivity();
     const current = gameStateRef.current;
     const next = claimHex(current, selectedKey);
@@ -2745,75 +2731,20 @@ export default function App() {
     playSound('claim');
     setNudgeHighlightActive(false);
 
-    // Interactive guided tutorial progression on claim
-    if (step === 1) {
-      const moldColor = CONFIG.molds[next.playerMold].color;
-      triggerHappyBurst(selectedKey, moldColor);
-      showGuidedToastMessage('+1 hex! More land = more income.');
-      completePlaytestTutorialStep(ptId, 'step_1');
-      setSelectedKey(null);
-      const remAff = getAffordableClaimableKeys(next, getClaimableHexKeys(next));
-      if (remAff.size > 0) {
-        setStep2ClaimsDone(0);
-        setGuidedStep(2);
-        startPlaytestTutorialStep(ptId, 'step_2');
-      } else {
-        setGuidedStep(3);
-        startPlaytestTutorialStep(ptId, 'step_3');
-      }
-    } else if (step === 2) {
-      const moldColor = CONFIG.molds[next.playerMold].color;
-      triggerHappyBurst(selectedKey, moldColor);
-      const nextDone = step2ClaimsDone + 1;
-      setStep2ClaimsDone(nextDone);
-      setSelectedKey(null);
-      const remAff = getAffordableClaimableKeys(next, getClaimableHexKeys(next));
-      if (nextDone >= 2 || remAff.size === 0) {
-        showGuidedToastMessage(
-          nextDone >= 2
-            ? 'Nice! Your colony is spreading.'
-            : 'Out of Sugar — time to end your turn!'
-        );
-        completePlaytestTutorialStep(ptId, 'step_2');
-        setGuidedStep(3);
-        startPlaytestTutorialStep(ptId, 'step_3');
-      }
-    } else if (step === 5) {
-      const moldColor = CONFIG.molds[next.playerMold].color;
-      triggerHappyBurst(selectedKey, moldColor);
-      setSelectedKey(null);
-      const remAff = getAffordableClaimableKeys(next, getClaimableHexKeys(next));
-      if (remAff.size === 0) {
-        showGuidedToastMessage(
-          'Golden rule: never end a turn with Sugar left for a claim.'
-        );
-        completePlaytestTutorialStep(ptId, 'step_5');
-        setStep6Phase('end_turn');
-        setGuidedStep(6);
-        startPlaytestTutorialStep(ptId, 'step_6');
-      }
-    }
-
     setTutorial((prev) =>
       prev.hasClaimed ? prev : { ...prev, hasClaimed: true }
     );
   }, [
     selectedKey,
     isRivalTurn,
-    step2ClaimsDone,
     recordPlayerAction,
     notePlayerActivity,
-    triggerGuidedWrongTap,
-    triggerHappyBurst,
-    showGuidedToastMessage,
+    allowInDish,
   ]);
 
   const handleConquerSelected = useCallback(() => {
     if (!selectedKey || isRivalTurn) return;
-    if (guidedStepRef.current !== null) {
-      triggerGuidedWrongTap();
-      return;
-    }
+    if (!allowInDish('conquer', selectedKey)) return;
     notePlayerActivity();
     const current = gameStateRef.current;
     const next = conquerHex(current, selectedKey);
@@ -2849,17 +2780,13 @@ export default function App() {
     isRivalTurn,
     recordPlayerAction,
     notePlayerActivity,
-    triggerGuidedWrongTap,
+    triggerDishWrongTap,
   ]);
 
   const handleBuildDistrict = useCallback(
     (district: DistrictType) => {
       if (!selectedKey || isRivalTurn) return;
-      const step = guidedStepRef.current;
-      if (step !== null && step !== 4) {
-        triggerGuidedWrongTap();
-        return;
-      }
+      if (!allowInDish('build', selectedKey)) return;
       notePlayerActivity();
       const current = gameStateRef.current;
       const next = buildDistrict(current, selectedKey, district);
@@ -2893,28 +2820,6 @@ export default function App() {
       setGameState(next);
       playSound('build');
 
-      if (step === 4) {
-        const moldColor = CONFIG.molds[next.playerMold].color;
-        triggerHappyBurst(selectedKey, moldColor);
-        showGuidedToastMessage('Building ready! Faster income = faster growth.');
-        completePlaytestTutorialStep(ptId, 'step_4');
-        setSelectedKey(null);
-        const remAff = getAffordableClaimableKeys(
-          next,
-          getClaimableHexKeys(next)
-        );
-        if (remAff.size > 0) {
-          setGuidedStep(5);
-          startPlaytestTutorialStep(ptId, 'step_5');
-        } else {
-          startPlaytestTutorialStep(ptId, 'step_5');
-          completePlaytestTutorialStep(ptId, 'step_5');
-          setStep6Phase('end_turn');
-          setGuidedStep(6);
-          startPlaytestTutorialStep(ptId, 'step_6');
-        }
-      }
-
       setTutorial((prev) =>
         prev.hasBuilt ? prev : { ...prev, hasBuilt: true }
       );
@@ -2924,18 +2829,13 @@ export default function App() {
       isRivalTurn,
       recordPlayerAction,
       notePlayerActivity,
-      triggerGuidedWrongTap,
-      triggerHappyBurst,
-      showGuidedToastMessage,
+      allowInDish,
     ]
   );
 
   const handleAttackSelected = useCallback(() => {
     if (!selectedKey || isRivalTurn) return;
-    if (guidedStepRef.current !== null) {
-      triggerGuidedWrongTap();
-      return;
-    }
+    if (!allowInDish('attack', selectedKey)) return;
     notePlayerActivity();
     const current = gameStateRef.current;
     const hadSwarm = current.swarms.some((s) => s.key === selectedKey);
@@ -2985,16 +2885,13 @@ export default function App() {
     isRivalTurn,
     recordPlayerAction,
     notePlayerActivity,
-    triggerGuidedWrongTap,
+    triggerDishWrongTap,
     flash,
   ]);
 
   const handleToggleSpreadYeast = useCallback(() => {
     if (isRivalTurn || gameStateRef.current.isGameOver) return;
-    if (guidedStepRef.current !== null) {
-      triggerGuidedWrongTap();
-      return;
-    }
+    if (!allowInDish('yeast')) return;
     notePlayerActivity();
     setSpreadYeastMode((prev) => {
       const next = !prev;
@@ -3009,14 +2906,11 @@ export default function App() {
       }
       return next;
     });
-  }, [isRivalTurn, notePlayerActivity, triggerGuidedWrongTap]);
+  }, [isRivalTurn, notePlayerActivity, triggerDishWrongTap]);
 
   const handleKillSelectedYeast = useCallback(() => {
     if (!selectedKey || isRivalTurn || gameStateRef.current.isGameOver) return;
-    if (guidedStepRef.current !== null) {
-      triggerGuidedWrongTap();
-      return;
-    }
+    if (!allowInDish('other')) return;
     notePlayerActivity();
     const current = gameStateRef.current;
     const next = killEnemyYeast(current, selectedKey);
@@ -3050,36 +2944,27 @@ export default function App() {
     isRivalTurn,
     recordPlayerAction,
     notePlayerActivity,
-    triggerGuidedWrongTap,
+    triggerDishWrongTap,
   ]);
 
   const handleSelectHex = useCallback(
     (key: string | null) => {
       notePlayerActivity();
-      const step = guidedStepRef.current;
-      if (step !== null) {
-        if (step === 1 || step === 2 || step === 5) {
-          if (key !== null && affordableClaimableKeys.has(key)) {
-            setSelectedKey(key);
-          } else {
-            triggerGuidedWrongTap();
-          }
+      const dishIndex = dishStepRef.current;
+      if (dishIndex !== null) {
+        const dish = FIRST_DISH_STEPS[dishIndex];
+        const isFree = dish.id === 'win';
+        const isTarget =
+          key !== null && dish.targets(gameStateRef.current).includes(key);
+        if (!isFree && !isTarget) {
+          triggerDishWrongTap();
           return;
         }
-        if (step === 4) {
-          if (
-            key !== null &&
-            canBuildDistrictOnHex(gameStateRef.current, key)
-          ) {
-            setSelectedKey(key);
-          } else {
-            triggerGuidedWrongTap();
-          }
+        // Yeast steps: the button comes first, then the hex
+        if (!isFree && dish.uiTarget === 'yeast' && !spreadYeastMode) {
+          triggerDishWrongTap();
           return;
         }
-        // Steps 3, 6, 7 do not accept hex taps
-        triggerGuidedWrongTap();
-        return;
       }
 
       if (spreadYeastMode) {
@@ -3165,16 +3050,13 @@ export default function App() {
       affordableClaimableKeys,
       recordPlayerAction,
       notePlayerActivity,
-      triggerGuidedWrongTap,
+      triggerDishWrongTap,
     ]
   );
 
   const handleVisitMark = useCallback(
     (mark: BoardMark) => {
-      if (guidedStepRef.current !== null) {
-        triggerGuidedWrongTap();
-        return;
-      }
+      if (!allowInDish('other')) return;
       setSelectedKey(null);
       setFocusTarget((prev) => ({
         coord: { ...mark.coord },
@@ -3191,16 +3073,13 @@ export default function App() {
         token: (prev?.token ?? 0) + 1,
       }));
     },
-    [triggerGuidedWrongTap]
+    [triggerDishWrongTap]
   );
 
   const handleBuyTrait = useCallback(
     (trait: TraitId) => {
       if (isRivalTurn) return;
-      if (guidedStepRef.current !== null) {
-        triggerGuidedWrongTap();
-        return;
-      }
+      if (!allowInDish('other')) return;
       notePlayerActivity();
       const current = gameStateRef.current;
       const next = buyTrait(current, trait);
@@ -3232,14 +3111,20 @@ export default function App() {
       setGameState(next);
       playSound('evolve');
     },
-    [isRivalTurn, recordPlayerAction, notePlayerActivity, triggerGuidedWrongTap]
+    [isRivalTurn, recordPlayerAction, notePlayerActivity, triggerDishWrongTap]
   );
 
   const handleBuyEnzyme = useCallback(
     (enzyme: EnzymeId) => {
       if (isRivalTurn) return;
-      if (guidedStepRef.current !== null) {
-        triggerGuidedWrongTap();
+      if (!allowInDish('evolve')) return;
+      // The dish has only plain bread to feed on: the other enzymes would be wasted Spores
+      if (
+        dishStepRef.current !== null &&
+        FIRST_DISH_STEPS[dishStepRef.current].id === 'evolve' &&
+        enzyme !== 'amylase'
+      ) {
+        triggerDishWrongTap();
         return;
       }
       notePlayerActivity();
@@ -3269,16 +3154,13 @@ export default function App() {
       setGameState(next);
       playSound('evolve');
     },
-    [isRivalTurn, recordPlayerAction, notePlayerActivity, triggerGuidedWrongTap]
+    [isRivalTurn, recordPlayerAction, notePlayerActivity, triggerDishWrongTap]
   );
 
   const handleBuyMutation = useCallback(
     (path: MutationPath) => {
       if (isRivalTurn) return;
-      if (guidedStepRef.current !== null) {
-        triggerGuidedWrongTap();
-        return;
-      }
+      if (!allowInDish('other')) return;
       notePlayerActivity();
       const current = gameStateRef.current;
       const next = buyMutation(current, path);
@@ -3306,15 +3188,12 @@ export default function App() {
       setGameState(next);
       playSound('evolve');
     },
-    [isRivalTurn, recordPlayerAction, notePlayerActivity, triggerGuidedWrongTap]
+    [isRivalTurn, recordPlayerAction, notePlayerActivity, triggerDishWrongTap]
   );
 
   const handleFerment = useCallback(() => {
     if (isRivalTurn) return;
-    if (guidedStepRef.current !== null) {
-      triggerGuidedWrongTap();
-      return;
-    }
+    if (!allowInDish('other')) return;
     notePlayerActivity();
     const current = gameStateRef.current;
     const next = ferment(current);
@@ -3341,7 +3220,7 @@ export default function App() {
     });
     setGameState(next);
     playSound('evolve');
-  }, [isRivalTurn, recordPlayerAction, notePlayerActivity, triggerGuidedWrongTap]);
+  }, [isRivalTurn, recordPlayerAction, notePlayerActivity, triggerDishWrongTap]);
 
   const executeEndTurn = useCallback(() => {
     const current = gameStateRef.current;
@@ -3360,8 +3239,7 @@ export default function App() {
       turnPlayerBacteriaRef.current;
     const logId = activeGameLogIdRef.current;
     const ptId = activePlaytestGameIdRef.current;
-    const tutorialSafetyActive =
-      (tutorialEnabled || isFirstGame) && !tutorial.skipped && current.turn < 6;
+    const inDish = dishStepRef.current !== null;
 
     recordPlayerAction({
       turn: completedTurn,
@@ -3397,13 +3275,11 @@ export default function App() {
 
     // 2. Plan all discrete rival AI actions so they animate one by one (~150 ms each)
     const rivalDecisions: RivalActionDecisionRecord[] = [];
-    const rivalSteps = planRivalTurnActions(
-      afterRivalStart,
-      (rec) => {
-        rivalDecisions.push(rec);
-      },
-      tutorialSafetyActive ? { forbidConquest: true } : undefined
-    );
+    const rivalSteps = inDish
+      ? planFirstDishRivalTurn(afterRivalStart)
+      : planRivalTurnActions(afterRivalStart, (rec) => {
+          rivalDecisions.push(rec);
+        });
 
     // Record all rival actions (including top-5 considered candidates) into the game log & playtest log
     const { actions: rivalActionLogs, bacteria: rivalAttackBacteria } =
@@ -3496,7 +3372,7 @@ export default function App() {
       if (!finalRivalState.isGameOver) {
         const finished = finishTurnAfterRival(
           finalRivalState,
-          tutorialSafetyActive ? { forbidNestSpawn: true } : undefined
+          inDish ? { forbidNestSpawn: true } : undefined
         );
         const report = buildTurnReport(current, finished);
         setTurnReport(report);
@@ -3573,42 +3449,6 @@ export default function App() {
             : finished
         );
 
-        // Guided tutorial transitions after turn ends
-        if (!finished.isGameOver) {
-          if (guidedStepRef.current === 3) {
-            const gainedSugar = Math.max(
-              0,
-              finished.resources.sugar - finalRivalState.resources.sugar
-            );
-            triggerSugarFlight(gainedSugar);
-            completePlaytestTutorialStep(ptId, 'step_3');
-            const buildKey = findStep4BuildableKey(finished);
-            if (buildKey) {
-              setGuidedStep(4);
-              startPlaytestTutorialStep(ptId, 'step_4');
-            } else {
-              startPlaytestTutorialStep(ptId, 'step_4');
-              completePlaytestTutorialStep(ptId, 'step_4');
-              const remAff = getAffordableClaimableKeys(
-                finished,
-                getClaimableHexKeys(finished)
-              );
-              if (remAff.size > 0) {
-                setGuidedStep(5);
-                startPlaytestTutorialStep(ptId, 'step_5');
-              } else {
-                setStep6Phase('end_turn');
-                setGuidedStep(6);
-                startPlaytestTutorialStep(ptId, 'step_6');
-              }
-            }
-          } else if (
-            guidedStepRef.current === 6 &&
-            step6PhaseRef.current === 'end_turn'
-          ) {
-            setStep6Phase('watch_rival');
-          }
-        }
       } else {
         if (ptId) {
           recordPlaytestTurn(
@@ -3644,24 +3484,18 @@ export default function App() {
     isRivalTurn,
     tutorialEnabled,
     isFirstGame,
-    tutorial.skipped,
     cancelRivalPlayback,
     recordPlayerAction,
     notePlayerActivity,
     syncPlaytestAndRefresh,
-    triggerSugarFlight,
     clearTurnReport,
   ]);
 
   const handleEndTurn = useCallback(() => {
     if (gameStateRef.current.isGameOver || isRivalTurn) return;
-    const step = guidedStepRef.current;
-    if (step !== null) {
-      if (step === 3 || (step === 6 && step6PhaseRef.current === 'end_turn')) {
-        executeEndTurn();
-      } else {
-        triggerGuidedWrongTap();
-      }
+    if (!allowInDish('end_turn')) return;
+    if (dishStepRef.current !== null) {
+      executeEndTurn();
       return;
     }
     const nudgeTurnKey = `${activeGameLogIdRef.current ?? ''}:${gameStateRef.current.seed}:${gameStateRef.current.turn}`;
@@ -3679,7 +3513,7 @@ export default function App() {
     isRivalTurn,
     affordableClaimableKeys.size,
     executeEndTurn,
-    triggerGuidedWrongTap,
+    triggerDishWrongTap,
   ]);
 
   const handleEndTurnNudgeKeepPlaying = useCallback(
@@ -3720,192 +3554,11 @@ export default function App() {
     [affordableClaimableKeys.size, executeEndTurn]
   );
 
-  const handleContinueStep6 = useCallback(() => {
-    const ptId = activePlaytestGameIdRef.current;
-    completePlaytestTutorialStep(ptId, 'step_6');
-    setGuidedStep(7);
-    startPlaytestTutorialStep(ptId, 'step_7');
-  }, []);
-
-  const handleFinishStep7 = useCallback(() => {
-    const ptId = activePlaytestGameIdRef.current;
-    completePlaytestTutorialStep(ptId, 'step_7');
-    markTutorialCompletedOnce();
-    setIsFirstGame(false);
-    setGuidedStep(null);
-  }, []);
-
-  // Reset per-step wrong-tap counter whenever the player moves to a new step or makes progress
-  useEffect(() => {
-    setGuidedWrongTapsOnStep(0);
-  }, [guidedStep, step6Phase, step2ClaimsDone, ownedCount]);
-
-  const handleGuidedShowMe = useCallback(() => {
-    const step = guidedStepRef.current;
-    if (step === null) return;
-    notePlayerActivity();
-    recordPlaytestTutorialAutoHelped(
-      activePlaytestGameIdRef.current,
-      `step_${step}`
-    );
-    const current = gameStateRef.current;
-
-    const selectAndFocusHex = (key: string | null) => {
-      if (!key) return false;
-      const hex = current.hexes.get(key);
-      if (!hex) return false;
-      setSelectedKey(key);
-      setFocusTarget((prev) => ({
-        coord: { q: hex.q, r: hex.r },
-        token: (prev?.token ?? 0) + 1,
-      }));
-      return true;
-    };
-
-    if (step === 1) {
-      const target =
-        step1TargetKey ??
-        findCheapestClaimableKey(current, affordableClaimableKeys) ??
-        Array.from(affordableClaimableKeys)[0] ??
-        null;
-      if (selectAndFocusHex(target)) {
-        showGuidedToastMessage(
-          formatTouchVerb('Hex selected! Now tap CLAIM below.', isTouchDevice)
-        );
-      }
-      return;
-    }
-
-    if (step === 2 || step === 5) {
-      const target =
-        findCheapestClaimableKey(current, affordableClaimableKeys) ??
-        Array.from(affordableClaimableKeys)[0] ??
-        null;
-      if (selectAndFocusHex(target)) {
-        showGuidedToastMessage(
-          formatTouchVerb('Hex selected! Now tap CLAIM below.', isTouchDevice)
-        );
-      }
-      return;
-    }
-
-    if (step === 4) {
-      let target: string | null =
-        step4TargetKey && canBuildDistrictOnHex(current, step4TargetKey)
-          ? step4TargetKey
-          : null;
-      if (!target) {
-        for (const h of current.hexes.values()) {
-          if (canBuildDistrictOnHex(current, h.key)) {
-            target = h.key;
-            break;
-          }
-        }
-      }
-      if (selectAndFocusHex(target)) {
-        showGuidedToastMessage(
-          formatTouchVerb(
-            'Hex selected! Pick a building from the menu below.',
-            isTouchDevice
-          )
-        );
-      }
-      return;
-    }
-
-    if (step === 3 || (step === 6 && step6PhaseRef.current === 'end_turn')) {
-      setSelectedKey(null);
-      endTurnBtnRef.current?.focus();
-      showGuidedToastMessage(
-        formatTouchVerb('Tap END TURN at the bottom right!', isTouchDevice)
-      );
-    }
-  }, [
-    step1TargetKey,
-    step4TargetKey,
-    affordableClaimableKeys,
-    isTouchDevice,
-    notePlayerActivity,
-    showGuidedToastMessage,
-  ]);
-
-  const handleGuidedSkipStep = useCallback(() => {
-    const step = guidedStepRef.current;
-    if (step === null) return;
-    notePlayerActivity();
-    const ptId = activePlaytestGameIdRef.current;
-    recordPlaytestTutorialStepSkipped(ptId, `step_${step}`);
-    setSelectedKey(null);
-    const current = gameStateRef.current;
-    const remAff = getAffordableClaimableKeys(
-      current,
-      getClaimableHexKeys(current)
-    );
-
-    if (step === 1) {
-      if (remAff.size > 0) {
-        setStep2ClaimsDone(0);
-        setGuidedStep(2);
-        startPlaytestTutorialStep(ptId, 'step_2');
-      } else {
-        setGuidedStep(3);
-        startPlaytestTutorialStep(ptId, 'step_3');
-      }
-      return;
-    }
-    if (step === 2) {
-      setGuidedStep(3);
-      startPlaytestTutorialStep(ptId, 'step_3');
-      return;
-    }
-    if (step === 3) {
-      if (findStep4BuildableKey(current)) {
-        setGuidedStep(4);
-        startPlaytestTutorialStep(ptId, 'step_4');
-      } else if (remAff.size > 0) {
-        setGuidedStep(5);
-        startPlaytestTutorialStep(ptId, 'step_5');
-      } else {
-        setStep6Phase('end_turn');
-        setGuidedStep(6);
-        startPlaytestTutorialStep(ptId, 'step_6');
-      }
-      return;
-    }
-    if (step === 4) {
-      if (remAff.size > 0) {
-        setGuidedStep(5);
-        startPlaytestTutorialStep(ptId, 'step_5');
-      } else {
-        setStep6Phase('end_turn');
-        setGuidedStep(6);
-        startPlaytestTutorialStep(ptId, 'step_6');
-      }
-      return;
-    }
-    if (step === 5) {
-      setStep6Phase('end_turn');
-      setGuidedStep(6);
-      startPlaytestTutorialStep(ptId, 'step_6');
-      return;
-    }
-    if (step === 6) {
-      setGuidedStep(7);
-      startPlaytestTutorialStep(ptId, 'step_7');
-      return;
-    }
-    handleFinishStep7();
-  }, [notePlayerActivity, handleFinishStep7]);
-
   const handleRaceBarClick = useCallback(() => {
-    const step = guidedStepRef.current;
-    if (step !== null && !(step === 6 && step6PhaseRef.current === 'watch_rival')) {
-      triggerGuidedWrongTap();
-      return;
-    }
+    if (!allowInDish('other')) return;
     recordPlaytestRaceBarTap(activePlaytestGameIdRef.current);
     setShowWinConditions(true);
-  }, [triggerGuidedWrongTap]);
+  }, [triggerDishWrongTap]);
 
   const handleSkipTurns = useCallback(() => {
     cancelRivalPlayback();
@@ -3965,14 +3618,14 @@ export default function App() {
     playSound(gameState.winner === 'player' ? 'win' : 'lose');
   }, [screen, gameState.isGameOver, gameState.winner, isRivalTurn, clearTurnReport]);
 
-  // Contextual tutorial tips (only evaluate AFTER the 7-step guided tutorial finishes)
+  // Contextual tutorial tips (never during First Dish)
   useEffect(() => {
     if (
       CONFIG.playtestMinimal ||
       screen !== 'playing' ||
       !tutorialEnabled ||
       tutorial.skipped ||
-      guidedStep !== null ||
+      dishStep !== null ||
       showMatchBanner ||
       isRivalTurn ||
       gameState.isGameOver ||
@@ -4096,7 +3749,7 @@ export default function App() {
     tutorialEnabled,
     tutorial.skipped,
     tutorial.activeTip,
-    guidedStep,
+    dishStep,
     showMatchBanner,
     isRivalTurn,
     gameState,
@@ -4205,7 +3858,7 @@ export default function App() {
   const handleSkipTutorial = useCallback(() => {
     if (isFirstGame) return;
     recordPlaytestTutorialSkipped(activePlaytestGameIdRef.current);
-    setGuidedStep(null);
+    setDishStep(null);
     setSelectedKey(null);
     setTutorial((prev) => ({
       ...prev,
@@ -4216,10 +3869,7 @@ export default function App() {
   }, [isFirstGame]);
 
   const handleToggleEvolve = useCallback(() => {
-    if (guidedStepRef.current !== null) {
-      triggerGuidedWrongTap();
-      return;
-    }
+    if (!allowInDish('evolve')) return;
     const nextOpen = !showEvolve;
     setEvolveItem(null);
     setShowEvolve(nextOpen);
@@ -4230,25 +3880,22 @@ export default function App() {
           : prev
       );
     }
-  }, [showEvolve, triggerGuidedWrongTap]);
+  }, [showEvolve, triggerDishWrongTap]);
 
   const handleOpenUnlock = useCallback(
     (enzyme: EnzymeId) => {
-      if (guidedStepRef.current !== null) {
-        triggerGuidedWrongTap();
-        return;
-      }
+      if (!allowInDish('evolve')) return;
       setEvolveItem({ kind: 'enzyme', id: enzyme });
       setShowEvolve(true);
     },
-    [triggerGuidedWrongTap]
+    [triggerDishWrongTap]
   );
 
   const visibleTutorialTip: TutorialTipId | null =
     screen === 'playing' &&
     tutorialEnabled &&
     !tutorial.skipped &&
-    guidedStep === null &&
+    dishStep === null &&
     !showMatchBanner &&
     !showEvolve &&
     !showSaves &&
@@ -4381,35 +4028,28 @@ export default function App() {
     tutorial.frontlineCoord,
   ]);
 
-  const isGuidedLocked =
+  const dish = dishStep !== null ? FIRST_DISH_STEPS[dishStep] : null;
+  /** A gated First Dish step: only the goal's own controls react. The last step is free play. */
+  const isDishGated =
     screen === 'playing' &&
-    guidedStep !== null &&
-    !showMatchBanner &&
+    dish !== null &&
+    dish.id !== 'win' &&
     !gameState.isGameOver;
-
   const isEndTurnEnabledInTutorial =
-    guidedStep === null ||
-    guidedStep === 3 ||
-    (guidedStep === 6 && step6Phase === 'end_turn');
+    !isDishGated || dish?.uiTarget === 'end_turn';
 
-  // Map hex keys highlighted by either the guided tutorial, the End Turn nudge, or contextual tips
+  // Map hex keys highlighted by First Dish, the End Turn nudge, or contextual tips
   const tutorialHighlightKeys = useMemo(() => {
     if (screen !== 'playing' || gameState.isGameOver || isRivalTurn) {
       return EMPTY_KEY_SET;
     }
-    if (guidedStep === 1 && step1TargetKey) {
-      return new Set([step1TargetKey]);
-    }
-    if (guidedStep === 2 || guidedStep === 5) {
-      return affordableClaimableKeys;
-    }
-    if (guidedStep === 4 && step4TargetKey) {
-      return new Set([step4TargetKey]);
+    if (dish) {
+      return new Set(dish.targets(gameState));
     }
     if (nudgeHighlightActive) {
       return affordableClaimableKeys;
     }
-    // Non-locking target highlights for contextual tips after Step 7
+    // Non-locking target highlights for contextual tips
     if (visibleTutorialTip === 7) {
       const attackableSwarms = new Set<string>();
       for (const s of gameState.swarms) {
@@ -4430,114 +4070,12 @@ export default function App() {
     screen,
     gameState,
     isRivalTurn,
-    guidedStep,
-    step1TargetKey,
-    step4TargetKey,
+    dish,
     affordableClaimableKeys,
     nudgeHighlightActive,
     visibleTutorialTip,
     conquerableKeys,
     spreadableYeastKeys,
-  ]);
-
-  const guidedStepInfo: GuidedStepInfo | null = useMemo(() => {
-    if (
-      screen !== 'playing' ||
-      guidedStep === null ||
-      showMatchBanner ||
-      isRivalTurn ||
-      gameState.isGameOver ||
-      showOnboardingCards ||
-      showHowToGuide
-    ) {
-      return null;
-    }
-
-    const sortNearest = (keys: Set<string>, limit: number): AxialCoord[] => {
-      const list: Array<{ coord: AxialCoord; dist: number }> = [];
-      for (const k of keys) {
-        const h = gameState.hexes.get(k);
-        if (!h) continue;
-        list.push({
-          coord: { q: h.q, r: h.r },
-          dist: hexDistance(h, gameState.playerCapitalCoord),
-        });
-      }
-      list.sort((a, b) => a.dist - b.dist);
-      return list.slice(0, limit).map((item) => item.coord);
-    };
-
-    let targetHexKey: string | null = null;
-    let targetHexCoords: AxialCoord[] = [];
-    let hexSelected = false;
-    let targetDomRef: React.RefObject<HTMLElement | null> | undefined;
-
-    if (guidedStep === 1) {
-      targetHexKey = step1TargetKey;
-      const h = step1TargetKey ? gameState.hexes.get(step1TargetKey) : null;
-      if (h) targetHexCoords = [{ q: h.q, r: h.r }];
-      hexSelected =
-        selectedKey !== null &&
-        affordableClaimableKeys.has(selectedKey) &&
-        selectedCanClaim;
-      if (hexSelected) targetDomRef = claimBtnRef;
-    } else if (guidedStep === 2 || guidedStep === 5) {
-      targetHexCoords = sortNearest(affordableClaimableKeys, 6);
-      hexSelected =
-        selectedKey !== null &&
-        affordableClaimableKeys.has(selectedKey) &&
-        selectedCanClaim;
-      if (hexSelected) targetDomRef = claimBtnRef;
-    } else if (guidedStep === 3) {
-      targetDomRef = endTurnBtnRef;
-    } else if (guidedStep === 4) {
-      targetHexKey = step4TargetKey;
-      const h = step4TargetKey ? gameState.hexes.get(step4TargetKey) : null;
-      if (h) targetHexCoords = [{ q: h.q, r: h.r }];
-      hexSelected = selectedKey !== null && selectedCanBuild;
-      if (hexSelected) targetDomRef = buildGridRef;
-    } else if (guidedStep === 6) {
-      targetDomRef =
-        step6Phase === 'end_turn' ? endTurnBtnRef : dominationBarRef;
-    }
-
-    return {
-      step: guidedStep,
-      step6Phase,
-      step2ClaimsDone,
-      targetHexKey,
-      targetHexCoords,
-      targetDomRef,
-      hexSelected,
-      isFirstGame,
-      isTouchDevice,
-      shakeToken: guidedShakeToken,
-      wrongTapsOnStep: guidedWrongTapsOnStep,
-      stepProgressKey: `${guidedStep}:${step6Phase}:${step2ClaimsDone}:${ownedCount}`,
-    };
-  }, [
-    screen,
-    guidedStep,
-    step6Phase,
-    step2ClaimsDone,
-    ownedCount,
-    showMatchBanner,
-    isRivalTurn,
-    gameState.isGameOver,
-    gameState.hexes,
-    gameState.playerCapitalCoord,
-    showOnboardingCards,
-    showHowToGuide,
-    step1TargetKey,
-    step4TargetKey,
-    affordableClaimableKeys,
-    selectedKey,
-    selectedCanClaim,
-    selectedCanBuild,
-    isFirstGame,
-    isTouchDevice,
-    guidedShakeToken,
-    guidedWrongTapsOnStep,
   ]);
 
   // Wide-screen floating action card positioned right next to the selected hex
@@ -5013,8 +4551,7 @@ export default function App() {
         brighterClaimablePulse={
           visibleTutorialTip === 3 ||
           nudgeHighlightActive ||
-          guidedStep === 2 ||
-          guidedStep === 5
+          dish?.id === 'grow'
         }
         projectCoordRef={projectCoordRef}
         isGameOver={gameState.isGameOver}
@@ -5056,9 +4593,9 @@ export default function App() {
             gameState={gameState}
             net={playerNet}
             moisture={moistureForecast}
-            locked={isGuidedLocked}
+            locked={isDishGated}
             isRivalTurn={isRivalTurn}
-            onLockedTap={triggerGuidedWrongTap}
+            onLockedTap={triggerDishWrongTap}
             onOpenMenu={() => {
               setShowEvolve(false);
               setShowSaves(true);
@@ -5067,8 +4604,8 @@ export default function App() {
               CONFIG.playtestMinimal
                 ? undefined
                 : () => {
-                    if (isGuidedLocked) {
-                      triggerGuidedWrongTap();
+                    if (isDishGated) {
+                      triggerDishWrongTap();
                       return;
                     }
                     setShowEvolve(false);
@@ -5093,7 +4630,7 @@ export default function App() {
             rivalPoints={rivalScoreBreakdown.total}
             turn={gameState.turn}
             popToken={raceBarPopToken}
-            attention={guidedStep === 6 && step6Phase === 'watch_rival'}
+            attention={false}
             onOpen={handleRaceBarClick}
             barRef={dominationBarRef}
           />
@@ -5214,32 +4751,13 @@ export default function App() {
 
         {!activeNotice &&
           !gameState.isGameOver &&
-          !isGuidedLocked &&
+          !isDishGated &&
           (playerOverextended || rivalOverextended) && (
             <div className="flex">
               <StretchedChip who={playerOverextended ? 'you' : 'rival'} />
             </div>
           )}
 
-        {/* Short happy toast when completing a guided tutorial step */}
-        {guidedToast && !gameState.isGameOver && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="pointer-events-none flex justify-center px-3 pt-2"
-          >
-            <div
-              className="rounded-xl border px-3.5 py-1.5 text-xs font-bold shadow-xl backdrop-blur-md sm:text-[13px]"
-              style={{
-                borderColor: `${playerMoldDef.color}88`,
-                backgroundColor: '#10191bf2',
-                color: playerMoldDef.textColor,
-              }}
-            >
-              {guidedToast}
-            </div>
-          </div>
-        )}
       </header>
 
       {/* Desktop mouse hover tooltip showing claim cost on claimable hexes */}
@@ -5298,7 +4816,7 @@ export default function App() {
               onBuild={handleBuildDistrict}
               onUnlock={handleOpenUnlock}
               onClose={() =>
-                isGuidedLocked ? triggerGuidedWrongTap() : setSelectedKey(null)
+                isDishGated ? triggerDishWrongTap() : setSelectedKey(null)
               }
             />
           ) : null;
@@ -5346,9 +4864,9 @@ export default function App() {
                   playerDef={playerMoldDef}
                   rivalDef={rivalMoldDef}
                   isRivalTurn={isRivalTurn}
-                  locked={isGuidedLocked}
+                  locked={isDishGated}
                   endTurnEnabled={isEndTurnEnabledInTutorial}
-                  ripe={isRipe || (isGuidedLocked && isEndTurnEnabledInTutorial)}
+                  ripe={isRipe || (isDishGated && isEndTurnEnabledInTutorial)}
                   onEndTurn={handleEndTurn}
                   endTurnBtnRef={endTurnBtnRef}
                   yeastVisible={
@@ -5394,25 +4912,27 @@ export default function App() {
         />
       )}
 
-      {/* Gated 7-Step Interactive Tutorial Overlay (first game / tutorial on) */}
-      {guidedStepInfo && (
-        <GuidedTutorialOverlay
-          info={guidedStepInfo}
+      {/* First Dish: one goal at a time */}
+      {dish && !gameState.isGameOver && !showEvolve && !showSaves && (
+        <FirstDishOverlay
+          step={dish}
+          counter={dish.counter?.(gameState) ?? null}
           moldDef={playerMoldDef}
+          shakeToken={dishShakeToken}
           headerRef={headerRef}
-          projectCoordRef={projectCoordRef}
-          onWrongTap={triggerGuidedWrongTap}
-          onContinueStep6={handleContinueStep6}
-          onFinishStep7={handleFinishStep7}
-          onSkipTutorial={handleSkipTutorial}
-          onShowMe={handleGuidedShowMe}
-          onSkipStep={handleGuidedSkipStep}
+          targetRef={
+            isRivalTurn
+              ? null
+              : dish.uiTarget === 'end_turn'
+                ? endTurnBtnRef
+                : dish.uiTarget === 'evolve'
+                  ? evolveBtnRef
+                  : dish.uiTarget === 'yeast' && !spreadYeastMode
+                    ? yeastBtnRef
+                    : null
+          }
+          onSkip={handleLeaveDish}
         />
-      )}
-
-      {/* Flying Sugar income animation after Tutorial Step 3 */}
-      {sugarFlightAmount !== null && (
-        <SugarIncomeFlight amount={sugarFlightAmount} targetRef={sugarRef} />
       )}
 
       {/* End Turn Nudge Modal (all games when affordable claims remain) */}
@@ -5531,7 +5051,10 @@ export default function App() {
       {renderUploadToast()}
 
       {/* Victory / Defeat Endgame Panel */}
-      {gameState.isGameOver && !isRivalTurn && (
+      {gameState.isGameOver && dishStep !== null && (
+        <FirstDishEndCard moldDef={playerMoldDef} onPlay={handleLeaveDish} />
+      )}
+      {gameState.isGameOver && !isRivalTurn && dishStep === null && (
         <EndScreen
           victory={gameState.winner === 'player'}
           reason={gameState.gameOverReason}
