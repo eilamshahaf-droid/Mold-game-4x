@@ -4557,7 +4557,7 @@ export default function App() {
             role="status"
             className="pointer-events-auto flex items-center justify-center gap-2 border-b border-[#ff6b5e]/40 bg-[#2a1210] px-3 py-1.5 text-center text-[13px] font-bold text-[color:var(--danger-ink)]"
           >
-            Drought: claims cost double, outer hexes wither
+            Drought: claims cost more, outer hexes wither
           </div>
         )}
 
