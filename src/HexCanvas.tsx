@@ -1041,8 +1041,13 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
 
       viewportRef.current = { width, height, dpr };
-      canvas.width = Math.round(width * dpr);
-      canvas.height = Math.round(height * dpr);
+      const pxWidth = Math.round(width * dpr);
+      const pxHeight = Math.round(height * dpr);
+      const resized = canvas.width !== pxWidth || canvas.height !== pxHeight;
+      if (resized) {
+        canvas.width = pxWidth;
+        canvas.height = pxHeight;
+      }
       if (
         !vignetteCanvasRef.current ||
         vignetteCanvasRef.current.width <= 0 ||
@@ -1072,6 +1077,13 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         cam.baseScale = newBaseScale;
         cam.scale = newBaseScale * relativeZoom;
         clampCamera(cam);
+        if (resized) {
+          // Resizing empties the canvas and the browser paints right after this: draw now, or
+          // every step of a rotation or of a hiding address bar flashes black
+          cancelScheduled();
+          render(performance.now());
+          return;
+        }
       }
       scheduleImmediateFrame();
     };
