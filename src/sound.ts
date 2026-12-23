@@ -83,6 +83,11 @@ export function unlockSound(): void {
   }
 }
 
+/** The running audio context for the music; null while sound is off or not unlocked yet. */
+export function getAudioContext(): AudioContext | null {
+  return enabled ? ctx : null;
+}
+
 /** Master gain into a soft limiter, so stacked sounds never clip. */
 export function connectMaster(ac: BaseAudioContext): GainNode {
   const gain = ac.createGain();
@@ -294,4 +299,9 @@ if (typeof window !== 'undefined') {
   window.addEventListener('pointerup', onGesture, { passive: true });
   window.addEventListener('touchend', onGesture, { passive: true });
   window.addEventListener('keydown', onGesture);
+  // Nothing may keep playing from a pocket
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) void ctx?.suspend().catch(() => undefined);
+    else if (ctx) unlockSound();
+  });
 }

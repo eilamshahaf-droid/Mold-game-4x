@@ -133,6 +133,13 @@ import {
   yeastStrainForHex,
 } from './readouts';
 import { isSoundEnabled, playSound, setSoundEnabled } from './sound';
+import {
+  getColonyPulse,
+  getSetupPulse,
+  isMusicEnabled,
+  setMusicEnabled,
+  setMusicPulse,
+} from './musicPlayer';
 import { Amount } from './icons';
 import { GeneratedMap, generateMap, generateRandomSeed } from './mapgen';
 
@@ -898,6 +905,7 @@ export default function App() {
   const [flashText, setFlashText] = useState<string | null>(null);
   const [history, setHistory] = useState<HistoryPoint[]>([]);
   const [soundOn, setSoundOn] = useState<boolean>(() => isSoundEnabled());
+  const [musicOn, setMusicOn] = useState<boolean>(() => isMusicEnabled());
   const [showTestPanel, setShowTestPanel] = useState<boolean>(false);
   const [evolveItem, setEvolveItem] = useState<EvolutionItem | null>(null);
   const [alertPulse, setAlertPulse] = useState<AlertPulseTarget | null>(null);
@@ -1193,6 +1201,11 @@ export default function App() {
     setSoundOn(enabled);
     setSoundEnabled(enabled);
     if (enabled) playSound('claim');
+  }, []);
+
+  const handleToggleMusic = useCallback((enabled: boolean) => {
+    setMusicOn(enabled);
+    setMusicEnabled(enabled);
   }, []);
 
   const handleSelectMapType = useCallback((nextMapType: MapTypeId) => {
@@ -3527,6 +3540,16 @@ export default function App() {
     playSound(gameState.winner === 'player' ? 'win' : 'lose');
   }, [screen, gameState.isGameOver, gameState.winner, isRivalTurn, clearTurnReport]);
 
+  // Music: the electrodes sit in the player's colony, so the board plays it
+  useEffect(() => {
+    if (screen === 'start') setMusicPulse(getSetupPulse(selectedPlayerMold));
+    else if (gameState.isGameOver) setMusicPulse(null);
+    else {
+      const landToWin = habitableControl.totalHabitable * currentMapDominationFraction;
+      setMusicPulse(getColonyPulse(gameState, habitableControl.playerHabitable / Math.max(1, landToWin)));
+    }
+  }, [screen, selectedPlayerMold, gameState, habitableControl, currentMapDominationFraction]);
+
   // Contextual tutorial tips (never during First Dish)
   useEffect(() => {
     if (
@@ -4956,6 +4979,8 @@ export default function App() {
             onToggleReduceEffects={handleToggleReduceEffects}
             soundOn={soundOn}
             onToggleSound={handleToggleSound}
+            musicOn={musicOn}
+            onToggleMusic={handleToggleMusic}
             onOpenTestPanel={
               CONFIG.playtestMinimal && playtestConsented
                 ? () => {

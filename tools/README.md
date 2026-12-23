@@ -32,6 +32,7 @@ pip install playwright && playwright install chromium
 npx vite build --config vite.playtest.config.ts && node inline.mjs
 python3 tools/browser/test_first_dish.py       # the whole tutorial
 python3 tools/browser/test_playtest_flow.py    # consent, survey, game over
+python3 tools/browser/test_music.py            # music starts, stops and obeys the settings
 python3 tools/browser/play_full_game.py 420    # a bot plays a full Easy game; crash test
 ```
 

@@ -4,6 +4,8 @@ import { Glyph } from './icons';
 interface GameMenuProps {
   soundOn: boolean;
   onToggleSound?: (enabled: boolean) => void;
+  musicOn: boolean;
+  onToggleMusic?: (enabled: boolean) => void;
   reduceEffects: boolean;
   onToggleReduceEffects?: (enabled: boolean) => void;
   onOpenTestPanel?: () => void;
@@ -71,6 +73,9 @@ export const GameMenu: React.FC<GameMenuProps> = (p) => (
       <div className="mt-1 divide-y divide-white/10 border-y border-white/10">
         {p.onToggleSound && (
           <Toggle label="Sound" on={p.soundOn} onChange={p.onToggleSound} />
+        )}
+        {p.soundOn && p.onToggleMusic && (
+          <Toggle label="Music" on={p.musicOn} onChange={p.onToggleMusic} />
         )}
         {p.onToggleReduceEffects && (
           <Toggle

@@ -48,6 +48,7 @@ Before saying a change works: types, `check-rules`, and `tools/browser/test_firs
 | `src/readouts.ts`, `HexCard.tsx`, `TopBar.tsx`, `ActionBar.tsx` | What the player reads and presses |
 | `src/HexCanvas.tsx`, `drawTerrain.ts`, `moldBody.ts`, `moldLayer.ts`, `drawMoldAndBacteria.ts`, `conquestMarks.ts` | The board |
 | `src/playtest.ts`, `PlaytestSurveyV2Modal.tsx`, `AdminExportPage.tsx`, `firebase.ts` | Tester data, the 13-question survey, CSV export |
+| `src/sound.ts`, `music.ts`, `musicPlayer.ts` | Sound effects and the generated music. `MUSIC_PATCH` picks its sound |
 | `src/saves.ts` | Saves. Old saves must keep loading |
 
 ## The game as it stands

@@ -57,6 +57,8 @@ interface SaveModalProps {
   onToggleReduceEffects?: (enabled: boolean) => void;
   soundOn?: boolean;
   onToggleSound?: (enabled: boolean) => void;
+  musicOn?: boolean;
+  onToggleMusic?: (enabled: boolean) => void;
   onOpenTestPanel?: () => void;
   onClose: () => void;
 }
@@ -97,6 +99,8 @@ export const SaveModal: React.FC<SaveModalProps> = ({
   onToggleReduceEffects,
   soundOn = true,
   onToggleSound,
+  musicOn = true,
+  onToggleMusic,
   onOpenTestPanel,
   onClose,
 }) => {
@@ -341,6 +345,8 @@ export const SaveModal: React.FC<SaveModalProps> = ({
       <GameMenu
         soundOn={soundOn}
         onToggleSound={onToggleSound}
+        musicOn={musicOn}
+        onToggleMusic={onToggleMusic}
         reduceEffects={reduceEffects}
         onToggleReduceEffects={onToggleReduceEffects}
         onOpenTestPanel={onOpenTestPanel}
@@ -483,6 +489,19 @@ export const SaveModal: React.FC<SaveModalProps> = ({
               >
                 Sound
                 <span style={{ color: accentTextColor }}>{soundOn ? 'On' : 'Off'}</span>
+              </button>
+            )}
+
+            {mode === 'ingame' && soundOn && onToggleMusic && (
+              <button
+                type="button"
+                role="switch"
+                aria-checked={musicOn}
+                onClick={() => onToggleMusic(!musicOn)}
+                className="flex min-h-[44px] items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#151b28] px-3 text-xs font-semibold text-slate-100"
+              >
+                Music
+                <span style={{ color: accentTextColor }}>{musicOn ? 'On' : 'Off'}</span>
               </button>
             )}
 
