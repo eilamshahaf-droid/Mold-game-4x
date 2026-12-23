@@ -132,14 +132,15 @@ import {
   readPlayerNet,
   yeastStrainForHex,
 } from './readouts';
-import { isSoundEnabled, playSound, setSoundEnabled } from './sound';
+import { getColonyPulse, getSetupPulse } from './music';
 import {
-  getColonyPulse,
-  getSetupPulse,
   isMusicEnabled,
+  isSoundEnabled,
+  playSound,
   setMusicEnabled,
   setMusicPulse,
-} from './musicPlayer';
+  setSoundEnabled,
+} from './sound';
 import { Amount } from './icons';
 import { GeneratedMap, generateMap, generateRandomSeed } from './mapgen';
 

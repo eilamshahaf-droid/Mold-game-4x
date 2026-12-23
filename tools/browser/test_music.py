@@ -1,4 +1,5 @@
 """The music follows the settings and the match: starts after a tap, stops when hidden, off, or the game ends."""
+import re
 from phone import Phone, SHOTS
 
 SPY = """
@@ -35,6 +36,13 @@ try:
     row('Sound').click(); p.wait(600); assert row('Music').count() == 0 and grew() == 0, 'Sound: off still plays music'
     row('Sound').click(); p.wait(300); assert row('Music').count() == 1
     page.get_by_role('button', name='Close menu').click(); p.wait(400)
+    # Moves are played by the same instrument, also when the music is off
+    page.evaluate("localStorage.setItem('moldx_music_v1', 'off')"); page.reload(); p.wait(1500)
+    page.get_by_role('button', name=re.compile('^(CONTINUE|Continue|START)')).first.click(); p.wait(4500)
+    assert grew(3000) == 0, 'music plays although it is off'
+    a = notes(); p.end_turn(1500); assert notes() > a, 'END TURN is silent when the music is off'
+    page.get_by_role('button', name='Menu', exact=True).click(); p.wait(500)
+    row('Music').click(); page.get_by_role('button', name='Close menu').click(); p.wait(3000)
     for _ in range(6):
         nxt = page.get_by_role('button', name='Next turn x10')
         if not nxt.count() or nxt.first.is_disabled(): break
