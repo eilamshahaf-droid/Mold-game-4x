@@ -1,14 +1,16 @@
 """The tester's path: consent, End test + survey, a finished game, survey once only. Blocks every outside request."""
 import json, sys, subprocess, time, os, tempfile
 from playwright.sync_api import sync_playwright
+from phone import free_port
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 DIST = os.path.join(ROOT, 'dist-playtest')
 OUT = os.environ.get('SHOTS') or tempfile.mkdtemp(prefix='moldx-shots-'); os.makedirs(OUT, exist_ok=True)
-srv = subprocess.Popen([sys.executable, '-m', 'http.server', '8792', '--bind', '127.0.0.1', '-d', DIST],
+PORT = free_port()
+srv = subprocess.Popen([sys.executable, '-m', 'http.server', str(PORT), '--bind', '127.0.0.1', '-d', DIST],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 time.sleep(1)
 res = {}
-URL = 'http://127.0.0.1:8792/mold-city-playtest.html'
+URL = f'http://127.0.0.1:{PORT}/mold-city-playtest.html'
 
 def games(page):
     raw = page.evaluate("localStorage.getItem('mold_city_playtest_games_v1')")

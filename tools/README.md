@@ -36,4 +36,5 @@ python3 tools/browser/play_full_game.py 420    # a bot plays a full Easy game; c
 ```
 
 `SHOTS=some/folder` keeps the screenshots there. Look at them: a passing test does not mean it looks right.
+If Chromium comes preinstalled, install the matching `playwright` version (`pip install playwright==X`) instead of downloading another browser.
 If Chromium cannot be installed in the session, say so instead of skipping quietly.

@@ -7,7 +7,7 @@ import sys, time
 from phone import Phone, SHOTS, hex_xy, neighbours as nb
 
 limit = float(sys.argv[1]) if len(sys.argv) > 1 else 420
-p = Phone(port=8794, init_script="try{localStorage.setItem('mold_city_tutorial_completed_v1','1')}catch(e){}")
+p = Phone(init_script="try{localStorage.setItem('mold_city_tutorial_completed_v1','1')}catch(e){}")
 page, cam = p.page, [0, 0]
 VALUE = {'seed_hills': 3, 'crumb': 2, 'marsh': 1.8, 'flour_dunes': .6, 'morsel': 9}
 

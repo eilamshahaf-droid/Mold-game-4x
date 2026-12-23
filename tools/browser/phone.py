@@ -3,7 +3,7 @@
 Every request that is not to this machine is blocked, so a test never writes to the
 real playtest database. Keep it that way.
 """
-import json, math, os, re, subprocess, sys, tempfile, time
+import json, math, os, re, socket, subprocess, sys, tempfile, time
 from playwright.sync_api import sync_playwright
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
@@ -12,8 +12,15 @@ GAME = 'mold-city-playtest.html'
 SHOTS = os.environ.get('SHOTS') or tempfile.mkdtemp(prefix='moldx-shots-')
 
 
+def free_port():
+    """A fixed port would let two checkouts tested side by side serve each other's build."""
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0)); return s.getsockname()[1]
+
+
 class Phone:
-    def __init__(self, port=8792, init_script=None):
+    def __init__(self, port=None, init_script=None):
+        port = port or free_port()
         if not os.path.exists(os.path.join(DIST, GAME)):
             sys.exit('Build first: npx vite build --config vite.playtest.config.ts && node inline.mjs')
         os.makedirs(SHOTS, exist_ok=True)

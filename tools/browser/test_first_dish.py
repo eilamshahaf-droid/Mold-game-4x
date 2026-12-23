@@ -1,7 +1,7 @@
 """Plays the whole tutorial (First Dish) through the real UI, from consent to the win."""
 from phone import Phone, SHOTS, hex_xy
 
-p = Phone(port=8793)
+p = Phone()
 n = 0
 seen = []
 
