@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Glyph } from './icons';
 
 interface GameMenuProps {
@@ -43,6 +43,27 @@ const Toggle: React.FC<{
     </span>
   </button>
 );
+
+/** Ending the test cannot be taken back, so the first tap only asks. */
+const EndTestButton: React.FC<{ onEnd: () => void }> = ({ onEnd }) => {
+  const [askedAt, setAskedAt] = useState<number | null>(null);
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        if (askedAt === null) setAskedAt(e.timeStamp);
+        else if (e.timeStamp - askedAt > 500) onEnd();
+      }}
+      className="press blob-btn h-[50px] flex-1 text-[15px] font-extrabold text-[color:var(--warn)]"
+      style={{
+        backgroundColor: askedAt === null ? '#251d14' : '#46331a',
+        boxShadow: 'inset 0 0 0 1.5px rgba(255,193,99,0.6)',
+      }}
+    >
+      {askedAt === null ? 'End test' : 'Sure? End it'}
+    </button>
+  );
+};
 
 /** The in-game menu of the playtest build: settings, test data, and the ways out. */
 export const GameMenu: React.FC<GameMenuProps> = (p) => (
@@ -106,20 +127,12 @@ export const GameMenu: React.FC<GameMenuProps> = (p) => (
           </button>
         )}
         {p.onEndTest && (
-          <button
-            type="button"
-            onClick={() => {
+          <EndTestButton
+            onEnd={() => {
               p.onClose();
               p.onEndTest?.();
             }}
-            className="press blob-btn h-[50px] flex-1 text-[15px] font-extrabold text-[color:var(--warn)]"
-            style={{
-              backgroundColor: '#251d14',
-              boxShadow: 'inset 0 0 0 1.5px rgba(255,193,99,0.6)',
-            }}
-          >
-            End test
-          </button>
+          />
         )}
       </div>
       <button

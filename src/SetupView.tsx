@@ -119,6 +119,10 @@ const SmallLink: React.FC<{ onPress: () => void; children: React.ReactNode }> = 
 export const SetupView: React.FC<SetupViewProps> = (p) => {
   const [showNumbers, setShowNumbers] = useState(false);
   const [showMatch, setShowMatch] = useState(false);
+  // A new match overwrites the one behind Continue, so with a match under way START asks first
+  const lostTurn =
+    p.autosave && !p.tutorialEnabled && p.autosave.meta.turn > 1 ? p.autosave.meta.turn : null;
+  const [startAskedAt, setStartAskedAt] = useState<number | null>(null);
   const def = getMoldDefinition(p.playerMold);
   const play = MOLD_PLAY[p.playerMold];
   const rivalName =
@@ -368,10 +372,21 @@ export const SetupView: React.FC<SetupViewProps> = (p) => {
           )}
           <button
             type="button"
-            onClick={p.onStart}
-            className="press blob-btn act-primary flex h-[60px] flex-1 items-center justify-center text-[18px] font-extrabold tracking-[0.12em]"
+            onClick={(e) => {
+              if (lostTurn === null) p.onStart();
+              else if (startAskedAt === null) setStartAskedAt(e.timeStamp);
+              else if (e.timeStamp - startAskedAt > 500) p.onStart();
+            }}
+            className="press blob-btn act-primary flex h-[60px] flex-1 flex-col items-center justify-center gap-1 text-[18px] font-extrabold leading-none tracking-[0.12em]"
           >
-            START
+            {lostTurn !== null && startAskedAt !== null ? (
+              <>
+                <span className="text-[15px] tracking-normal">Start over?</span>
+                <span className="text-[12px] font-bold tracking-normal">turn {lostTurn} is lost</span>
+              </>
+            ) : (
+              'START'
+            )}
           </button>
         </div>
         <button

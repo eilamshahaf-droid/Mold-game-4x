@@ -73,7 +73,9 @@ try:
         mb = page.inner_text('body')
         res['menu_has_field_guide'] = 'Field Guide' in mb
         res['menu_has_how_to_play'] = 'How to Play' in mb
-        page.get_by_role('button', name='End test', exact=True).click(); page.wait_for_timeout(500)
+        page.get_by_role('button', name='End test', exact=True).click(); page.wait_for_timeout(700)
+        res['A_end_test_asks_first'] = page.locator('#survey-v2-title').count() == 0
+        page.get_by_role('button', name='Sure? End it', exact=True).click(); page.wait_for_timeout(500)
         res['A_titles'] = fill_survey(page, 'A', {0, 2, 3, 7})
         page.wait_for_timeout(1200)
         res['A_back_on_setup'] = 'CHOOSE YOUR MOLD' in page.inner_text('body')
