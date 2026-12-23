@@ -2,6 +2,7 @@ import React, {
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -1838,11 +1839,12 @@ export default function App() {
 
   startDishRef.current = handleStartDish;
 
-  useEffect(() => {
+  // Layout effects: a plain effect runs after END TURN is already live, and a waiting tap slips in between
+  useLayoutEffect(() => {
     if (screen !== 'playing') return;
     endTurnFromRef.current = performance.now() + DOUBLE_TAP_GUARD_MS;
   }, [screen, resetViewToken]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (isRivalTurn) return;
     endTurnFromRef.current = Math.max(endTurnFromRef.current, performance.now() + BLIND_TAP_MS);
   }, [isRivalTurn]);
