@@ -16,7 +16,7 @@ export function describeTurningPoint(
   history: readonly HistoryPoint[],
   rivalName: string,
   won: boolean
-): { turn: number; text: string } | null {
+): { turn: number; from: number; text: string } | null {
   if (history.length < 4) return null;
   const last = history[history.length - 1];
   const winnerSign = won ? 1 : -1;
@@ -32,19 +32,27 @@ export function describeTurningPoint(
   if (flip && flip.turn > 3) {
     return {
       turn: flip.turn,
+      from: flip.turn,
       text: won ? 'you pulled ahead' : `${rivalName} pulled ahead`,
     };
   }
-  let best: { turn: number; swing: number } | null = null;
+  // The few turns in a row that moved the lead most, as short as they can be
+  let best: { from: number; turn: number; swing: number } | null = null;
   for (let i = 1; i < history.length; i++) {
-    const from = history[Math.max(0, i - 4)];
-    const to = history[i];
-    const swing = winnerSign * (to.you - to.rival - (from.you - from.rival));
-    if (!best || swing > best.swing) best = { turn: from.turn, swing };
+    for (let j = i - 1; j >= Math.max(0, i - 4); j--) {
+      const a = history[j];
+      const b = history[i];
+      const swing = winnerSign * (b.you - b.rival - (a.you - a.rival));
+      // A point holds the board after the player's moves, before the rival's
+      const from = won ? a.turn + 1 : a.turn;
+      const turn = won ? b.turn : b.turn - 1;
+      if (!best || swing > best.swing) best = { from, turn: Math.max(from, turn), swing };
+    }
   }
   if (!best || best.swing < 3) return null;
   return {
     turn: best.turn,
+    from: best.from,
     text: won ? 'your biggest push' : `${rivalName} broke away`,
   };
 }
@@ -153,6 +161,8 @@ interface EndScreenProps {
   playerPoints: number;
   rivalPoints: number;
   goalHexes: number;
+  /** Somebody holds hexes that are not land: points count them, the hexes above do not. */
+  hasNonLand: boolean;
   history: readonly HistoryPoint[];
   onPlayAgain: () => void;
   /** Playtest: the tester's questions come next, before anything else. */
@@ -225,7 +235,11 @@ export const EndScreen: React.FC<EndScreenProps> = (p) => {
             />
             {turning && (
               <p className="mt-1.5 text-[14px] font-semibold text-[color:var(--ink-soft)]">
-                <span className="font-extrabold text-white">Turn {turning.turn}</span>: {turning.text}
+                <span className="font-extrabold text-white">
+                  {turning.from === turning.turn
+                    ? `Turn ${turning.turn}`
+                    : `Turns ${turning.from} to ${turning.turn}`}
+                </span>: {turning.text}
               </p>
             )}
           </div>
@@ -260,7 +274,7 @@ export const EndScreen: React.FC<EndScreenProps> = (p) => {
         </table>
         {byPoints && (
           <p className="mt-1 text-[12px] text-[color:var(--ink-dim)]">
-            {CONFIG.landScorePerHex} points a hex, 1 a spore, spent or not.
+            {CONFIG.landScorePerHex} points a hex{p.hasNonLand ? ', land or not. ' : ', '}1 a spore, spent or not.
           </p>
         )}
 

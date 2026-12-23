@@ -92,6 +92,8 @@ interface WinConditionsModalProps {
   playerPoints: number;
   rivalPoints: number;
   turn: number;
+  /** Somebody holds hexes that are not land: points count them, the race does not. */
+  hasNonLand: boolean;
   onClose: () => void;
 }
 
@@ -106,6 +108,7 @@ export const WinConditionsModal: React.FC<WinConditionsModalProps> = ({
   playerPoints,
   rivalPoints,
   turn,
+  hasNonLand,
   onClose,
 }) => {
   if (!open) return null;
@@ -154,7 +157,7 @@ export const WinConditionsModal: React.FC<WinConditionsModalProps> = ({
       body: (
         <>
           <p className="mt-1 flex flex-wrap items-center gap-x-1 text-[13px] font-semibold text-[color:var(--ink-soft)]">
-            {CONFIG.landScorePerHex} for each hex, 1 for each
+            {CONFIG.landScorePerHex} for each hex{hasNonLand ? ', land or not' : ''}, 1 for each
             <ResourceIcon id="spores" size={14} />
             <span className="sr-only">Spore</span>
             <span>spent or not</span>

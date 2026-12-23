@@ -118,7 +118,8 @@ import { TopBar, RaceBar, StretchedChip } from './TopBar';
 import { HexCard } from './HexCard';
 import { ActionBar, YeastHint } from './ActionBar';
 import { EndScreen, HistoryPoint } from './EndScreen';
-import { BoardMarks, NoticeBanner, ReportStrip } from './TurnEvents';
+import { BoardMarks, FirstBuildingHint, NoticeBanner, ReportStrip } from './TurnEvents';
+import { markTold, wasTold } from './firstTimes';
 import {
   BoardMark,
   TurnNotice,
@@ -128,11 +129,13 @@ import {
 } from './turnReport';
 import {
   EvolutionItem,
+  countNotLand,
   hasUsefulMoves,
   readConquest,
   readEvolveReadiness,
   readMoisture,
   readPlayerNet,
+  readYeastRefusal,
   yeastStrainForHex,
 } from './readouts';
 import { getColonyPulse, getSetupPulse } from './music';
@@ -180,6 +183,7 @@ import {
   ColonyId,
   DIFFICULTY_ORDER,
   DISTRICT_ORDER,
+  getEnzymeCost,
   DifficultyId,
   DistrictType,
   EnzymeId,
@@ -283,6 +287,8 @@ interface EventLogEntry {
 
 const NOTICE_MS = 3000;
 const LOSS_NOTICE_MS = 5500;
+/** A line that explains something once is longer than the rest. */
+const TELLING_NOTICE_MS = 11000;
 const MAX_NOTICES = 3;
 const NO_MARKS: readonly BoardMark[] = [];
 const FLASH_MS = 2600;
@@ -921,6 +927,9 @@ export default function App() {
   const [evolveItem, setEvolveItem] = useState<EvolutionItem | null>(null);
   const [alertPulse, setAlertPulse] = useState<AlertPulseTarget | null>(null);
   const [spreadYeastMode, setSpreadYeastMode] = useState<boolean>(false);
+  const [yeastWhy, setYeastWhy] = useState<string | null>(null);
+  const [evolveNote, setEvolveNote] = useState<string | null>(null);
+  const [buildHint, setBuildHint] = useState<boolean>(false);
   const endTurnNudgeDismissedKeyRef = useRef<string | null>(null);
   const flashTimerRef = useRef<number | null>(null);
   const [showGameLog, setShowGameLog] = useState<boolean>(false);
@@ -955,7 +964,8 @@ export default function App() {
     useState<boolean>(false);
   const [playtestStatusVersion, setPlaytestStatusVersion] = useState<number>(0);
   const [uploadToast, setUploadToast] = useState<{
-    kind: 'ok' | 'error';
+    /** 'wait' is a note, not a warning: it never lies over the board or a title. */
+    kind: 'ok' | 'error' | 'wait';
     text: string;
   } | null>(null);
   const [seedDraft, setSeedDraft] = useState<string>(() =>
@@ -1103,7 +1113,7 @@ export default function App() {
   }, []);
 
   const showUploadToast = useCallback(
-    (kind: 'ok' | 'error', text: string, stays = false) => {
+    (kind: 'ok' | 'error' | 'wait', text: string, stays = false) => {
       if (uploadToastTimerRef.current !== null) {
         window.clearTimeout(uploadToastTimerRef.current);
         uploadToastTimerRef.current = null;
@@ -1200,7 +1210,7 @@ export default function App() {
       if (ptId) {
         savePlaytestSurveyResponse(ptId, response);
         // Say "saved" only once the database has it. With no connection this waits, and so does the message
-        showUploadToast('error', 'Sending your answers. Keep this page open.', true);
+        showUploadToast('wait', 'Sending your answers. Keep this page open.', true);
         void syncPlaytestGameToFirestore(ptId).then((saved) => {
           setPlaytestStatusVersion((v) => v + 1);
           if (saved) showUploadToast('ok', 'Thanks! Your game was saved.');
@@ -1324,12 +1334,21 @@ export default function App() {
   const activeNotice = notices.length > 0 ? notices[0] : null;
   useEffect(() => {
     if (!activeNotice) return;
+    if (activeNotice.tells) markTold(activeNotice.tells);
     const tid = window.setTimeout(
       () => setNotices((prev) => prev.slice(1)),
-      activeNotice.tone === 'loss' ? LOSS_NOTICE_MS : NOTICE_MS
+      activeNotice.tells
+        ? TELLING_NOTICE_MS
+        : activeNotice.tone === 'loss' || activeNotice.first
+          ? LOSS_NOTICE_MS
+          : NOTICE_MS
     );
     return () => window.clearTimeout(tid);
   }, [activeNotice]);
+
+  useEffect(() => {
+    if (!showEvolve) setEvolveNote(null);
+  }, [showEvolve]);
 
   // Refs for tutorial tip pointers and map projection
   const projectCoordRef = useRef<CoordProjector | null>(null);
@@ -2078,13 +2097,13 @@ export default function App() {
     () => countOwnedHexes(gameState.hexes),
     [gameState.hexes]
   );
-  const rivalOwnedCount = useMemo(
-    () => countColonyHexes(gameState.hexes, 'rival'),
-    [gameState.hexes]
-  );
   const habitableControl = useMemo(
     () => getHabitableControlSummary(gameState.hexes, gameState.mapType),
     [gameState.hexes, gameState.mapType]
+  );
+  const hasNonLand = useMemo(
+    () => countNotLand(gameState, 'player') + countNotLand(gameState, 'rival') > 0,
+    [gameState.hexes]
   );
   const currentMapDominationFraction = getDominationFraction(
     gameState.mapType,
@@ -2826,12 +2845,19 @@ export default function App() {
     lastHitRef.current = { key: selectedKey, at: performance.now() };
     setGameState(next);
     playSound('conquer');
+    const usedUp = current.yeastCells.some(
+      (c) => c.key === selectedKey && c.owner === 'player' && c.turnsLeft > 1
+    );
+    if (usedUp && next.hexes.get(selectedKey)?.owner === 'player' && !next.isGameOver) {
+      flash('Your Leech is done: the hex is yours');
+    }
   }, [
     selectedKey,
     isRivalTurn,
     recordPlayerAction,
     notePlayerActivity,
     triggerDishWrongTap,
+    flash,
   ]);
 
   const handleBuildDistrict = useCallback(
@@ -2948,6 +2974,9 @@ export default function App() {
     if (!allowInDish('yeast')) return;
     notePlayerActivity();
     const current = gameStateRef.current;
+    if (!spreadYeastMode) {
+      setYeastWhy(selectedKey === null ? null : readYeastRefusal(current, selectedKey));
+    }
     if (!spreadYeastMode && getSpreadableYeastHexKeys(current).size === 0) {
       const max = getMaxYeastAlive(current.playerTraits);
       flash(
@@ -2974,7 +3003,7 @@ export default function App() {
       }
       return next;
     });
-  }, [isRivalTurn, spreadYeastMode, flash, notePlayerActivity, triggerDishWrongTap]);
+  }, [isRivalTurn, spreadYeastMode, selectedKey, flash, notePlayerActivity, triggerDishWrongTap]);
 
   const handleSelectHex = useCallback(
     (key: string | null) => {
@@ -3041,6 +3070,7 @@ export default function App() {
           setSelectedKey(null);
           return;
         }
+        flash(readYeastRefusal(gameStateRef.current, key));
       }
 
       if (key !== null && !isRivalTurn) {
@@ -3080,6 +3110,7 @@ export default function App() {
       recordPlayerAction,
       notePlayerActivity,
       triggerDishWrongTap,
+      flash,
     ]
   );
 
@@ -3104,6 +3135,25 @@ export default function App() {
     },
     [triggerDishWrongTap]
   );
+
+  /** The first time one evolution makes the others of its kind dearer, say so. Not in First Dish. */
+  const explainRisingPrices = useCallback((before: GameState, after: GameState) => {
+    if (dishStepRef.current !== null) return;
+    const coreUp = getEnzymeCost(after, 'player') - getEnzymeCost(before, 'player');
+    if (coreUp > 0 && !wasTold('core_price')) {
+      markTold('core_price');
+      setEvolveNote(`Each Core you own adds ${coreUp} Spores to the price of the next food.`);
+      return;
+    }
+    const owned = (s: GameState) =>
+      s.playerTraits.filter((t) => CONFIG.traits[t].path !== 'digestion').length;
+    if (owned(after) > owned(before) && !wasTold('path_price')) {
+      markTold('path_price');
+      setEvolveNote(
+        `Each evolution below Core adds ${CONFIG.traitCostStep} Spores to the next one. Half of that at half price.`
+      );
+    }
+  }, []);
 
   const handleBuyTrait = useCallback(
     (trait: TraitId) => {
@@ -3137,6 +3187,7 @@ export default function App() {
         ),
         sporeCost: Math.max(0, current.resources.spores - next.resources.spores),
       });
+      explainRisingPrices(current, next);
       setGameState(next);
       playSound('evolve');
     },
@@ -3171,6 +3222,7 @@ export default function App() {
         moistureCost: 0,
         sporeCost: Math.max(0, current.resources.spores - next.resources.spores),
       });
+      explainRisingPrices(current, next);
       setGameState(next);
       playSound('evolve');
     },
@@ -3403,13 +3455,14 @@ export default function App() {
           inDish ? { forbidNestSpawn: true } : undefined
         );
         const finished = inDish ? tendFirstDish(settled) : settled;
-        const report = buildTurnReport(current, finished);
+        const report = buildTurnReport(current, finished, !wasTold('leech'));
         setTurnReport(report);
         setNotices(
           [
+            ...report.notices.filter((n) => n.first),
             ...report.notices.filter((n) => n.tone === 'loss'),
             ...(triggeredCloseToDom ? [makeRivalNearGoalNotice(finished)] : []),
-            ...report.notices.filter((n) => n.tone !== 'loss'),
+            ...report.notices.filter((n) => n.tone !== 'loss' && !n.first),
           ].slice(0, MAX_NOTICES)
         );
         setBoardMarks([...report.lost.map((l) => l.mark), ...report.threats]);
@@ -3631,8 +3684,8 @@ export default function App() {
     if (screen !== 'playing' || isRivalTurn) return;
     const point: HistoryPoint = {
       turn: gameState.turn,
-      you: ownedCount,
-      rival: rivalOwnedCount,
+      you: habitableControl.playerHabitable,
+      rival: habitableControl.rivalHabitable,
     };
     setHistory((prev) => {
       const last = prev[prev.length - 1];
@@ -3640,7 +3693,7 @@ export default function App() {
       if (last && last.turn === point.turn) return [...prev.slice(0, -1), point];
       return [...prev, point];
     });
-  }, [screen, isRivalTurn, gameState.turn, gameState.seed, ownedCount, rivalOwnedCount]);
+  }, [screen, isRivalTurn, gameState.turn, gameState.seed, habitableControl]);
   useEffect(() => {
     if (screen === 'playing' && history.length > 0) saveHistory(gameState.seed, history);
   }, [screen, gameState.seed, history]);
@@ -4072,6 +4125,45 @@ export default function App() {
   ]);
 
   const dish = dishStep !== null ? FIRST_DISH_STEPS[dishStep] : null;
+  // Said in the tutorial while the water number is red
+  const waterIsRed =
+    gameState.isDrought ||
+    (moistureForecast.turnsLeft !== null && moistureForecast.turnsLeft <= 3);
+  const dishWaterNote =
+    dish !== null && waterIsRed && playerYeastCount > 0
+      ? `Each living yeast drinks ${CONFIG.yeastUpkeepCost} Moisture a turn. Once dry, growing costs ×${CONFIG.droughtCostMultiplier} and hexes wither.`
+      : null;
+
+  // One pointer to a first building, once per player, in the first turns of a real match
+  const canPointToBuilding =
+    screen === 'playing' &&
+    dish === null &&
+    !gameState.isGameOver &&
+    !isRivalTurn &&
+    !showMatchBanner &&
+    visibleTutorialTip === null &&
+    gameState.turn <= CONFIG.tutorialBuildTipMaxTurns &&
+    DISTRICT_ORDER.every((d) => gameState.districtsBuiltCount[d] === 0) &&
+    findStep4BuildableKey(gameState) !== null;
+  useEffect(() => {
+    if (canPointToBuilding && !wasTold('first_building')) {
+      setBuildHint(true);
+      markTold('first_building');
+    }
+  }, [canPointToBuilding]);
+  const showBuildHint = buildHint && canPointToBuilding;
+  const handleShowFirstBuilding = () => {
+    setBuildHint(false);
+    const key = findStep4BuildableKey(gameStateRef.current);
+    const hex = key ? gameStateRef.current.hexes.get(key) : null;
+    if (!key || !hex) return;
+    setFocusTarget((prev) => ({
+      coord: { q: hex.q, r: hex.r },
+      token: (prev?.token ?? 0) + 1,
+    }));
+    setSelectedKey(key);
+  };
+
   /** A gated First Dish step: only the goal's own controls react. The last step is free play. */
   const isDishGated =
     screen === 'playing' &&
@@ -4370,6 +4462,27 @@ export default function App() {
     screen === 'playing' && gameState.isGameOver && !isRivalTurn && dishStep === null;
   const renderUploadToast = () => {
     if (!uploadToast) return null;
+    const onSetup = screen === 'start' && startView === 'setup';
+    const waiting = uploadToast.kind === 'wait';
+    if (waiting && !isEndScreen && !onSetup) return null;
+    if (onSetup || waiting) {
+      return (
+        <div
+          role="status"
+          aria-live="polite"
+          data-upload-note={uploadToast.kind}
+          className={`pointer-events-none px-2 text-center text-[13px] font-semibold leading-snug ${
+            uploadToast.kind === 'error'
+              ? 'text-amber-200'
+              : waiting
+                ? 'text-[color:var(--ink-soft)]'
+                : 'text-emerald-200'
+          }`}
+        >
+          {uploadToast.text}
+        </div>
+      );
+    }
     return (
       <div
         role="status"
@@ -4554,6 +4667,7 @@ export default function App() {
               : undefined
           }
           onStart={handleStartFromStartScreen}
+          note={startView === 'setup' ? renderUploadToast() : undefined}
         />
         {showSaves && (
           <Suspense fallback={null}>
@@ -4573,7 +4687,7 @@ export default function App() {
           </Suspense>
         )}
         {renderGameLogModal()}
-        {renderUploadToast()}
+        {startView !== 'setup' && renderUploadToast()}
         {showFieldGuide && (
           <Suspense fallback={null}>
             <LazyFieldGuide
@@ -4747,7 +4861,7 @@ export default function App() {
             role="status"
             className="pointer-events-auto flex items-center justify-center gap-2 border-b border-[#ff6b5e]/40 bg-[#2a1210] px-3 py-1.5 text-center text-[13px] font-bold text-[color:var(--danger-ink)]"
           >
-            Drought: claims cost more, outer hexes wither
+            Drought: claims and conquests cost more. Outer hexes wither.
           </div>
         )}
 
@@ -4960,6 +5074,7 @@ export default function App() {
                   <YeastHint
                     canLeech={spreadableLeechKeys.size > 0}
                     canBiofilm={spreadableBiofilmKeys.size > 0}
+                    why={yeastWhy}
                   />
                 ) : (
                   !isRivalTurn &&
@@ -4972,6 +5087,13 @@ export default function App() {
                       onVisit={handleVisitMark}
                     />
                   )
+                )}
+
+                {showBuildHint && !cardAtBottom && !spreadYeastMode && (
+                  <FirstBuildingHint
+                    onShow={handleShowFirstBuilding}
+                    onDismiss={() => setBuildHint(false)}
+                  />
                 )}
 
                 <ActionBar
@@ -5037,6 +5159,7 @@ export default function App() {
         <FirstDishOverlay
           step={dish}
           counter={dish.counter?.(gameState) ?? null}
+          note={dishWaterNote}
           moldDef={playerMoldDef}
           shakeToken={dishShakeToken}
           headerRef={headerRef}
@@ -5077,6 +5200,7 @@ export default function App() {
         playerPoints={playerScoreBreakdown.total}
         rivalPoints={rivalScoreBreakdown.total}
         turn={gameState.turn}
+        hasNonLand={hasNonLand}
         onClose={() => setShowWinConditions(false)}
       />
 
@@ -5107,6 +5231,7 @@ export default function App() {
           previewTrait={previewTrait}
           previewSummary={traitPreviewData.summary}
           onSelectPreviewTrait={setPreviewTrait}
+          note={evolveNote}
           onBuyTrait={handleBuyTrait}
           onBuyEnzyme={handleBuyEnzyme}
           onBuyMutation={handleBuyMutation}
@@ -5184,8 +5309,9 @@ export default function App() {
           turn={gameState.turn}
           playerDef={playerMoldDef}
           rivalDef={rivalMoldDef}
-          playerHexes={ownedCount}
-          rivalHexes={rivalOwnedCount}
+          playerHexes={habitableControl.playerHabitable}
+          rivalHexes={habitableControl.rivalHabitable}
+          hasNonLand={hasNonLand}
           // Spent spores count for points; when points did not decide, show the stock the top bar shows
           playerSpores={
             gameState.gameOverReason === 'time_up'
