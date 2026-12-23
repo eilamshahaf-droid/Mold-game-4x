@@ -9,14 +9,19 @@ import {
   buildDistrict,
   buyEnzyme,
   buyTrait,
+  calculateTurnIncomeForColony,
   canAttackEnemyYeastForColony,
   canConquerHexForColony,
   claimHex,
   conquerHex,
   countColonyHexes,
+  countColonyTerrainHexes,
   createInitialGameState,
   finishTurnAfterRival,
+  formatYieldParts,
   getClaimableHexKeys,
+  getColonyEnzymes,
+  getColonyMutations,
   getColonyScoreBreakdown,
   getConquestReadout,
   getMaxConquestsPerTurn,
@@ -126,6 +131,61 @@ function checkReadouts(s: GameState): void {
   }
 }
 
+/** The cards of all hexes of a colony add up to its income, and a free hex pays what its card says. */
+function checkCards(s: GameState): void {
+  const card = (g: GameState, key: string) => {
+    const parts = formatYieldParts(
+      g.hexes.get(key)!,
+      g.playerTraits,
+      g.rival.traits,
+      g.playerMold,
+      g.rival.mold,
+      g.yeastCells,
+      g.enzymes,
+      g.rival.enzymes,
+      g.hexes
+    );
+    const of = (name: string) => Number(parts.find((x) => x.endsWith(name))?.split(' ')[0] ?? 0);
+    return { sugar: of('Sugar'), moisture: of('Moisture'), spores: of('Spores') };
+  };
+  for (const side of ['player', 'rival'] as const) {
+    const mine = side === 'player';
+    const traits = mine ? s.playerTraits : s.rival.traits;
+    const mutations = getColonyMutations(s, side);
+    const income = calculateTurnIncomeForColony(
+      s.hexes,
+      side,
+      traits,
+      mine ? s.playerMold : s.rival.mold,
+      s.yeastCells,
+      getColonyEnzymes(s, side),
+      mutations,
+      mine ? s.rival.traits : s.playerTraits
+    );
+    const sum = { sugar: 0, moisture: 0, spores: mutations.endure * CONFIG.sporulationSpores };
+    if (traits.includes('amylase_burst')) {
+      sum.sugar += Math.min(CONFIG.amylaseCrumbCap, countColonyTerrainHexes(s.hexes, side, 'crumb'));
+    }
+    for (const hex of s.hexes.values()) {
+      if (hex.owner !== side) continue;
+      const c = card(s, hex.key);
+      sum.sugar += c.sugar;
+      sum.moisture += c.moisture;
+      sum.spores += c.spores;
+    }
+    check(JSON.stringify(sum) === JSON.stringify(income), 'hex cards add up to the income');
+  }
+  for (const key of getClaimableHexKeys(s)) {
+    const terrain = s.hexes.get(key)!.terrain;
+    if (terrain === 'crust' || terrain === 'morsel') continue;
+    const after = claimHex({ ...s, resources: { ...s.resources, sugar: 9999 } }, key);
+    check(
+      JSON.stringify(card(s, key)) === JSON.stringify(card(after, key)),
+      'a free hex pays what its card says'
+    );
+  }
+}
+
 /** What the top bar promises must be what the player gets when the rival takes nothing. */
 function checkForecast(s: GameState): void {
   if (s.turn >= CONFIG.turnLimit) return;
@@ -210,6 +270,7 @@ for (let i = 0; i < GAMES; i++) {
     }
 
     checkForecast(s);
+    if (s.turn % 4 === 0) checkCards(s);
     const rivalStart = applyRivalStartOfTurn(s);
     const lowMoisture = rivalStart.rival.resources.moisture < CONFIG.aiYeastMinMoisture;
     const steps = planRivalTurnActions(rivalStart);

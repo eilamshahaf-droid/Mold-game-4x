@@ -6200,8 +6200,8 @@ export function formatYieldParts(
   const effectiveEnzymes =
     effectiveColony === 'rival' ? rivalEnzymes : playerEnzymes;
   const capitalMatch = hex.isCapital && hex.owner === hex.capitalOf;
-  const leeched =
-    hex.owner !== null && isHexLeechedByEnemy(yeastCells, hex.owner, hex);
+  // A free hex shows what it would give the player, so an enemy Leech beside it counts too
+  const leeched = isHexLeechedByEnemy(yeastCells, effectiveColony, hex);
 
   let sugar = capitalMatch ? CONFIG.capitalBonus.sugar : 0;
   let moisture = capitalMatch ? CONFIG.capitalBonus.moisture : 0;
