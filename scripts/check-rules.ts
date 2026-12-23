@@ -18,7 +18,6 @@ import {
   finishTurnAfterRival,
   getClaimableHexKeys,
   getColonyScoreBreakdown,
-  getColonyYeastUpkeep,
   getConquestReadout,
   getMaxConquestsPerTurn,
   getMaxYeastAlive,
@@ -30,11 +29,11 @@ import {
   spreadYeast,
   ENZYME_ORDER,
   TRAIT_ORDER,
-  MOISTURE_SAFE_TURNS,
 } from '../src/rules';
 import { planRivalTurnActions } from '../src/ai';
 import { generateMap } from '../src/mapgen';
 import { deserializeGameState, serializeGameState } from '../src/saves';
+import { readBreakdown, readPlayerNet } from '../src/readouts';
 
 let checks = 0;
 const failures = new Map<string, number>();
@@ -120,6 +119,32 @@ function checkReadouts(s: GameState): void {
   }
 }
 
+/** What the top bar promises must be what the player gets when the rival takes nothing. */
+function checkForecast(s: GameState): void {
+  if (s.turn >= CONFIG.turnLimit) return;
+  const next = finishTurnAfterRival(
+    applyRivalStartOfTurn({ ...s, nests: [], swarms: [], mapType: 'bread_slice' })
+  );
+  const net = readPlayerNet(s);
+  const { turnsLeft } = getMoistureForecast(s, 'player');
+  check(s.resources.sugar + net.sugar === next.resources.sugar, 'Sugar forecast is exact');
+  check(s.resources.spores + net.spores === next.resources.spores, 'Spores forecast is exact');
+  check(
+    Math.max(0, Math.min(CONFIG.moistureCap, s.resources.moisture + net.moisture)) ===
+      next.resources.moisture,
+    'Moisture forecast is exact'
+  );
+  check(next.isDrought === turnsLeft <= 1, 'the drought countdown is right about next turn');
+  for (const id of ['sugar', 'moisture', 'spores'] as const) {
+    const lines = readBreakdown(s, id, net[id]);
+    check(lines.reduce((n, l) => n + l.amount, 0) === net[id], 'income lines add up');
+    check(
+      s.playerTraits.length > 0 || !lines.some((l) => l.label === 'Evolution'),
+      'no "Evolution" income before evolving'
+    );
+  }
+}
+
 function randomPlayerTurn(state: GameState): GameState {
   let s = state;
   for (let i = 0; i < 10 && !s.isGameOver; i++) {
@@ -177,6 +202,7 @@ for (let i = 0; i < GAMES; i++) {
       check(!canAttackEnemyYeastForColony(s, c.owner === 'player' ? 'rival' : 'player', c.key), 'yeast cannot be attacked');
     }
 
+    checkForecast(s);
     const rivalStart = applyRivalStartOfTurn(s);
     const lowMoisture = rivalStart.rival.resources.moisture < CONFIG.aiYeastMinMoisture;
     const steps = planRivalTurnActions(rivalStart);
@@ -194,19 +220,7 @@ for (let i = 0; i < GAMES; i++) {
       check(prev.yeastCells.length <= rivalStart.yeastCells.length, 'rival saves yeast when Moisture is low');
     }
 
-    const forecast = getMoistureForecast(prev, 'player');
-    const upkeep = getColonyYeastUpkeep(prev.yeastCells, 'player', prev.playerTraits);
-    if (!prev.isGameOver) {
-      const lostBefore = prev.playerHexesLostTotal;
-      const next = finishTurnAfterRival(prev);
-      if (!next.isGameOver && upkeep === 0 && next.playerHexesLostTotal === lostBefore) {
-        check(next.isDrought === forecast.turnsLeft <= 1, 'the Moisture forecast is right about next turn');
-      }
-      check(forecast.net < 0 || forecast.turnsLeft === MOISTURE_SAFE_TURNS, 'no drought warning while Moisture grows');
-      s = next;
-    } else {
-      s = prev;
-    }
+    s = prev.isGameOver ? prev : finishTurnAfterRival(prev);
     checkState(s);
 
     if (s.turn % 7 === 0) {

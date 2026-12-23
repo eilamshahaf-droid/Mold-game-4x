@@ -1,9 +1,9 @@
 /**
  * The only bridge between the rules and what the UI says about them.
  *
- * `getConquestReadout` and `getMoistureForecast` come from rules.ts as soon as it exports them;
- * until then the same shapes are computed here from the current functions. Nothing else in the
- * UI does conquest or income arithmetic, so a rules change only ever has to be checked here.
+ * `getConquestReadout` comes from rules.ts as soon as it exports it; until then the same shape is
+ * computed here from the current functions. Nothing else in the UI does conquest or income
+ * arithmetic, so a rules change only ever has to be checked here.
  */
 import * as Rules from './rules';
 import {
@@ -18,7 +18,7 @@ import {
   ResourceYield,
   TRAIT_ORDER,
   TraitId,
-  applyStartOfTurn,
+  YeastCell,
   calculateTurnIncomeForColony,
   canAttackHex,
   canBuyEnzymeForColony,
@@ -30,11 +30,13 @@ import {
   getColonyMutations,
   getConquerableHexKeysForColony,
   getConquestBreakdown,
-  getDistrictYield,
+  getDistrictYieldOnHex,
+  getMoistureForecast,
   getMutationCost,
   getNextUpkeep,
   getTerrainYieldForColony,
   getTraitStatusInfo,
+  getYeastAtIncome,
   hasColonyEnzyme,
   getEnzymeCost,
 } from './rules';
@@ -67,7 +69,6 @@ type RulesReadouts = {
     key: string,
     side: ColonyId
   ) => ConquestReadout | null;
-  getMoistureForecast?: (state: GameState, side: ColonyId) => MoistureForecast;
 };
 const fromRules = Rules as unknown as RulesReadouts;
 
@@ -129,65 +130,27 @@ export function readConquestBlock(
 /* -------------------------------------------------------------------- income */
 
 /**
- * Net change of each resource at the start of the player's next turn, measured by running the
- * real start-of-turn step. It therefore includes every upkeep the rules charge, whatever
- * resource they charge it in. Moisture is probed at mid-stock so the 0 and the cap never hide it.
+ * Net change of each resource at the start of the player's next turn if the rival takes nothing.
+ * Yeast on its last turn is gone by then: it neither costs Moisture nor eats income any more.
  */
 export function readPlayerNet(state: GameState): ResourceYield {
-  const probe = (moisture: number) =>
-    applyStartOfTurn({
-      ...state,
-      resources: { sugar: 100000, moisture, spores: 100000 },
-    }).resources;
-  const cap = CONFIG.moistureCap;
-  const mid = Math.floor(cap / 2);
-  let after = probe(mid);
-  let moisture = after.moisture - mid;
-  if (after.moisture >= cap) {
-    after = probe(0);
-    moisture = after.moisture;
-  } else if (after.moisture <= 0) {
-    after = probe(cap);
-    moisture = after.moisture - cap;
-  }
-  return {
-    sugar: after.sugar - 100000,
-    moisture,
-    spores: after.spores - 100000,
-  };
-}
-
-function localMoistureForecast(state: GameState, side: ColonyId): MoistureForecast {
-  const net =
-    side === 'player'
-      ? readPlayerNet(state).moisture
-      : grossIncome(state, 'rival', true).moisture -
-        getNextUpkeep(countColonyHexes(state.hexes, 'rival'));
-  const stock =
-    side === 'player' ? state.resources.moisture : state.rival.resources.moisture;
-  return {
-    net,
-    turnsLeft: net < 0 ? Math.max(1, Math.ceil(stock / -net)) : null,
-  };
+  const income = grossIncome(state, 'player', getYeastAtIncome(state.yeastCells, 'player'));
+  return { ...income, moisture: readMoisture(state).net };
 }
 
 export function readMoisture(
   state: GameState,
   side: ColonyId = 'player'
 ): MoistureForecast {
-  const forecast = (fromRules.getMoistureForecast ?? localMoistureForecast)(state, side);
+  const { net, turnsLeft } = getMoistureForecast(state, side);
   // The rules answer "never" with a very large number; the UI only counts down a real drought
-  const { turnsLeft } = forecast;
-  return {
-    net: forecast.net,
-    turnsLeft: turnsLeft === null || turnsLeft > 30 ? null : turnsLeft,
-  };
+  return { net, turnsLeft: turnsLeft > 30 ? null : turnsLeft };
 }
 
 function grossIncome(
   state: GameState,
   side: ColonyId,
-  withYeast: boolean
+  yeast: readonly YeastCell[]
 ): ResourceYield {
   const mine = side === 'player';
   return calculateTurnIncomeForColony(
@@ -195,7 +158,7 @@ function grossIncome(
     side,
     mine ? state.playerTraits : state.rival.traits,
     mine ? state.playerMold : state.rival.mold,
-    withYeast ? state.yeastCells : [],
+    yeast,
     getColonyEnzymes(state, side),
     getColonyMutations(state, side),
     mine ? state.rival.traits : state.playerTraits
@@ -230,30 +193,30 @@ export function readBreakdown(
       enzymes
     )[id];
     if (hex.district) {
-      buildings += getDistrictYield(hex.district, hex.terrain, state.playerTraits)[id];
+      buildings += getDistrictYieldOnHex(
+        state.hexes,
+        hex,
+        hex.district,
+        state.playerTraits
+      )[id];
     }
   }
-  const unleeched = grossIncome(state, 'player', false)[id];
-  const leeched = grossIncome(state, 'player', true)[id];
+  const unleeched = grossIncome(state, 'player', [])[id];
+  const leeched = grossIncome(
+    state,
+    'player',
+    getYeastAtIncome(state.yeastCells, 'player')
+  )[id];
   const thirst = id === 'moisture' ? -getNextUpkeep(owned) : 0;
-  const ownYeast = state.yeastCells.some((c) => c.owner === 'player')
-    ? net -
-      readPlayerNet({
-        ...state,
-        yeastCells: state.yeastCells.filter((c) => c.owner !== 'player'),
-      })[id]
-    : 0;
   const lines: BreakdownLine[] = [
     { label: 'Land', amount: land },
     { label: 'Buildings', amount: buildings },
     { label: 'Capital', amount: capital },
     { label: 'Evolution', amount: unleeched - land - buildings - capital },
     { label: `${owned} hexes drink`, amount: thirst },
-    { label: 'Your yeast', amount: ownYeast },
+    { label: 'Your yeast', amount: net - leeched - thirst },
     { label: 'Enemy Leech', amount: leeched - unleeched },
   ];
-  const known = lines.reduce((s, l) => s + l.amount, 0);
-  if (net !== known) lines.push({ label: 'Other', amount: net - known });
   return lines.filter((l) => l.amount !== 0);
 }
 
