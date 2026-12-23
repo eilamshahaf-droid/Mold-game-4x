@@ -226,6 +226,23 @@ export function drawDanger(
   ctx.restore();
 }
 
+/** ctx.roundRect is missing before Safari 16 and Chrome 99, where calling it stops the whole frame. */
+export function traceRoundRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+): void {
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
 export function drawLock(ctx: CanvasRenderingContext2D, x: number, y: number, strong: boolean): void {
   const w = 12;
   const h = 9.5;
@@ -243,7 +260,7 @@ export function drawLock(ctx: CanvasRenderingContext2D, x: number, y: number, st
     ctx.lineTo(x + 3.7, y);
     ctx.stroke();
     ctx.beginPath();
-    ctx.roundRect(x - w / 2 - grow, y - grow, w + grow * 2, h + grow * 2, 2.4 + grow);
+    traceRoundRect(ctx, x - w / 2 - grow, y - grow, w + grow * 2, h + grow * 2, 2.4 + grow);
     ctx.fill();
   };
   body(1.9, 'rgba(12, 9, 12, 0.72)');

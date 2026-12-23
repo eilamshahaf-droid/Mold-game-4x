@@ -65,6 +65,7 @@ import {
   drawDanger,
   drawLock,
   drawLostScars,
+  traceRoundRect,
 } from './boardFx';
 import {
   ConquestMarks,
@@ -2060,7 +2061,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
             ctx.strokeStyle = pathColor;
             ctx.lineWidth = Math.max(1.2, 1.6 / cam.scale);
             ctx.beginPath();
-            ctx.roundRect(cx - w / 2, cy - h / 2, w, h, h * 0.4);
+            traceRoundRect(ctx, cx - w / 2, cy - h / 2, w, h, h * 0.4);
             ctx.fill();
             ctx.stroke();
             ctx.fillStyle = '#ecfdf5';
