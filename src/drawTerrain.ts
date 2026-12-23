@@ -1754,6 +1754,8 @@ export function getCachedTerrainCanvas(
   if (terrainCanvasCache.size > MAX_TERRAIN_CACHE_ENTRIES) {
     const oldestKey = terrainCanvasCache.keys().next().value;
     if (oldestKey !== undefined) {
+      // Phones count a forgotten canvas against the page's memory until it is collected
+      releaseCanvas(terrainCanvasCache.get(oldestKey));
       terrainCanvasCache.delete(oldestKey);
     }
   }
@@ -1847,6 +1849,7 @@ export function getCachedTerrainTiles(
   if (terrainTilesCache.size > MAX_TERRAIN_CACHE_ENTRIES) {
     const oldestKey = terrainTilesCache.keys().next().value;
     if (oldestKey !== undefined) {
+      for (const t of terrainTilesCache.get(oldestKey)!) releaseCanvas(t.canvas);
       terrainTilesCache.delete(oldestKey);
     }
   }
