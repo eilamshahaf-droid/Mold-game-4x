@@ -4361,6 +4361,54 @@ export default function App() {
     );
   };
 
+  // Android Back and the iPhone edge swipe: close what is open, else open the menu.
+  // Pressed again with no touch in between, Back leaves as usual (the match is autosaved).
+  const goBackRef = useRef<() => boolean>(() => false);
+  goBackRef.current = () => {
+    if (isAdminRoute || !playtestConsented) return false;
+    if (showPostGameSurvey) return true;
+    if (showTestPanel) setShowTestPanel(false);
+    else if (showGameLog) setShowGameLog(false);
+    else if (showSaves) setShowSaves(false);
+    else if (screen !== 'playing') return false;
+    else if (gameState.isGameOver) return true;
+    else if (showWinConditions) setShowWinConditions(false);
+    else if (showEvolve && previewTrait) setPreviewTrait(null);
+    else if (showEvolve) setShowEvolve(false);
+    else if (spreadYeastMode) setSpreadYeastMode(false);
+    else if (selectedKey) setSelectedKey(null);
+    else if (!isDishGated && !isRivalTurn) setShowSaves(true);
+    return true;
+  };
+  useEffect(() => {
+    let armed = window.history.state?.moldxBack === true;
+    let hash = window.location.hash;
+    // Browsers skip entries added without a touch, so one is added on the first touch after each Back
+    const arm = () => {
+      if (armed) return;
+      try {
+        window.history.pushState({ moldxBack: true }, '');
+        armed = true;
+        hash = window.location.hash;
+      } catch {
+        // A sandboxed page may refuse: Back then behaves as it always did
+      }
+    };
+    const onPop = (e: PopStateEvent) => {
+      const wasArmed = armed;
+      armed = e.state?.moldxBack === true;
+      // Forward, or a typed #admin, is not Back
+      if (!wasArmed || armed || window.location.hash !== hash) return;
+      if (!goBackRef.current()) window.history.back();
+    };
+    window.addEventListener('click', arm, true);
+    window.addEventListener('popstate', onPop);
+    return () => {
+      window.removeEventListener('click', arm, true);
+      window.removeEventListener('popstate', onPop);
+    };
+  }, []);
+
   if (isAdminRoute) {
     return (
       <AdminExportPage
