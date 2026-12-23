@@ -43,7 +43,7 @@ import type {
 import {
   collection,
   doc,
-  getDocs,
+  getDocsFromServer,
   serverTimestamp,
   setDoc,
 } from 'firebase/firestore';
@@ -289,6 +289,8 @@ export interface PlaytestSurveyResponse {
   looks?: number; // 1-5
   anythingElse?: string;
   answeredCount?: number;
+  /** Only on a survey that was never finished: the question (from 1) the tester was on. */
+  unfinishedAt?: number;
   skipped: boolean;
   submittedAt: string;
 }
@@ -2363,6 +2365,38 @@ export function savePlaytestSurveyResponse(
   return wrapper !== null;
 }
 
+/** Keeps the answers given so far, so closing the tab before the last question does not lose them. */
+export function savePlaytestSurveyDraft(
+  gameId: string | null,
+  draft: PlaytestSurveyResponse
+): void {
+  mutateGame(gameId, (rec) => {
+    rec.survey = draft;
+  });
+}
+
+/** The survey this tester was asked and never finished, for example because the phone reloaded the tab. */
+export function findUnfinishedPlaytestSurvey(): {
+  gameId: string;
+  endedBy: 'game_over' | 'end_test';
+  draft: PlaytestSurveyResponse | null;
+} | null {
+  if (!hasPlaytestConsent() || hasCompletedPlaytestSurvey()) return null;
+  const games = loadStoredGames();
+  for (let i = games.length - 1; i >= 0; i--) {
+    const { gameId, record } = games[i];
+    const asked = record.events.filter((e) => e.type === 'test_ended').pop();
+    if (!asked) continue;
+    if (record.survey && record.survey.unfinishedAt === undefined) return null;
+    return {
+      gameId,
+      endedBy: asked.detail === 'end_test' ? 'end_test' : 'game_over',
+      draft: record.survey ?? null,
+    };
+  }
+  return null;
+}
+
 /**
  * Serializes a playtest game record + tutorial guide + device + configSnapshot
  * into a JSON string strictly under MAX_PLAYTEST_JSON_CHARS (900,000 chars).
@@ -2405,26 +2439,43 @@ export function serializePlaytestPayloadJson(
 }
 
 const activeSyncPromises = new Map<string, Promise<boolean>>();
+const queuedSyncPromises = new Map<string, Promise<boolean>>();
 let lastPlaytestSyncError: string | null = null;
 
 export function getLastPlaytestSyncError(): string | null {
   return lastPlaytestSyncError;
 }
 
-export async function syncPlaytestGameToFirestore(
+/**
+ * Resolves true once the game as it is now has reached the database, false if it was refused.
+ * With no connection it stays pending: Firestore sends the write when the phone is back online.
+ */
+export function syncPlaytestGameToFirestore(
   gameId: string | null
 ): Promise<boolean> {
-  if (!gameId || !hasPlaytestConsent()) return false;
+  if (!gameId || !hasPlaytestConsent()) return Promise.resolve(false);
 
-  const existing = activeSyncPromises.get(gameId);
-  if (existing) {
-    await existing;
+  const active = activeSyncPromises.get(gameId);
+  if (!active) return uploadPlaytestGame(gameId);
+  // Each upload carries the whole record, so one more after this one covers every change made meanwhile
+  let queued = queuedSyncPromises.get(gameId);
+  if (!queued) {
+    const next = () => {
+      queuedSyncPromises.delete(gameId);
+      return uploadPlaytestGame(gameId);
+    };
+    queued = active.then(next, next);
+    queuedSyncPromises.set(gameId, queued);
   }
+  return queued;
+}
 
+function uploadPlaytestGame(gameId: string): Promise<boolean> {
   const run = async (): Promise<boolean> => {
     const games = loadStoredGames();
     const wrapper = games.find((g) => g.gameId === gameId);
     if (!wrapper) return false;
+    if (wrapper.syncedRevision >= wrapper.localRevision) return true;
 
     const targetRevision = wrapper.localRevision;
     const { record, writeKey } = wrapper;
@@ -2484,15 +2535,9 @@ export async function syncPlaytestGameToFirestore(
     }
   };
 
-  const promise = run();
+  const promise = run().finally(() => activeSyncPromises.delete(gameId));
   activeSyncPromises.set(gameId, promise);
-  try {
-    return await promise;
-  } finally {
-    if (activeSyncPromises.get(gameId) === promise) {
-      activeSyncPromises.delete(gameId);
-    }
-  }
+  return promise;
 }
 
 export async function retryPendingPlaytestSaves(): Promise<{
@@ -2597,7 +2642,8 @@ export async function fetchAllPlaytestGamesForAdmin(): Promise<
   }
   const path = PLAYTEST_COLLECTION;
   try {
-    const snap = await getDocs(collection(db, path));
+    // Not getDocs: with no connection that answers "0 games" from an empty cache
+    const snap = await getDocsFromServer(collection(db, path));
     const results: AdminExportDocument[] = [];
     snap.forEach((docSnap) => {
       const raw = docSnap.data() as Record<string, unknown>;
@@ -2658,6 +2704,8 @@ export function triggerAdminExportDownload(
 
 const SURVEY_CSV_COLUMNS = [
   'testerCode',
+  'record',
+  'survey',
   'gameId',
   'buildVersion',
   'playerMold',
@@ -2669,6 +2717,11 @@ const SURVEY_CSV_COLUMNS = [
   'reason',
   'endTurn',
   'totalMinutes',
+  'hexesPlayer',
+  'hexesRival',
+  'lastTutorialStep',
+  'startedAt',
+  'lastActiveAt',
   'endedBy',
   'answeredCount',
   'enjoy_1to7',
@@ -2703,13 +2756,18 @@ function csvCell(value: unknown): string {
   return `"${text.replace(/"/g, '""')}"`;
 }
 
-/** One CSV row per game that has a survey (v2 answers; v1 answers map where they can). */
+function describeSurvey(sv: PlaytestSurveyResponse | undefined): string {
+  if (!sv) return 'none';
+  if (sv.unfinishedAt !== undefined) return `stopped at question ${sv.unfinishedAt}`;
+  return sv.skipped ? 'skipped' : 'done';
+}
+
+/** One CSV row per record, with or without a survey (v2 answers; v1 answers map where they can). */
 export function buildSurveyCsv(docs: readonly AdminExportDocument[]): string {
   const rows: string[] = [SURVEY_CSV_COLUMNS.join(',')];
   for (const doc of docs) {
-    const rec = doc.data as Partial<PlaytestGameRecord> | null;
-    const sv = rec?.survey;
-    if (!rec || !sv) continue;
+    const rec = (doc.data ?? {}) as Partial<PlaytestGameRecord>;
+    const sv: Partial<PlaytestSurveyResponse> = rec.survey ?? {};
     const result =
       rec.winner === 'player'
         ? 'win'
@@ -2718,10 +2776,14 @@ export function buildSurveyCsv(docs: readonly AdminExportDocument[]): string {
           : rec.winner === 'draw'
             ? 'draw'
             : '';
+    // A tab that was killed leaves no closing facts: read them off the last recorded turn
+    const lastTurn = rec.turns?.[rec.turns.length - 1];
     const clarity = sv.clarity ?? {};
     const cells: unknown[] = [
-      rec.testerCode,
-      rec.gameId,
+      doc.testerCode,
+      rec.tutorialEnabled ? 'tutorial' : 'game',
+      describeSurvey(rec.survey),
+      doc.gameId,
       rec.buildVersion,
       rec.playerMold,
       rec.rivalMold,
@@ -2730,8 +2792,15 @@ export function buildSurveyCsv(docs: readonly AdminExportDocument[]): string {
       rec.status,
       result,
       rec.reason,
-      rec.endTurn,
-      rec.totalMinutes,
+      Math.max(rec.endTurn ?? 0, lastTurn?.turn ?? 0),
+      rec.finished
+        ? rec.totalMinutes
+        : computeTotalMinutes(rec.startedAt ?? '', rec.lastActiveAt ?? ''),
+      rec.finalHexes?.player ?? lastTurn?.player.hexes,
+      rec.finalHexes?.rival ?? lastTurn?.rival.hexes,
+      rec.tutorialSteps?.[rec.tutorialSteps.length - 1]?.stepId,
+      rec.startedAt,
+      rec.lastActiveAt,
       sv.endedBy,
       sv.answeredCount,
       sv.enjoy,
@@ -2764,10 +2833,9 @@ export function buildSurveyCsv(docs: readonly AdminExportDocument[]): string {
 
 export function triggerAdminSurveyCsvDownload(
   docs: readonly AdminExportDocument[]
-): number {
-  if (typeof document === 'undefined' || typeof Blob === 'undefined') return 0;
+): void {
+  if (typeof document === 'undefined' || typeof Blob === 'undefined') return;
   const csv = buildSurveyCsv(docs);
-  const rowCount = csv.split('\r\n').length - 1;
   const dateStr = new Date().toISOString().slice(0, 10);
   // BOM so Excel and Google Sheets read UTF-8 answers correctly
   const blob = new Blob(['\ufeff', csv], { type: 'text/csv;charset=utf-8' });
@@ -2779,5 +2847,4 @@ export function triggerAdminSurveyCsvDownload(
   a.click();
   document.body.removeChild(a);
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  return rowCount;
 }

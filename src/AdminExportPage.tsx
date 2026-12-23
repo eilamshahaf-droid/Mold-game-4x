@@ -6,10 +6,21 @@ import {
 } from './firebase';
 import {
   AdminExportDocument,
+  PlaytestGameRecord,
+  PlaytestGameStatus,
   fetchAllPlaytestGamesForAdmin,
   triggerAdminExportDownload,
   triggerAdminSurveyCsvDownload,
 } from './playtest';
+
+const recordOf = (d: AdminExportDocument): Partial<PlaytestGameRecord> =>
+  (d.data ?? {}) as Partial<PlaytestGameRecord>;
+
+const STATUS_LABEL: Record<PlaytestGameStatus, string> = {
+  finished: 'Finished',
+  abandoned: 'Left early',
+  in_progress: 'In progress',
+};
 
 interface AdminExportPageProps {
   onExit: () => void;
@@ -40,7 +51,11 @@ export const AdminExportPage: React.FC<AdminExportPageProps> = ({ onExit }) => {
       await signInWithGoogle();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (!msg.includes('popup-closed-by-user')) {
+      if (msg.includes('unauthorized-domain')) {
+        setErrorMessage(
+          `Google sign-in is not allowed from this address yet. In the Firebase console open Authentication > Settings > Authorized domains and add ${window.location.hostname}.`
+        );
+      } else if (!msg.includes('popup-closed-by-user')) {
         setErrorMessage(`Sign-in failed: ${msg}`);
       }
     } finally {
@@ -62,16 +77,19 @@ export const AdminExportPage: React.FC<AdminExportPageProps> = ({ onExit }) => {
     }
   };
 
-  const handleDownloadAll = async () => {
+  /** Reads the database again on every press, so a file never misses games that came in meanwhile. */
+  const handleDownload = async (kind: 'json' | 'csv') => {
     setBusyDownload(true);
     setErrorMessage(null);
     setStatusMessage(null);
     try {
       const docs = await fetchAllPlaytestGamesForAdmin();
       setLastDocs(docs);
-      triggerAdminExportDownload(docs);
+      if (kind === 'json') triggerAdminExportDownload(docs);
+      else triggerAdminSurveyCsvDownload(docs);
+      const answered = docs.filter((d) => recordOf(d).survey?.answeredCount).length;
       setStatusMessage(
-        `Downloaded ${docs.length} ${docs.length === 1 ? 'game' : 'games'} from Firestore.`
+        `Downloaded ${docs.length} ${docs.length === 1 ? 'record' : 'records'}, ${answered} with survey answers.`
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -79,28 +97,11 @@ export const AdminExportPage: React.FC<AdminExportPageProps> = ({ onExit }) => {
         setErrorMessage(
           'Access denied by Firestore rules. Sign in with the owner Google email configured in firestore.rules.'
         );
+      } else if (msg.includes('documents from server')) {
+        setErrorMessage('No connection to the database. Nothing was downloaded.');
       } else {
         setErrorMessage(`Export failed: ${msg}`);
       }
-    } finally {
-      setBusyDownload(false);
-    }
-  };
-
-  const handleDownloadSurveyCsv = async () => {
-    setBusyDownload(true);
-    setErrorMessage(null);
-    setStatusMessage(null);
-    try {
-      const docs = lastDocs ?? (await fetchAllPlaytestGamesForAdmin());
-      setLastDocs(docs);
-      const rows = triggerAdminSurveyCsvDownload(docs);
-      setStatusMessage(
-        `Downloaded survey answers from ${rows} ${rows === 1 ? 'game' : 'games'}.`
-      );
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setErrorMessage(`Survey export failed: ${msg}`);
     } finally {
       setBusyDownload(false);
     }
@@ -171,7 +172,7 @@ export const AdminExportPage: React.FC<AdminExportPageProps> = ({ onExit }) => {
               <button
                 type="button"
                 disabled={busyDownload}
-                onClick={() => void handleDownloadAll()}
+                onClick={() => void handleDownload('json')}
                 className="flex h-12 w-full items-center justify-center rounded-xl bg-[#19e3c2] px-4 text-sm font-bold text-[#051d1a] shadow-lg transition-all hover:brightness-110 disabled:opacity-50"
               >
                 {busyDownload ? 'Downloading…' : 'Download all games'}
@@ -179,10 +180,10 @@ export const AdminExportPage: React.FC<AdminExportPageProps> = ({ onExit }) => {
               <button
                 type="button"
                 disabled={busyDownload}
-                onClick={() => void handleDownloadSurveyCsv()}
+                onClick={() => void handleDownload('csv')}
                 className="flex h-11 w-full items-center justify-center rounded-xl border border-white/16 bg-white/6 px-4 text-sm font-semibold text-white transition-colors hover:bg-white/12 disabled:opacity-50"
               >
-                Download survey answers (CSV)
+                Download games and survey answers (CSV)
               </button>
             </>
           )}
@@ -219,10 +220,13 @@ export const AdminExportPage: React.FC<AdminExportPageProps> = ({ onExit }) => {
                   </span>
                   <span
                     className={`shrink-0 text-[11px] font-semibold ${
-                      d.finished ? 'text-emerald-300' : 'text-amber-300'
+                      recordOf(d).status === 'finished'
+                        ? 'text-emerald-300'
+                        : 'text-amber-300'
                     }`}
                   >
-                    {d.finished ? 'Finished' : 'In progress'}
+                    {recordOf(d).tutorialEnabled ? 'Tutorial · ' : ''}
+                    {STATUS_LABEL[recordOf(d).status ?? 'in_progress']}
                   </span>
                 </div>
               ))}

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   PlaytestSurveyResponse,
   SurveyClarityTopic,
@@ -10,6 +10,9 @@ import type {
 interface PlaytestSurveyV2ModalProps {
   open: boolean;
   endedBy: 'game_over' | 'end_test';
+  /** Answers from a survey the tester did not finish; it reopens where they stopped. */
+  draft: PlaytestSurveyResponse | null;
+  onProgress: (draft: PlaytestSurveyResponse) => void;
   onComplete: (response: PlaytestSurveyResponse) => void;
 }
 
@@ -56,6 +59,28 @@ const EMPTY: Answers = {
 };
 
 const TOTAL_QUESTIONS = 13;
+
+/** The draft uses the same field names as the form; the rest of the record is left behind. */
+function answersFromDraft(d: PlaytestSurveyResponse): Answers {
+  return {
+    enjoy: d.enjoy,
+    playAgainLikelihood: d.playAgainLikelihood,
+    knewHowToWin: d.knewHowToWin,
+    howToWinText: d.howToWinText ?? '',
+    clarity: d.clarity ?? {},
+    stuckMoment: d.stuckMoment ?? '',
+    discovered: d.discovered ?? '',
+    rivalDifficulty: d.rivalDifficulty,
+    rivalFair: d.rivalFair,
+    unfairText: d.unfairText ?? '',
+    tutorialLength: d.tutorialLength,
+    tutorialNotes: d.tutorialNotes ?? '',
+    bestMoment: d.bestMoment ?? '',
+    worstMoment: d.worstMoment ?? '',
+    looks: d.looks,
+    anythingElse: d.anythingElse ?? '',
+  };
+}
 
 const chipClass = (active: boolean): string =>
   `flex min-h-[46px] items-center justify-center rounded-xl border px-2 text-sm font-semibold transition-colors ${
@@ -171,6 +196,8 @@ function countAnswered(a: Answers): number {
 export const PlaytestSurveyV2Modal: React.FC<PlaytestSurveyV2ModalProps> = ({
   open,
   endedBy,
+  draft,
+  onProgress,
   onComplete,
 }) => {
   const [step, setStep] = useState<number>(0);
@@ -178,8 +205,19 @@ export const PlaytestSurveyV2Modal: React.FC<PlaytestSurveyV2ModalProps> = ({
 
   useEffect(() => {
     if (!open) return;
-    setStep(0);
-    setA(EMPTY);
+    setStep(Math.min(TOTAL_QUESTIONS, draft?.unfinishedAt ?? 1) - 1);
+    setA(draft ? answersFromDraft(draft) : EMPTY);
+  }, [open]);
+
+  // The phone may drop a tab that went to the background: keep what is typed so far
+  const saveDraftRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    if (!open) return;
+    const onHide = (): void => {
+      if (document.visibilityState === 'hidden') saveDraftRef.current();
+    };
+    document.addEventListener('visibilitychange', onHide);
+    return () => document.removeEventListener('visibilitychange', onHide);
   }, [open]);
 
   const set = <K extends keyof Answers>(key: K, value: Answers[K]): void =>
@@ -189,7 +227,7 @@ export const PlaytestSurveyV2Modal: React.FC<PlaytestSurveyV2ModalProps> = ({
 
   if (!open) return null;
 
-  const finish = (): void => {
+  const buildResponse = (): PlaytestSurveyResponse => {
     const t = (s: string): string | undefined => {
       const v = s.trim().slice(0, TEXT_MAX);
       return v ? v : undefined;
@@ -229,13 +267,21 @@ export const PlaytestSurveyV2Modal: React.FC<PlaytestSurveyV2ModalProps> = ({
       const v = t(raw);
       if (v) (response as unknown as Record<string, unknown>)[key] = v;
     }
-    onComplete(response);
+    return response;
   };
+  const finish = (): void => onComplete(buildResponse());
+  const saveDraft = (onStep: number): void =>
+    onProgress({ ...buildResponse(), unfinishedAt: onStep + 1 });
+  saveDraftRef.current = () => saveDraft(step);
 
   const isLast = step === TOTAL_QUESTIONS - 1;
   const next = (): void => {
-    if (isLast) finish();
-    else setStep((s) => s + 1);
+    if (isLast) {
+      finish();
+      return;
+    }
+    saveDraft(step + 1);
+    setStep(step + 1);
   };
 
   let title = '';

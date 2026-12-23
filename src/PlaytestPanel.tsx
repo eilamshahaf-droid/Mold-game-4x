@@ -160,7 +160,8 @@ export const PlaytestPanel: React.FC<PlaytestPanelProps> = ({
               <div className="flex flex-col gap-1.5 rounded-xl border border-white/10 bg-[#0d1320] px-3.5 py-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="text-xs font-medium text-emerald-200">
-                    ✓ {status.savedCount} of {status.totalCount}{' '}
+                    {status.pendingCount === 0 && '✓ '}
+                    {status.savedCount} of {status.totalCount}{' '}
                     {status.totalCount === 1 ? 'game' : 'games'} saved
                     automatically
                   </div>

@@ -95,5 +95,5 @@ Win rate of scripted players, not people. Mixed maps, fresh seeds, n=150.
 - Bread Slice is harder than the other two maps.
 - On Hard, 28% of conquests are the same hexes going back and forth.
 - Never tested on a real phone, only in a phone-sized browser. Nobody has listened to the sounds.
-- Firebase upload is not tested in 0.20: the tests block it on purpose.
+- Firebase upload is tested only against a local emulator (`tools/browser/test_upload.py`), not from the public link. The other browser tests block it on purpose.
 - The playtest has no public link yet. Publishing it waits for the owner.
