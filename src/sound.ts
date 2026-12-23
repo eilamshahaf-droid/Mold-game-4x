@@ -35,6 +35,7 @@ let enabled = readEnabled();
 let ctx: AudioContext | null = null;
 let master: GainNode | null = null;
 let noise: AudioBuffer | null = null;
+const bubbleWaves = new WeakMap<BaseAudioContext, PeriodicWave>();
 const lastPlayed = new Map<SoundName, number>();
 
 function readEnabled(): boolean {
@@ -110,6 +111,20 @@ function getNoise(ac: BaseAudioContext): AudioBuffer {
   return buf;
 }
 
+/**
+ * A sine with a few soft overtones. A phone speaker plays almost nothing under 400 Hz, so a pure
+ * low sine disappears there; the overtones carry the bubble and the ear fills in the bass.
+ */
+function getBubbleWave(ac: BaseAudioContext): PeriodicWave {
+  let wave = bubbleWaves.get(ac);
+  if (!wave) {
+    const partials = new Float32Array([0, 1, 0.6, 0.42, 0.22, 0.1]);
+    wave = ac.createPeriodicWave(new Float32Array(partials.length), partials);
+    bubbleWaves.set(ac, wave);
+  }
+  return wave;
+}
+
 export function playSound(name: SoundName): void {
   if (!enabled) return;
   const pattern = HAPTICS[name];
@@ -179,10 +194,11 @@ export function scheduleSound(
     to: number,
     dur: number,
     level: number,
-    type: OscillatorType = 'sine'
+    type?: OscillatorType
   ) => {
     const o = ac.createOscillator();
-    o.type = type;
+    if (type) o.type = type;
+    else o.setPeriodicWave(getBubbleWave(ac));
     o.frequency.setValueAtTime(from * jitter, t + at);
     o.frequency.exponentialRampToValueAtTime(to * jitter, t + at + dur * 0.8);
     o.connect(envelope(t + at, 0.008, dur, level));
@@ -213,20 +229,20 @@ export function scheduleSound(
 
   switch (name) {
     case 'claim':
-      squelch(0, 420, 1300, 0.13, 0.5);
-      bloop(0.035, 190, 390, 0.13, 0.34);
+      squelch(0, 560, 1700, 0.13, 0.8);
+      bloop(0.035, 230, 470, 0.14, 0.44);
       break;
     case 'build':
       bloop(0, 120, 70, 0.16, 0.5);
-      squelch(0.02, 900, 380, 0.16, 0.34, 4);
-      bloop(0.09, 260, 430, 0.1, 0.24);
-      bloop(0.16, 330, 560, 0.1, 0.2);
+      squelch(0.02, 900, 380, 0.16, 0.4, 4);
+      bloop(0.09, 260, 430, 0.1, 0.28);
+      bloop(0.16, 330, 560, 0.1, 0.24);
       break;
     case 'conquer':
-      squelch(0, 240, 1900, 0.24, 0.85, 3);
+      squelch(0, 240, 1900, 0.24, 1.15, 3);
       bloop(0.02, 150, 52, 0.3, 0.75);
       squelch(0.18, 1500, 480, 0.2, 0.45, 6);
-      bloop(0.25, 210, 460, 0.18, 0.34);
+      bloop(0.25, 210, 460, 0.18, 0.5);
       break;
     case 'loss':
       squelch(0, 1000, 180, 0.4, 0.8, 4);
@@ -243,17 +259,17 @@ export function scheduleSound(
       break;
     case 'hit':
       squelch(0, 2300, 700, 0.09, 0.95, 3);
-      bloop(0, 240, 110, 0.12, 0.5);
+      bloop(0, 260, 120, 0.12, 0.7);
       squelch(0.07, 3000, 1500, 0.06, 0.28, 6);
       break;
     case 'yeast':
-      bloop(0, 300, 170, 0.11, 0.32);
-      bloop(0.08, 190, 480, 0.14, 0.34);
-      squelch(0.06, 700, 1500, 0.12, 0.28, 8);
+      bloop(0, 320, 190, 0.11, 0.42);
+      bloop(0.08, 220, 520, 0.14, 0.46);
+      squelch(0.06, 700, 1500, 0.12, 0.4, 8);
       break;
     case 'endTurn':
-      squelch(0, 260, 620, 0.34, 0.34, 1.4);
-      bloop(0.05, 150, 98, 0.26, 0.28);
+      squelch(0, 380, 900, 0.34, 0.5, 1.4);
+      bloop(0.05, 190, 124, 0.26, 0.32);
       break;
     case 'win':
       pad(0, [146.8, 185, 220, 293.7], 2.4, 0.1, 1900);
