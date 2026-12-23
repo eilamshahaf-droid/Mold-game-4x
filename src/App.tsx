@@ -64,6 +64,7 @@ import {
   completePlaytestTutorialStep,
   diffGameStatesForEvents,
   finalizePlaytestGame,
+  findUnfinishedPlaytestSurvey,
   grantPlaytestConsent,
   hasCompletedPlaytestSurvey,
   hasCompletedTutorialOnce,
@@ -88,6 +89,7 @@ import {
   recordPlaytestTutorialWrongTap,
   resumeOrStartPlaytestGame,
   retryPendingPlaytestSaves,
+  savePlaytestSurveyDraft,
   savePlaytestSurveyResponse,
   setEndTurnNudgeDisabled,
   startPlaytestGame,
@@ -921,10 +923,16 @@ export default function App() {
   );
   const [showHowToGuide, setShowHowToGuide] = useState<boolean>(false);
   const [howToGuideIsReopen, setHowToGuideIsReopen] = useState<boolean>(false);
-  const [showPostGameSurvey, setShowPostGameSurvey] = useState<boolean>(false);
+  // A survey cut short by a closed or reloaded tab opens again where it stopped
+  const [unfinishedSurvey, setUnfinishedSurvey] = useState(() =>
+    CONFIG.playtestMinimal ? findUnfinishedPlaytestSurvey() : null
+  );
+  const [showPostGameSurvey, setShowPostGameSurvey] = useState<boolean>(
+    unfinishedSurvey !== null
+  );
   const [surveyWaiting, setSurveyWaiting] = useState<boolean>(false);
   const [surveyEndedBy, setSurveyEndedBy] = useState<'game_over' | 'end_test'>(
-    'game_over'
+    unfinishedSurvey?.endedBy ?? 'game_over'
   );
   const [returnToMenuAfterSurvey, setReturnToMenuAfterSurvey] =
     useState<boolean>(false);
@@ -950,7 +958,9 @@ export default function App() {
   const finalizedGameLogIdRef = useRef<string | null>(null);
   const activePlaytestGameIdRef = useRef<string | null>(null);
   const finalizedPlaytestGameIdRef = useRef<string | null>(null);
-  const surveyPlaytestGameIdRef = useRef<string | null>(null);
+  const surveyPlaytestGameIdRef = useRef<string | null>(
+    unfinishedSurvey?.gameId ?? null
+  );
   const lastActivityAtRef = useRef<number>(Date.now());
   const activeTipTrackRef = useRef<{
     tipId: TutorialTipId;
@@ -1071,16 +1081,21 @@ export default function App() {
     }
   }, []);
 
-  const showUploadToast = useCallback((kind: 'ok' | 'error', text: string) => {
-    if (uploadToastTimerRef.current !== null) {
-      window.clearTimeout(uploadToastTimerRef.current);
-    }
-    setUploadToast({ kind, text });
-    uploadToastTimerRef.current = window.setTimeout(() => {
-      setUploadToast(null);
-      uploadToastTimerRef.current = null;
-    }, 3500);
-  }, []);
+  const showUploadToast = useCallback(
+    (kind: 'ok' | 'error', text: string, stays = false) => {
+      if (uploadToastTimerRef.current !== null) {
+        window.clearTimeout(uploadToastTimerRef.current);
+        uploadToastTimerRef.current = null;
+      }
+      setUploadToast({ kind, text });
+      if (stays) return;
+      uploadToastTimerRef.current = window.setTimeout(() => {
+        setUploadToast(null);
+        uploadToastTimerRef.current = null;
+      }, 3500);
+    },
+    []
+  );
 
   const triggerUploadForEntry = useCallback(
     (entry: GameLogEntry | null) => {
@@ -1163,19 +1178,33 @@ export default function App() {
       setShowPostGameSurvey(false);
       if (ptId) {
         savePlaytestSurveyResponse(ptId, response);
-        syncPlaytestAndRefresh(ptId);
+        // Say "saved" only once the database has it. With no connection this waits, and so does the message
+        showUploadToast('error', 'Sending your answers. Keep this page open.', true);
+        void syncPlaytestGameToFirestore(ptId).then((saved) => {
+          setPlaytestStatusVersion((v) => v + 1);
+          if (saved) showUploadToast('ok', 'Thanks! Your game was saved.');
+          else showUploadToast('error', 'Not sent. Tell whoever gave you the game.', true);
+        });
       }
       setSurveyWaiting(false);
+      setUnfinishedSurvey(null);
       if (CONFIG.playtestMinimal) {
         // Asked once: skipping everything is also an answer
         markPlaytestSurveyCompleted();
       }
-      showUploadToast('ok', 'Thanks! Your game was saved.');
       if (response.endedBy === 'end_test') {
         setReturnToMenuAfterSurvey(true);
       }
     },
-    [syncPlaytestAndRefresh, showUploadToast]
+    [showUploadToast]
+  );
+
+  const handleSurveyProgress = useCallback(
+    (draft: PlaytestSurveyResponse) => {
+      savePlaytestSurveyDraft(surveyPlaytestGameIdRef.current, draft);
+      syncPlaytestAndRefresh(surveyPlaytestGameIdRef.current);
+    },
+    [syncPlaytestAndRefresh]
   );
 
   const handleToggleDevMode = useCallback((enabled: boolean) => {
@@ -1875,9 +1904,9 @@ export default function App() {
   // A brand-new tester goes from consent straight into the dish
   useEffect(() => {
     if (!CONFIG.playtestMinimal || !playtestConsented || !isFirstGame) return;
-    if (screen !== 'start' || getAutosaveRecord()) return;
+    if (screen !== 'start' || showPostGameSurvey || getAutosaveRecord()) return;
     handleStartDish();
-  }, [playtestConsented, isFirstGame, screen, handleStartDish]);
+  }, [playtestConsented, isFirstGame, screen, showPostGameSurvey, handleStartDish]);
 
   // "End test" (in-game menu, minimal playtest build): close the game record and open the survey
   const handleEndTest = useCallback(() => {
@@ -4294,6 +4323,8 @@ export default function App() {
           <PlaytestSurveyV2Modal
             open={playtestConsented && showPostGameSurvey}
             endedBy={surveyEndedBy}
+            draft={unfinishedSurvey?.draft ?? null}
+            onProgress={handleSurveyProgress}
             onComplete={handleCompletePostGameSurvey}
           />
         ) : (

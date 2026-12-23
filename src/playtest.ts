@@ -289,6 +289,8 @@ export interface PlaytestSurveyResponse {
   looks?: number; // 1-5
   anythingElse?: string;
   answeredCount?: number;
+  /** Only on a survey that was never finished: the question (from 1) the tester was on. */
+  unfinishedAt?: number;
   skipped: boolean;
   submittedAt: string;
 }
@@ -2361,6 +2363,38 @@ export function savePlaytestSurveyResponse(
     });
   });
   return wrapper !== null;
+}
+
+/** Keeps the answers given so far, so closing the tab before the last question does not lose them. */
+export function savePlaytestSurveyDraft(
+  gameId: string | null,
+  draft: PlaytestSurveyResponse
+): void {
+  mutateGame(gameId, (rec) => {
+    rec.survey = draft;
+  });
+}
+
+/** The survey this tester was asked and never finished, for example because the phone reloaded the tab. */
+export function findUnfinishedPlaytestSurvey(): {
+  gameId: string;
+  endedBy: 'game_over' | 'end_test';
+  draft: PlaytestSurveyResponse | null;
+} | null {
+  if (!hasPlaytestConsent() || hasCompletedPlaytestSurvey()) return null;
+  const games = loadStoredGames();
+  for (let i = games.length - 1; i >= 0; i--) {
+    const { gameId, record } = games[i];
+    const asked = record.events.filter((e) => e.type === 'test_ended').pop();
+    if (!asked) continue;
+    if (record.survey && record.survey.unfinishedAt === undefined) return null;
+    return {
+      gameId,
+      endedBy: asked.detail === 'end_test' ? 'end_test' : 'game_over',
+      draft: record.survey ?? null,
+    };
+  }
+  return null;
 }
 
 /**
