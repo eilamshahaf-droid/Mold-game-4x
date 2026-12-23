@@ -810,12 +810,23 @@ export function loadSaveStore(): SaveStoreMap {
   }
 }
 
-function writeSaveStore(store: SaveStoreMap): boolean {
+/** Changes one slot and leaves the others exactly as stored, also those this version cannot read. */
+function writeSlot(slotId: SavedSlotId, record: SaveRecord | null): boolean {
   try {
     if (typeof window === 'undefined' || !window.localStorage) {
       return false;
     }
-    window.localStorage.setItem(SAVES_STORAGE_KEY, JSON.stringify(store));
+    let stored: unknown = null;
+    try {
+      stored = JSON.parse(window.localStorage.getItem(SAVES_STORAGE_KEY) ?? 'null');
+    } catch {
+      // Unreadable text: start a fresh store
+    }
+    const slots = stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {};
+    window.localStorage.setItem(
+      SAVES_STORAGE_KEY,
+      JSON.stringify({ ...createEmptyStore(), ...slots, [slotId]: record })
+    );
     return true;
   } catch {
     return false;
@@ -827,16 +838,12 @@ export function saveToSlot(
   state: GameState,
   customName?: string
 ): SaveRecord | null {
-  const store = loadSaveStore();
   const record = createSaveRecord(slotId, state, customName);
-  store[slotId] = record;
-  return writeSaveStore(store) ? record : null;
+  return writeSlot(slotId, record) ? record : null;
 }
 
 export function deleteSaveSlot(slotId: SavedSlotId): boolean {
-  const store = loadSaveStore();
-  store[slotId] = null;
-  return writeSaveStore(store);
+  return writeSlot(slotId, null);
 }
 
 export function getAutosaveRecord(): SaveRecord | null {

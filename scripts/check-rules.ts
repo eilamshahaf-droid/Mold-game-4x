@@ -32,7 +32,14 @@ import {
 } from '../src/rules';
 import { planRivalTurnActions } from '../src/ai';
 import { generateMap } from '../src/mapgen';
-import { deserializeGameState, serializeGameState } from '../src/saves';
+import {
+  SAVES_STORAGE_KEY,
+  createSaveRecord,
+  deserializeGameState,
+  loadSaveStore,
+  saveToSlot,
+  serializeGameState,
+} from '../src/saves';
 import { readBreakdown, readPlayerNet } from '../src/readouts';
 
 let checks = 0;
@@ -257,6 +264,33 @@ for (let i = 0; i < GAMES; i++) {
     const next = finishTurnAfterRival(applyRivalStartOfTurn(loaded));
     checkState(next);
     check(next.turn === loaded.turn + 1, 'an old save plays on');
+  }
+}
+
+// A slot this version cannot read (from a newer version, or damaged) is not lost on the next autosave
+{
+  const stored = new Map<string, string>();
+  Object.assign(globalThis, {
+    window: {
+      localStorage: {
+        getItem: (k: string) => stored.get(k) ?? null,
+        setItem: (k: string, v: string) => void stored.set(k, v),
+      },
+    },
+  });
+  const s = newGame(0);
+  const good = createSaveRecord('slot-1', s);
+  const newer = { ...createSaveRecord('slot-2', s), version: 99, state: { from: 'a newer version' } };
+  stored.set(SAVES_STORAGE_KEY, JSON.stringify({ 'slot-1': good, 'slot-2': newer }));
+  check(loadSaveStore()['slot-1'] !== null, 'a bad slot does not hide a good one');
+  check(saveToSlot('autosave', s) !== null, 'the autosave is written');
+  const after = JSON.parse(stored.get(SAVES_STORAGE_KEY)!);
+  check(JSON.stringify(after['slot-2']) === JSON.stringify(newer), 'an unreadable slot is kept');
+  check(JSON.stringify(after['slot-1']) === JSON.stringify(good), 'other slots are kept as they are');
+  for (const broken of ['{"slot-1":', 'null', '[]', '5']) {
+    stored.set(SAVES_STORAGE_KEY, broken);
+    check(saveToSlot('autosave', s) !== null, 'a broken store can be saved to again');
+    check(loadSaveStore().autosave !== null, 'and read back');
   }
 }
 
