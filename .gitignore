@@ -7,3 +7,5 @@ coverage/
 .env*
 !.env.example
 dist-playtest/
+tools/sim/out/
+__pycache__/
