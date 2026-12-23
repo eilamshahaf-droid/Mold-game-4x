@@ -393,9 +393,7 @@ export const HexCard: React.FC<HexCardProps> = ({
 
   /* ---- what it gives ---- */
   let gives: React.ReactNode = null;
-  if (lockedFood && enzyme) {
-    gives = <RichText text={CONFIG.enzymes[enzyme].shortText.replace(/\.$/, '')} size={15} />;
-  } else if (bacteria && free) {
+  if (bacteria && free) {
     const reward = nest && !swarm ? CONFIG.nestDestroyReward : CONFIG.swarmDestroyReward;
     gives = (
       <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -405,6 +403,8 @@ export const HexCard: React.FC<HexCardProps> = ({
         </span>
       </span>
     );
+  } else if (lockedFood && enzyme) {
+    gives = <RichText text={CONFIG.enzymes[enzyme].shortText.replace(/\.$/, '')} size={15} />;
   } else if (hex.terrain === 'crust' && free) {
     gives = canClaim ? 'Turns into Crumb' : 'Nothing grows on it';
   } else if (hex.terrain === 'burnt_lands' && !habitable) {
