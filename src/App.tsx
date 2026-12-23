@@ -2680,6 +2680,10 @@ export default function App() {
     });
     setGameState(next);
     playSound('claim');
+    // In the tutorial the card would open its build grid over the next glowing hex
+    if (dishStepRef.current !== null && FIRST_DISH_STEPS[dishStepRef.current].id === 'grow') {
+      setSelectedKey(null);
+    }
     setNudgeHighlightActive(false);
 
     setTutorial((prev) =>
@@ -4730,9 +4734,7 @@ export default function App() {
               onAttack={handleAttackSelected}
               onBuild={handleBuildDistrict}
               onUnlock={handleOpenUnlock}
-              onClose={() =>
-                isDishGated ? triggerDishWrongTap() : setSelectedKey(null)
-              }
+              onClose={() => setSelectedKey(null)}
             />
           ) : null;
 
