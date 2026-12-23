@@ -13,7 +13,8 @@ import {
   isYeastBlocked,
   MUTATION_PATH_ORDER,
 } from './rules';
-import { readConquest } from './readouts';
+import { countsAsLand, leechBite, readCapitalDanger } from './readouts';
+import type { FirstTimeId } from './firstTimes';
 
 export type LossCause = 'rival' | 'swarm' | 'drought';
 
@@ -28,12 +29,16 @@ export interface TurnNotice {
   tone: 'loss' | 'threat' | 'rival';
   text: string;
   mark: BoardMark | null;
+  /** Comes before everything else, also before what was lost. */
+  first?: boolean;
+  /** A longer line that is only said once. Marked as told when it is on screen. */
+  tells?: FirstTimeId;
 }
 
 export interface TurnReport {
   /** Turn that has just begun. */
   turn: number;
-  /** Net change of the rival's hexes. */
+  /** Net change of the rival's land, counted like the race bar. */
   rivalDelta: number;
   lost: Array<{ mark: BoardMark; cause: LossCause; district: DistrictType | null }>;
   /** Where the rival grew. */
@@ -45,7 +50,11 @@ export interface TurnReport {
 let seq = 1;
 
 /** Compares the board the player left with the board they get back. */
-export function buildTurnReport(before: GameState, after: GameState): TurnReport {
+export function buildTurnReport(
+  before: GameState,
+  after: GameState,
+  explainLeech = false
+): TurnReport {
   const rivalName = CONFIG.molds[after.rival.mold].name;
   const eaten = new Set(after.lastTurnEffects.eatenHexKeys);
   const lost: TurnReport['lost'] = [];
@@ -56,8 +65,8 @@ export function buildTurnReport(before: GameState, after: GameState): TurnReport
   for (const [key, was] of before.hexes) {
     const now = after.hexes.get(key);
     if (!now) continue;
-    if (was.owner === 'rival') rivalDelta -= 1;
-    if (now.owner === 'rival') rivalDelta += 1;
+    if (was.owner === 'rival' && countsAsLand(was)) rivalDelta -= 1;
+    if (now.owner === 'rival' && countsAsLand(now)) rivalDelta += 1;
     const coord = { q: now.q, r: now.r };
     if (was.owner === 'player' && now.owner !== 'player') {
       lost.push({
@@ -120,33 +129,54 @@ export function buildTurnReport(before: GameState, after: GameState): TurnReport
 
   if (!after.isGameOver) {
     const capital = after.hexes.get(after.playerCapitalKey);
-    const siege = capital ? readConquest(after, after.playerCapitalKey, 'rival') : null;
-    const siegeBefore = capital
-      ? readConquest(before, before.playerCapitalKey, 'rival')
-      : null;
-    if (
-      capital &&
-      siege &&
-      siege.push > 0 &&
-      siege.missing <= 1 &&
-      (siege.missing === 0 || (siegeBefore?.missing ?? 9) > 1)
-    ) {
+    const danger = readCapitalDanger(after);
+    const dangerBefore = readCapitalDanger(before);
+    if (capital && danger !== null) {
       const mark: BoardMark = {
         key: capital.key,
         coord: { q: capital.q, r: capital.r },
         tone: 'threat',
       };
-      threats.unshift(mark);
-      notices.push({ id: seq++, tone: 'threat', text: 'Your Capital can fall', mark });
+      if (danger.level === 'falling') {
+        // The ring stays while the danger does. The words come only when it gets worse:
+        // said every turn, they stopped meaning anything
+        threats.unshift(mark);
+        const worse =
+          dangerBefore?.level !== 'falling' ||
+          (danger.missing === 0 && dangerBefore.missing > 0);
+        if (worse) {
+          notices.push({
+            id: seq++,
+            tone: 'threat',
+            text: 'Your Capital can fall',
+            mark,
+            first: true,
+          });
+        }
+      } else if (dangerBefore === null) {
+        // Early and quiet: no ring on the board, no alarm colour
+        notices.push({
+          id: seq++,
+          tone: 'rival',
+          text: `${rivalName} has reached your Capital. Hold the hexes around it.`,
+          mark,
+          first: true,
+        });
+      }
     }
     if (newLeech.length > 0) {
       notices.push({
         id: seq++,
         tone: 'threat',
-        text: 'Enemy Leech on your border',
+        text: explainLeech
+          ? `A Leech eats ${leechBite(after)} the food around it. It leaves in ${newLeech[0].turnsLeft} turns. Your Biofilm beside it stops it.`
+          : 'Enemy Leech on your border',
+        tells: explainLeech ? 'leech' : undefined,
         mark: { key: newLeech[0].key, coord: { q: newLeech[0].q, r: newLeech[0].r }, tone: 'threat' },
       });
     }
+    const early = describeEarlyYeast(before, after);
+    if (early) notices.push({ id: seq++, tone: 'threat', ...early });
     const cutOff = after.yeastCells.find(
       (c) =>
         c.owner === 'player' &&
@@ -205,6 +235,35 @@ export function buildTurnReport(before: GameState, after: GameState): TurnReport
   }
 
   return { turn: after.turn, rivalDelta, lost, rivalClaims, threats, notices };
+}
+
+/** Why a yeast of the player left before its time ran out, or null when none did. */
+function describeEarlyYeast(
+  before: GameState,
+  after: GameState
+): Pick<TurnNotice, 'text' | 'mark'> | null {
+  const alive = new Set(after.yeastCells.map((c) => c.id));
+  const gone = before.yeastCells.filter(
+    (c) => c.owner === 'player' && c.turnsLeft > 1 && !alive.has(c.id)
+  );
+  if (gone.length === 0) return null;
+  const thirsty = gone.filter((c) => after.playerYeastTurnMetrics.starvedKeys.includes(c.key));
+  const c = thirsty[0] ?? gone[0];
+  const mark: BoardMark = { key: c.key, coord: { q: c.q, r: c.r }, tone: 'threat' };
+  const name = c.strain === 'biofilm' ? 'Biofilm' : 'Leech';
+  if (thirsty.length > 1) {
+    return { text: `${thirsty.length} yeast left early: too little Moisture`, mark };
+  }
+  if (thirsty.length === 1) {
+    return { text: `Your ${name} left early: too little Moisture`, mark };
+  }
+  return {
+    text:
+      c.strain === 'biofilm'
+        ? 'Your Biofilm is gone: you lost its hex'
+        : 'Your Leech is gone: the rival lost its hex',
+    mark,
+  };
 }
 
 export function makeRivalNearGoalNotice(state: GameState): TurnNotice {
