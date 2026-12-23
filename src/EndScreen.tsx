@@ -171,6 +171,8 @@ export const EndScreen: React.FC<EndScreenProps> = (p) => {
       case 'consumed':
         return p.victory ? `Bacteria ate ${rival}'s Capital.` : 'Bacteria ate your Capital.';
       default:
+        // The rules give a draw on points to the player
+        if (p.playerPoints === p.rivalPoints) return 'Time is up. A tie goes to you.';
         return p.victory ? 'Time is up. You had more points.' : `Time is up. ${rival} had more points.`;
     }
   })();
