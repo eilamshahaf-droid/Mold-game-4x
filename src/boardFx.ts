@@ -73,7 +73,9 @@ export function drawClaimable(
   ctx.globalAlpha = strong ? 0.9 : 0.5;
   ctx.lineWidth = strong ? 6.4 : 4.6;
   ctx.stroke();
-  ctx.strokeStyle = strong ? skin.rim : skin.young;
+  // The young brown of Aspergillus is as dark as the counter, so its arcs take a gold in between
+  const line = mold === 'aspergillus' ? '#bd8630' : skin.young;
+  ctx.strokeStyle = strong ? skin.rim : line;
   ctx.globalAlpha = strong ? 0.75 + 0.25 * pulse : 0.7 + 0.3 * pulse;
   ctx.lineWidth = strong ? 3.8 : 2.7;
   ctx.stroke();
