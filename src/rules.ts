@@ -3776,45 +3776,67 @@ export interface MoistureForecast {
   turnsLeft: number;
 }
 
+/**
+ * Yeast still on the board when `side` gets its t-th income from now, seen from the player's turn.
+ * Leeches count down before their owner's income, Biofilms when their owner's turn ends.
+ */
+export function getYeastAtIncome(
+  yeastCells: readonly YeastCell[],
+  side: ColonyId,
+  t = 1
+): YeastCell[] {
+  return yeastCells.filter((c) => {
+    const ticksFirst =
+      side === 'player' || (c.owner === 'rival') === (c.strain === 'leech');
+    return c.turnsLeft > (ticksFirst ? t : t - 1);
+  });
+}
+
 export function getMoistureForecast(
   state: GameState,
   side: ColonyId
 ): MoistureForecast {
   const enemy: ColonyId = side === 'player' ? 'rival' : 'player';
-  const income = calculateTurnIncomeForColony(
-    state.hexes,
-    side,
-    getColonyTraits(state, side),
-    getColonyMold(state, side),
-    state.yeastCells,
-    getColonyEnzymes(state, side),
-    getColonyMutations(state, side),
-    getColonyTraits(state, enemy)
-  );
-  const landNet =
-    income.moisture - getNextUpkeep(countColonyHexes(state.hexes, side));
-  const free = hasColonyTrait(state, side, 'dimorphic_switch') ? 1 : 0;
-  // Yeast still alive (and paid for) t turns from now
-  const yeastUpkeepAt = (t: number) => {
-    let alive = 0;
-    for (const c of state.yeastCells) {
-      if (c.owner !== side) continue;
-      if (c.strain === 'leech' ? c.turnsLeft > t : c.turnsLeft >= t + 1) alive++;
-    }
-    return Math.max(0, alive - free) * CONFIG.yeastUpkeepCost;
-  };
+  const traits = getColonyTraits(state, side);
+  const upkeep = getNextUpkeep(countColonyHexes(state.hexes, side));
+  const landNetWith = (yeast: readonly YeastCell[]) =>
+    calculateTurnIncomeForColony(
+      state.hexes,
+      side,
+      traits,
+      getColonyMold(state, side),
+      yeast,
+      getColonyEnzymes(state, side),
+      getColonyMutations(state, side),
+      getColonyTraits(state, enemy)
+    ).moisture - upkeep;
+
+  // The same steps as the start of a turn, with nobody acting in between
+  let yeast = getYeastAtIncome(state.yeastCells, side, 1);
+  let landNet = landNetWith(yeast);
+  let counted = yeast.length;
   let moisture =
     side === 'player' ? state.resources.moisture : state.rival.resources.moisture;
-  const net =
-    landNet - Math.min(yeastUpkeepAt(1), Math.max(0, moisture + landNet));
+  let net = landNet;
   const inDrought = side === 'player' ? state.isDrought : state.rival.isDrought;
-  if (inDrought && landNet < 0) return { net, turnsLeft: 0 };
   for (let t = 1; t < MOISTURE_SAFE_TURNS; t++) {
-    moisture = Math.min(CONFIG.moistureCap, moisture + landNet);
-    if (moisture < 0) return { net, turnsLeft: t };
+    yeast = getYeastAtIncome(yeast, side, t);
+    if (yeast.length !== counted) {
+      landNet = landNetWith(yeast);
+      counted = yeast.length;
+    }
+    moisture += landNet;
+    const dry = moisture < 0;
     // Yeast that cannot be paid leaves, so it can empty the tank but never cause the drought
-    moisture = Math.max(0, moisture - yeastUpkeepAt(t));
-    if (landNet >= 0 && t > CONFIG.yeastLeechLifespan) break;
+    const paid = applyColonyYeastUpkeep(yeast, side, moisture, traits);
+    if (t === 1) {
+      net = landNet - paid.upkeepPaid;
+      if (inDrought && dry) return { net, turnsLeft: 0 };
+    }
+    if (dry) return { net, turnsLeft: t };
+    yeast = paid.nextYeastCells;
+    moisture = Math.min(CONFIG.moistureCap, moisture - paid.upkeepPaid);
+    if (landNet >= 0 && yeast.length === 0) break;
   }
   return { net, turnsLeft: MOISTURE_SAFE_TURNS };
 }
@@ -6167,7 +6189,9 @@ export function formatYieldParts(
   rivalMold: MoldId = 'neurospora',
   yeastCells: readonly YeastCell[] = [],
   playerEnzymes: readonly EnzymeId[] = [],
-  rivalEnzymes: readonly EnzymeId[] = []
+  rivalEnzymes: readonly EnzymeId[] = [],
+  /** The board, so a building next to another of its kind shows its bonus too. */
+  hexes?: Map<string, HexTile>
 ): string[] {
   const effectiveColony: ColonyId = hex.owner === 'rival' ? 'rival' : 'player';
   const effectiveTraits =
@@ -6176,8 +6200,8 @@ export function formatYieldParts(
   const effectiveEnzymes =
     effectiveColony === 'rival' ? rivalEnzymes : playerEnzymes;
   const capitalMatch = hex.isCapital && hex.owner === hex.capitalOf;
-  const leeched =
-    hex.owner !== null && isHexLeechedByEnemy(yeastCells, hex.owner, hex);
+  // A free hex shows what it would give the player, so an enemy Leech beside it counts too
+  const leeched = isHexLeechedByEnemy(yeastCells, effectiveColony, hex);
 
   let sugar = capitalMatch ? CONFIG.capitalBonus.sugar : 0;
   let moisture = capitalMatch ? CONFIG.capitalBonus.moisture : 0;
@@ -6195,7 +6219,9 @@ export function formatYieldParts(
   let hexSpores = baseYield.spores;
 
   if (hex.district) {
-    const dy = getDistrictYield(hex.district, hex.terrain, effectiveTraits);
+    const dy = hexes
+      ? getDistrictYieldOnHex(hexes, hex, hex.district, effectiveTraits)
+      : getDistrictYield(hex.district, hex.terrain, effectiveTraits);
     hexSugar += dy.sugar;
     hexMoisture += dy.moisture;
     hexSpores += dy.spores;
