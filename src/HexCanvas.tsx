@@ -1117,8 +1117,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       scheduleImmediateFrame();
     };
 
-    const handleContextLost = (e: Event) => {
-      e.preventDefault();
+    const handleContextLost = () => {
+      // No preventDefault here: on a 2D canvas (unlike WebGL) it means "do not restore"
       cancelScheduled();
     };
 
