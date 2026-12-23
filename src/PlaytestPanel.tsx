@@ -113,11 +113,11 @@ export const PlaytestPanel: React.FC<PlaytestPanelProps> = ({
           aria-modal="true"
           aria-labelledby="playtest-panel-title"
           onClick={() => setOpen(false)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0b0d12]/82 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex overflow-y-auto bg-[#0b0d12]/82 p-4 backdrop-blur-sm"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="agar w-full max-w-sm overflow-hidden"
+            className="agar m-auto w-full max-w-sm overflow-hidden"
           >
             <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
               <h2

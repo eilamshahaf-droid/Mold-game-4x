@@ -159,6 +159,8 @@ interface EndScreenProps {
   onQuestions?: () => void;
   onChangeMold: () => void;
   onFeedback?: () => void;
+  /** A passing message, shown above the panel. */
+  note?: React.ReactNode;
 }
 
 export const EndScreen: React.FC<EndScreenProps> = (p) => {
@@ -193,12 +195,15 @@ export const EndScreen: React.FC<EndScreenProps> = (p) => {
       role="dialog"
       aria-modal="true"
       aria-labelledby="game-over-title"
-      className="fixed inset-0 z-30 flex items-end justify-center overflow-y-auto p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:items-center"
+      className="fixed inset-0 z-30 flex flex-col items-center overflow-y-auto p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
       style={{
         background: `radial-gradient(110% 60% at 50% 6%, ${winner.color}30 0%, transparent 70%), rgba(7,9,12,0.8)`,
       }}
     >
-      <div className="agar rise-in w-full max-w-sm px-5 pb-4 pt-5">
+      {/* Auto margins, not alignment: a panel taller than the screen must scroll from its top */}
+      <div className="mt-auto" />
+      {p.note && <div className="mb-2 shrink-0">{p.note}</div>}
+      <div className="agar rise-in w-full max-w-sm shrink-0 px-5 pb-4 pt-5 sm:mb-auto">
         <h2
           id="game-over-title"
           className="text-[34px] font-extrabold leading-none tracking-tight"

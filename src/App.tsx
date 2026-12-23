@@ -4287,13 +4287,19 @@ export default function App() {
     );
   };
 
+  const isEndScreen =
+    screen === 'playing' && gameState.isGameOver && !isRivalTurn && dishStep === null;
   const renderUploadToast = () => {
     if (!uploadToast) return null;
     return (
       <div
         role="status"
         aria-live="polite"
-        className={`pointer-events-none fixed left-1/2 top-[max(0.75rem,env(safe-area-inset-top))] z-50 -translate-x-1/2 whitespace-nowrap rounded-xl border px-3.5 py-2 text-[13px] font-semibold shadow-xl backdrop-blur-md ${
+        className={`pointer-events-none ${
+          isEndScreen
+            ? ''
+            : 'fixed left-1/2 top-[max(0.75rem,env(safe-area-inset-top))] z-50 -translate-x-1/2'
+        } w-max max-w-[calc(100vw-1.5rem)] rounded-xl text-center border px-3.5 py-2 text-[13px] font-semibold shadow-xl backdrop-blur-md ${
           uploadToast.kind === 'error'
             ? 'border-amber-400/40 bg-[#1a1510]/95 text-amber-200'
             : 'border-emerald-400/35 bg-[#0f1c18]/95 text-emerald-200'
@@ -5081,14 +5087,15 @@ export default function App() {
       )}
 
       {renderGameLogModal()}
-      {renderUploadToast()}
+      {!isEndScreen && renderUploadToast()}
 
       {/* Victory / Defeat Endgame Panel */}
       {gameState.isGameOver && dishStep !== null && (
         <FirstDishEndCard moldDef={playerMoldDef} onPlay={handleLeaveDish} />
       )}
-      {gameState.isGameOver && !isRivalTurn && dishStep === null && (
+      {isEndScreen && (
         <EndScreen
+          note={renderUploadToast()}
           victory={gameState.winner === 'player'}
           reason={gameState.gameOverReason}
           turn={gameState.turn}

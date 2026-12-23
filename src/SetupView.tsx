@@ -275,7 +275,7 @@ export const SetupView: React.FC<SetupViewProps> = (p) => {
           />
         )}
         {showMatch && (
-          <div className="agar rise-in absolute bottom-full left-0 right-0 z-20 mb-2 flex flex-col gap-3 p-3">
+          <div className="agar rise-in absolute bottom-full left-0 right-0 z-20 mb-2 flex max-h-[calc(100dvh-180px-env(safe-area-inset-top)-env(safe-area-inset-bottom))] flex-col gap-3 overflow-y-auto p-3">
             <fieldset>
               <legend className="mb-1.5 text-[13px] font-bold text-[color:var(--ink-soft)]">Rival</legend>
               <div className="grid grid-cols-3 gap-1.5">

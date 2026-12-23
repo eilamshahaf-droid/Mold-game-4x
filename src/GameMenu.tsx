@@ -72,9 +72,9 @@ export const GameMenu: React.FC<GameMenuProps> = (p) => (
     aria-modal="true"
     aria-labelledby="game-menu-title"
     onClick={p.onClose}
-    className="fixed inset-0 z-40 flex items-center justify-center bg-[#07090c]/80 p-4"
+    className="fixed inset-0 z-40 flex overflow-y-auto bg-[#07090c]/80 p-4"
   >
-    <div onClick={(e) => e.stopPropagation()} className="agar rise-in w-full max-w-sm px-4 pb-4 pt-2">
+    <div onClick={(e) => e.stopPropagation()} className="agar rise-in m-auto w-full max-w-sm px-4 pb-4 pt-2">
       <div className="flex items-center justify-between">
         <h2 id="game-menu-title" className="px-1 text-[20px] font-extrabold text-white">
           Menu
