@@ -5027,8 +5027,17 @@ export default function App() {
           rivalDef={rivalMoldDef}
           playerHexes={ownedCount}
           rivalHexes={rivalOwnedCount}
-          playerSpores={playerScoreBreakdown.spores}
-          rivalSpores={rivalScoreBreakdown.spores}
+          // Spent spores count for points; when points did not decide, show the stock the top bar shows
+          playerSpores={
+            gameState.gameOverReason === 'time_up'
+              ? playerScoreBreakdown.spores
+              : gameState.resources.spores
+          }
+          rivalSpores={
+            gameState.gameOverReason === 'time_up'
+              ? rivalScoreBreakdown.spores
+              : gameState.rival.resources.spores
+          }
           playerPoints={playerScoreBreakdown.total}
           rivalPoints={rivalScoreBreakdown.total}
           goalHexes={goalHexes}

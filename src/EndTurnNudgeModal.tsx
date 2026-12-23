@@ -157,6 +157,7 @@ export const WinConditionsModal: React.FC<WinConditionsModalProps> = ({
             {CONFIG.landScorePerHex} for each hex, 1 for each
             <ResourceIcon id="spores" size={14} />
             <span className="sr-only">Spore</span>
+            <span>spent or not</span>
             {turn < CONFIG.turnLimit && <span>· {CONFIG.turnLimit - turn} turns left</span>}
           </p>
           {duel(playerPoints, rivalPoints, Math.max(playerPoints, rivalPoints))}

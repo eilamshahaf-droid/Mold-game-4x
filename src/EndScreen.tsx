@@ -8,39 +8,44 @@ export interface HistoryPoint {
   rival: number;
 }
 
-/** The moment the match was decided, in a few words. Null when there is too little history. */
+/**
+ * The moment that explains the result, in a few words: always one that went the winner's way, also
+ * when the match was decided by a Capital or by spores and not by land. Null when there is none.
+ */
 export function describeTurningPoint(
   history: readonly HistoryPoint[],
-  rivalName: string
+  rivalName: string,
+  won: boolean
 ): { turn: number; text: string } | null {
   if (history.length < 4) return null;
   const last = history[history.length - 1];
-  const finalSign = Math.sign(last.you - last.rival);
+  const winnerSign = won ? 1 : -1;
+  const winnerLeads = Math.sign(last.you - last.rival) === winnerSign;
   let flip: HistoryPoint | null = null;
   for (let i = 1; i < history.length; i++) {
     const a = history[i - 1].you - history[i - 1].rival;
     const b = history[i].you - history[i].rival;
-    if (finalSign !== 0 && Math.sign(b) === finalSign && Math.sign(a) !== finalSign) {
+    if (winnerLeads && Math.sign(b) === winnerSign && Math.sign(a) !== winnerSign) {
       flip = history[i];
     }
   }
   if (flip && flip.turn > 3) {
     return {
       turn: flip.turn,
-      text: finalSign > 0 ? 'you pulled ahead' : `${rivalName} pulled ahead`,
+      text: won ? 'you pulled ahead' : `${rivalName} pulled ahead`,
     };
   }
   let best: { turn: number; swing: number } | null = null;
   for (let i = 1; i < history.length; i++) {
     const from = history[Math.max(0, i - 4)];
     const to = history[i];
-    const swing = to.you - to.rival - (from.you - from.rival);
-    if (!best || Math.abs(swing) > Math.abs(best.swing)) best = { turn: from.turn, swing };
+    const swing = winnerSign * (to.you - to.rival - (from.you - from.rival));
+    if (!best || swing > best.swing) best = { turn: from.turn, swing };
   }
-  if (!best || Math.abs(best.swing) < 3) return null;
+  if (!best || best.swing < 3) return null;
   return {
     turn: best.turn,
-    text: best.swing > 0 ? 'your biggest push' : `${rivalName} broke away`,
+    text: won ? 'your biggest push' : `${rivalName} broke away`,
   };
 }
 
@@ -81,7 +86,7 @@ const HistoryGraph: React.FC<{
   return (
     <svg
       viewBox={`0 0 ${W} ${H}`}
-      className="block w-full"
+      className="block w-full overflow-visible"
       role="img"
       aria-label={`Hexes per turn. You ended with ${end.you}, ${rivalDef.name} with ${end.rival}.`}
     >
@@ -158,8 +163,8 @@ interface EndScreenProps {
 
 export const EndScreen: React.FC<EndScreenProps> = (p) => {
   const turning = useMemo(
-    () => describeTurningPoint(p.history, p.rivalDef.name),
-    [p.history, p.rivalDef.name]
+    () => describeTurningPoint(p.history, p.rivalDef.name, p.victory),
+    [p.history, p.rivalDef.name, p.victory]
   );
   const line = (() => {
     const rival = p.rivalDef.name;
@@ -250,7 +255,7 @@ export const EndScreen: React.FC<EndScreenProps> = (p) => {
         </table>
         {byPoints && (
           <p className="mt-1 text-[12px] text-[color:var(--ink-dim)]">
-            Each hex is worth {CONFIG.landScorePerHex} points, each spore 1.
+            {CONFIG.landScorePerHex} points a hex, 1 a spore, spent or not.
           </p>
         )}
 
