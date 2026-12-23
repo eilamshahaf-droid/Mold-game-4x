@@ -14,6 +14,7 @@ import {
   formatYieldParts,
   getBacteriaAttackCostForColony,
   getClaimCostForHex,
+  getConquestCostForHex,
   getDistrictCost,
   getDistrictDefinition,
   getDistrictYieldOnHex,
@@ -280,6 +281,13 @@ export const HexCard: React.FC<HexCardProps> = ({
 
   const usedConquests = gameState.playerConquestsThisTurn;
   const maxConquests = getMaxConquestsPerTurn(gameState, 'player');
+  // The Capital is saved up for, so its price shows before it can be taken
+  const showPrice = conquest !== null && (conquest.missing === 0 || hex.isCapital);
+  // With this turn's conquests used up, the price that matters is next turn's, without the repeat markup
+  const conquestPrice =
+    block === 'limit'
+      ? getConquestCostForHex({ ...gameState, playerConquestsThisTurn: 0 }, 'player', hex.key)
+      : (conquest?.cost ?? 0);
 
   /* ---- chips: at most a few words each ---- */
   const chips: React.ReactNode[] = [];
@@ -316,7 +324,7 @@ export const HexCard: React.FC<HexCardProps> = ({
   if (canClaim && !isAdjacentToColony(gameState.hexes, hex, 'player')) {
     chips.push(<Chip key="jump" glyph="jump" text="Spore jump" tone="calm" />);
   }
-  if (theirs && conquest?.missing === 0 && usedConquests > 0 && usedConquests < maxConquests) {
+  if (showPrice && usedConquests > 0 && usedConquests < maxConquests) {
     chips.push(
       <Chip
         key="again"
@@ -361,11 +369,7 @@ export const HexCard: React.FC<HexCardProps> = ({
       <PrimaryAction
         label="CONQUER"
         tone="fight"
-        cost={
-          conquest.missing === 0
-            ? { id: 'sugar', value: conquest.cost, stock: sugar }
-            : undefined
-        }
+        cost={showPrice ? { id: 'sugar', value: conquestPrice, stock: sugar } : undefined}
         enabled={canAct && conquest.canConquer && sugar >= conquest.cost}
         onPress={onConquer}
       />
