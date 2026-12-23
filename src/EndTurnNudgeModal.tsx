@@ -89,8 +89,8 @@ interface WinConditionsModalProps {
   rivalHexes: number;
   totalHabitable: number;
   dominationFraction: number;
-  playerSpores: number;
-  rivalSpores: number;
+  playerPoints: number;
+  rivalPoints: number;
   turn: number;
   onClose: () => void;
 }
@@ -103,16 +103,14 @@ export const WinConditionsModal: React.FC<WinConditionsModalProps> = ({
   rivalHexes,
   totalHabitable,
   dominationFraction,
-  playerSpores,
-  rivalSpores,
+  playerPoints,
+  rivalPoints,
   turn,
   onClose,
 }) => {
   if (!open) return null;
 
   const goalHexes = Math.ceil(totalHabitable * dominationFraction);
-  const playerPoints = playerSpores + playerHexes * CONFIG.landScorePerHex;
-  const rivalPoints = rivalSpores + rivalHexes * CONFIG.landScorePerHex;
 
   const duel = (you: number, rival: number, full: number) => (
     <div className="mt-2 flex flex-col gap-1.5">

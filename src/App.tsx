@@ -4876,8 +4876,8 @@ export default function App() {
         rivalHexes={habitableControl.rivalHabitable}
         totalHabitable={habitableControl.totalHabitable}
         dominationFraction={currentMapDominationFraction}
-        playerSpores={playerScoreBreakdown.spores}
-        rivalSpores={rivalScoreBreakdown.spores}
+        playerPoints={playerScoreBreakdown.total}
+        rivalPoints={rivalScoreBreakdown.total}
         turn={gameState.turn}
         onClose={() => setShowWinConditions(false)}
       />
