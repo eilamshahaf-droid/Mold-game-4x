@@ -275,7 +275,8 @@ export const HexCard: React.FC<HexCardProps> = ({
     gameState.rival.mold,
     gameState.yeastCells,
     gameState.enzymes,
-    gameState.rival.enzymes
+    gameState.rival.enzymes,
+    gameState.hexes
   );
   const fights = hex.isCapital || hex.district === 'brush';
 
