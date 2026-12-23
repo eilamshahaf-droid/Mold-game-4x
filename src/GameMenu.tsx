@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Glyph } from './icons';
 
 interface GameMenuProps {
@@ -46,6 +46,27 @@ const Toggle: React.FC<{
   </button>
 );
 
+/** Ending the test cannot be taken back, so the first tap only asks. */
+const EndTestButton: React.FC<{ onEnd: () => void }> = ({ onEnd }) => {
+  const [askedAt, setAskedAt] = useState<number | null>(null);
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        if (askedAt === null) setAskedAt(e.timeStamp);
+        else if (e.timeStamp - askedAt > 500) onEnd();
+      }}
+      className="press blob-btn h-[50px] flex-1 text-[15px] font-extrabold text-[color:var(--warn)]"
+      style={{
+        backgroundColor: askedAt === null ? '#251d14' : '#46331a',
+        boxShadow: 'inset 0 0 0 1.5px rgba(255,193,99,0.6)',
+      }}
+    >
+      {askedAt === null ? 'End test' : 'Sure? End it'}
+    </button>
+  );
+};
+
 /** The in-game menu of the playtest build: settings, test data, and the ways out. */
 export const GameMenu: React.FC<GameMenuProps> = (p) => (
   <div
@@ -53,9 +74,9 @@ export const GameMenu: React.FC<GameMenuProps> = (p) => (
     aria-modal="true"
     aria-labelledby="game-menu-title"
     onClick={p.onClose}
-    className="fixed inset-0 z-40 flex items-center justify-center bg-[#07090c]/80 p-4"
+    className="fixed inset-0 z-40 flex overflow-y-auto bg-[#07090c]/80 p-4"
   >
-    <div onClick={(e) => e.stopPropagation()} className="agar rise-in w-full max-w-sm px-4 pb-4 pt-2">
+    <div onClick={(e) => e.stopPropagation()} className="agar rise-in m-auto w-full max-w-sm px-4 pb-4 pt-2">
       <div className="flex items-center justify-between">
         <h2 id="game-menu-title" className="px-1 text-[20px] font-extrabold text-white">
           Menu
@@ -111,20 +132,12 @@ export const GameMenu: React.FC<GameMenuProps> = (p) => (
           </button>
         )}
         {p.onEndTest && (
-          <button
-            type="button"
-            onClick={() => {
+          <EndTestButton
+            onEnd={() => {
               p.onClose();
               p.onEndTest?.();
             }}
-            className="press blob-btn h-[50px] flex-1 text-[15px] font-extrabold text-[color:var(--warn)]"
-            style={{
-              backgroundColor: '#251d14',
-              boxShadow: 'inset 0 0 0 1.5px rgba(255,193,99,0.6)',
-            }}
-          >
-            End test
-          </button>
+          />
         )}
       </div>
       <button

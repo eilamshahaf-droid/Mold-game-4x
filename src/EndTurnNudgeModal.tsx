@@ -89,8 +89,8 @@ interface WinConditionsModalProps {
   rivalHexes: number;
   totalHabitable: number;
   dominationFraction: number;
-  playerSpores: number;
-  rivalSpores: number;
+  playerPoints: number;
+  rivalPoints: number;
   turn: number;
   onClose: () => void;
 }
@@ -103,16 +103,14 @@ export const WinConditionsModal: React.FC<WinConditionsModalProps> = ({
   rivalHexes,
   totalHabitable,
   dominationFraction,
-  playerSpores,
-  rivalSpores,
+  playerPoints,
+  rivalPoints,
   turn,
   onClose,
 }) => {
   if (!open) return null;
 
   const goalHexes = Math.ceil(totalHabitable * dominationFraction);
-  const playerPoints = playerSpores + playerHexes * CONFIG.landScorePerHex;
-  const rivalPoints = rivalSpores + rivalHexes * CONFIG.landScorePerHex;
 
   const duel = (you: number, rival: number, full: number) => (
     <div className="mt-2 flex flex-col gap-1.5">
@@ -159,6 +157,7 @@ export const WinConditionsModal: React.FC<WinConditionsModalProps> = ({
             {CONFIG.landScorePerHex} for each hex, 1 for each
             <ResourceIcon id="spores" size={14} />
             <span className="sr-only">Spore</span>
+            <span>spent or not</span>
             {turn < CONFIG.turnLimit && <span>· {CONFIG.turnLimit - turn} turns left</span>}
           </p>
           {duel(playerPoints, rivalPoints, Math.max(playerPoints, rivalPoints))}
@@ -173,11 +172,11 @@ export const WinConditionsModal: React.FC<WinConditionsModalProps> = ({
       aria-modal="true"
       aria-labelledby="win-conditions-title"
       onClick={onClose}
-      className="fixed inset-0 z-40 flex items-center justify-center bg-[#07090c]/80 p-4"
+      className="fixed inset-0 z-40 flex overflow-y-auto bg-[#07090c]/80 p-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="agar rise-in w-full max-w-sm px-4 pb-4 pt-2"
+        className="agar rise-in m-auto w-full max-w-sm px-4 pb-4 pt-2"
       >
         <div className="flex items-center justify-between">
           <h2 id="win-conditions-title" className="text-[20px] font-extrabold text-white">

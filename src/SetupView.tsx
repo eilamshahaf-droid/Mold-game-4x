@@ -119,6 +119,10 @@ const SmallLink: React.FC<{ onPress: () => void; children: React.ReactNode }> = 
 export const SetupView: React.FC<SetupViewProps> = (p) => {
   const [showNumbers, setShowNumbers] = useState(false);
   const [showMatch, setShowMatch] = useState(false);
+  // A new match overwrites the one behind Continue, so with a match under way START asks first
+  const lostTurn =
+    p.autosave && !p.tutorialEnabled && p.autosave.meta.turn > 1 ? p.autosave.meta.turn : null;
+  const [startAskedAt, setStartAskedAt] = useState<number | null>(null);
   const def = getMoldDefinition(p.playerMold);
   const play = MOLD_PLAY[p.playerMold];
   const rivalName =
@@ -271,7 +275,7 @@ export const SetupView: React.FC<SetupViewProps> = (p) => {
           />
         )}
         {showMatch && (
-          <div className="agar rise-in absolute bottom-full left-0 right-0 z-20 mb-2 flex flex-col gap-3 p-3">
+          <div className="agar rise-in absolute bottom-full left-0 right-0 z-20 mb-2 flex max-h-[calc(100dvh-180px-env(safe-area-inset-top)-env(safe-area-inset-bottom))] flex-col gap-3 overflow-y-auto p-3">
             <fieldset>
               <legend className="mb-1.5 text-[13px] font-bold text-[color:var(--ink-soft)]">Rival</legend>
               <div className="grid grid-cols-3 gap-1.5">
@@ -368,10 +372,21 @@ export const SetupView: React.FC<SetupViewProps> = (p) => {
           )}
           <button
             type="button"
-            onClick={p.onStart}
-            className="press blob-btn act-primary flex h-[60px] flex-1 items-center justify-center text-[18px] font-extrabold tracking-[0.12em]"
+            onClick={(e) => {
+              if (lostTurn === null) p.onStart();
+              else if (startAskedAt === null) setStartAskedAt(e.timeStamp);
+              else if (e.timeStamp - startAskedAt > 500) p.onStart();
+            }}
+            className="press blob-btn act-primary flex h-[60px] flex-1 flex-col items-center justify-center gap-1 text-[18px] font-extrabold leading-none tracking-[0.12em]"
           >
-            START
+            {lostTurn !== null && startAskedAt !== null ? (
+              <>
+                <span className="text-[15px] tracking-normal">Start over?</span>
+                <span className="text-[12px] font-bold tracking-normal">turn {lostTurn} is lost</span>
+              </>
+            ) : (
+              'START'
+            )}
           </button>
         </div>
         <button

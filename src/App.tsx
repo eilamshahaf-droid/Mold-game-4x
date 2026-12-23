@@ -2,6 +2,7 @@ import React, {
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -289,6 +290,13 @@ const EMPTY_KEY_SET = new Set<string>();
 
 /** Taps this soon after a claim or conquest are the same thumb still landing, not a new choice. */
 const DOUBLE_TAP_GUARD_MS = 650;
+/** Nobody reacts this fast to END TURN lighting up again: a tap this early was meant for something else. */
+const BLIND_TAP_MS = 300;
+
+/** When the finger landed, not when a busy phone got round to it: a slow frame must not outlive the guard. */
+function tapTime(): number {
+  return window.event?.timeStamp || performance.now();
+}
 
 let nextAlertSeq = 1;
 let nextLogSeq = 1;
@@ -984,7 +992,11 @@ export default function App() {
     createEmptyBacteriaEvents()
   );
   const turnLoggedForGameOverRef = useRef<boolean>(false);
-  const lastBoardActionAtRef = useRef<number>(0);
+  const lastBoardActionAtRef = useRef<number>(-Infinity);
+  /** The last attack or conquest: its button turns into another choice, or another price, under the thumb. */
+  const lastHitRef = useRef<{ key: string; at: number } | null>(null);
+  /** END TURN ignores taps that landed before this moment. */
+  const endTurnFromRef = useRef<number>(0);
   const startDishRef = useRef<() => void>(() => {});
   const dishStepRef = useRef<number | null>(dishStep);
   dishStepRef.current = dishStep;
@@ -1876,6 +1888,16 @@ export default function App() {
 
   startDishRef.current = handleStartDish;
 
+  // Layout effects: a plain effect runs after END TURN is already live, and a waiting tap slips in between
+  useLayoutEffect(() => {
+    if (screen !== 'playing') return;
+    endTurnFromRef.current = performance.now() + DOUBLE_TAP_GUARD_MS;
+  }, [screen, resetViewToken]);
+  useLayoutEffect(() => {
+    if (isRivalTurn) return;
+    endTurnFromRef.current = Math.max(endTurnFromRef.current, performance.now() + BLIND_TAP_MS);
+  }, [isRivalTurn]);
+
   /** Skip, or the end card: either way the tutorial is behind us and mold choice comes next. */
   const handleLeaveDish = useCallback(() => {
     if (!gameStateRef.current.isGameOver) {
@@ -1887,6 +1909,12 @@ export default function App() {
     handleChangeMold();
     setStartView('setup');
   }, [handleChangeMold]);
+
+  /** Leaving from the menu. In the tutorial that is a Skip, or a new tester would land in step one again. */
+  const handleLeaveMatch = useCallback(() => {
+    if (dishStepRef.current !== null) handleLeaveDish();
+    else handleChangeMold();
+  }, [handleLeaveDish, handleChangeMold]);
 
   // The whole dish fits the screen: once the board is up, look at its middle, not at the Capital
   const dishOpening = dishStep === 0 && screen === 'playing';
@@ -1947,8 +1975,8 @@ export default function App() {
   useEffect(() => {
     if (!returnToMenuAfterSurvey) return;
     setReturnToMenuAfterSurvey(false);
-    handleChangeMold();
-  }, [returnToMenuAfterSurvey, handleChangeMold]);
+    handleLeaveMatch();
+  }, [returnToMenuAfterSurvey, handleLeaveMatch]);
 
   const handleLoadSavedState = useCallback(
     (loaded: GameState, label: string) => {
@@ -2695,10 +2723,15 @@ export default function App() {
     }));
   }, []);
 
+  /** A second tap on a hex that was hit a moment ago, before its new button could be read. */
+  const isStrayHit = (key: string) =>
+    lastHitRef.current?.key === key &&
+    tapTime() - lastHitRef.current.at < DOUBLE_TAP_GUARD_MS;
+
   const handleClaimSelected = useCallback(() => {
-    if (!selectedKey || isRivalTurn) return;
+    if (!selectedKey || isRivalTurn || isStrayHit(selectedKey)) return;
     if (!allowInDish('claim', selectedKey)) return;
-    lastBoardActionAtRef.current = Date.now();
+    lastBoardActionAtRef.current = performance.now();
     notePlayerActivity();
     const current = gameStateRef.current;
     const next = claimHex(current, selectedKey);
@@ -2730,6 +2763,10 @@ export default function App() {
     });
     setGameState(next);
     playSound('claim');
+    // In the tutorial the card would open its build grid over the next glowing hex
+    if (dishStepRef.current !== null && FIRST_DISH_STEPS[dishStepRef.current].id === 'grow') {
+      setSelectedKey(null);
+    }
     setNudgeHighlightActive(false);
 
     setTutorial((prev) =>
@@ -2744,9 +2781,9 @@ export default function App() {
   ]);
 
   const handleConquerSelected = useCallback(() => {
-    if (!selectedKey || isRivalTurn) return;
+    if (!selectedKey || isRivalTurn || isStrayHit(selectedKey)) return;
     if (!allowInDish('conquer', selectedKey)) return;
-    lastBoardActionAtRef.current = Date.now();
+    lastBoardActionAtRef.current = performance.now();
     notePlayerActivity();
     const current = gameStateRef.current;
     const next = conquerHex(current, selectedKey);
@@ -2775,6 +2812,7 @@ export default function App() {
       ),
       sporeCost: 0,
     });
+    lastHitRef.current = { key: selectedKey, at: performance.now() };
     setGameState(next);
     playSound('conquer');
   }, [
@@ -2789,7 +2827,7 @@ export default function App() {
     (district: DistrictType) => {
       if (!selectedKey || isRivalTurn) return;
       // The build row opens right under the thumb that just claimed or conquered
-      if (Date.now() - lastBoardActionAtRef.current < DOUBLE_TAP_GUARD_MS) return;
+      if (tapTime() - lastBoardActionAtRef.current < DOUBLE_TAP_GUARD_MS) return;
       if (!allowInDish('build', selectedKey)) return;
       notePlayerActivity();
       const current = gameStateRef.current;
@@ -2881,6 +2919,7 @@ export default function App() {
       moistureCost: 0,
       sporeCost: 0,
     });
+    lastHitRef.current = { key: selectedKey, at: performance.now() };
     setGameState(next);
     playSound('hit');
     if (next.resources.spores > current.resources.spores) flash(next.lastEvent);
@@ -2897,6 +2936,20 @@ export default function App() {
     if (isRivalTurn || gameStateRef.current.isGameOver) return;
     if (!allowInDish('yeast')) return;
     notePlayerActivity();
+    const current = gameStateRef.current;
+    if (!spreadYeastMode && getSpreadableYeastHexKeys(current).size === 0) {
+      const max = getMaxYeastAlive(current.playerTraits);
+      flash(
+        current.playerYeastSpreadThisTurn >= CONFIG.yeastPerTurn
+          ? 'Yeast: one a turn'
+          : countColonyYeastCells(current.yeastCells, 'player') >= max
+            ? `All ${max} yeast are out`
+            : current.resources.sugar < CONFIG.yeastSpreadCost
+              ? `Yeast costs ${CONFIG.yeastSpreadCost} Sugar`
+              : 'No free border hex for yeast'
+      );
+      return;
+    }
     setSpreadYeastMode((prev) => {
       const next = !prev;
       if (next) {
@@ -2910,7 +2963,7 @@ export default function App() {
       }
       return next;
     });
-  }, [isRivalTurn, notePlayerActivity, triggerDishWrongTap]);
+  }, [isRivalTurn, spreadYeastMode, flash, notePlayerActivity, triggerDishWrongTap]);
 
   const handleSelectHex = useCallback(
     (key: string | null) => {
@@ -3153,7 +3206,14 @@ export default function App() {
     notePlayerActivity();
     const current = gameStateRef.current;
     const next = ferment(current);
-    if (next === current) return;
+    if (next === current) {
+      flash(
+        current.playerFermentedThisTurn
+          ? 'Once a turn'
+          : `Needs ${CONFIG.fermentSugarCost} Sugar`
+      );
+      return;
+    }
     const msSinceTurnStart = Math.max(
       0,
       Math.round(Date.now() - turnStartTimeRef.current)
@@ -3176,7 +3236,7 @@ export default function App() {
     });
     setGameState(next);
     playSound('evolve');
-  }, [isRivalTurn, recordPlayerAction, notePlayerActivity, triggerDishWrongTap]);
+  }, [isRivalTurn, recordPlayerAction, notePlayerActivity, triggerDishWrongTap, flash]);
 
   const executeEndTurn = useCallback(() => {
     const current = gameStateRef.current;
@@ -3188,6 +3248,7 @@ export default function App() {
       prev.activeTip === 5 ? activateFromQueue(prev, current.turn) : prev
     );
 
+    endTurnFromRef.current = performance.now() + DOUBLE_TAP_GUARD_MS;
     const completedTurn = current.turn;
     const playerTurnSeconds = (Date.now() - turnStartTimeRef.current) / 1000;
     const actionsSnapshot: PlayerTurnActions = { ...turnActionsRef.current };
@@ -3450,6 +3511,8 @@ export default function App() {
 
   const handleEndTurn = useCallback(() => {
     if (gameStateRef.current.isGameOver || isRivalTurn) return;
+    // The second half of a double tap on START or on END TURN itself would throw a whole turn away
+    if (tapTime() < endTurnFromRef.current) return;
     if (!allowInDish('end_turn')) return;
     if (dishStepRef.current !== null) {
       executeEndTurn();
@@ -4292,13 +4355,19 @@ export default function App() {
     );
   };
 
+  const isEndScreen =
+    screen === 'playing' && gameState.isGameOver && !isRivalTurn && dishStep === null;
   const renderUploadToast = () => {
     if (!uploadToast) return null;
     return (
       <div
         role="status"
         aria-live="polite"
-        className={`pointer-events-none fixed left-1/2 top-[max(0.75rem,env(safe-area-inset-top))] z-50 -translate-x-1/2 whitespace-nowrap rounded-xl border px-3.5 py-2 text-[13px] font-semibold shadow-xl backdrop-blur-md ${
+        className={`pointer-events-none ${
+          isEndScreen
+            ? ''
+            : 'fixed left-1/2 top-[max(0.75rem,env(safe-area-inset-top))] z-50 -translate-x-1/2'
+        } w-max max-w-[calc(100vw-1.5rem)] rounded-xl text-center border px-3.5 py-2 text-[13px] font-semibold shadow-xl backdrop-blur-md ${
           uploadToast.kind === 'error'
             ? 'border-amber-400/40 bg-[#1a1510]/95 text-amber-200'
             : 'border-emerald-400/35 bg-[#0f1c18]/95 text-emerald-200'
@@ -4367,6 +4436,54 @@ export default function App() {
       </>
     );
   };
+
+  // Android Back and the iPhone edge swipe: close what is open, else open the menu.
+  // Pressed again with no touch in between, Back leaves as usual (the match is autosaved).
+  const goBackRef = useRef<() => boolean>(() => false);
+  goBackRef.current = () => {
+    if (isAdminRoute || !playtestConsented) return false;
+    if (showPostGameSurvey) return true;
+    if (showTestPanel) setShowTestPanel(false);
+    else if (showGameLog) setShowGameLog(false);
+    else if (showSaves) setShowSaves(false);
+    else if (screen !== 'playing') return false;
+    else if (gameState.isGameOver) return true;
+    else if (showWinConditions) setShowWinConditions(false);
+    else if (showEvolve && previewTrait) setPreviewTrait(null);
+    else if (showEvolve) setShowEvolve(false);
+    else if (spreadYeastMode) setSpreadYeastMode(false);
+    else if (selectedKey) setSelectedKey(null);
+    else if (!isDishGated && !isRivalTurn) setShowSaves(true);
+    return true;
+  };
+  useEffect(() => {
+    let armed = window.history.state?.moldxBack === true;
+    let hash = window.location.hash;
+    // Browsers skip entries added without a touch, so one is added on the first touch after each Back
+    const arm = () => {
+      if (armed) return;
+      try {
+        window.history.pushState({ moldxBack: true }, '');
+        armed = true;
+        hash = window.location.hash;
+      } catch {
+        // A sandboxed page may refuse: Back then behaves as it always did
+      }
+    };
+    const onPop = (e: PopStateEvent) => {
+      const wasArmed = armed;
+      armed = e.state?.moldxBack === true;
+      // Forward, or a typed #admin, is not Back
+      if (!wasArmed || armed || window.location.hash !== hash) return;
+      if (!goBackRef.current()) window.history.back();
+    };
+    window.addEventListener('click', arm, true);
+    window.addEventListener('popstate', onPop);
+    return () => {
+      window.removeEventListener('click', arm, true);
+      window.removeEventListener('popstate', onPop);
+    };
+  }, []);
 
   if (isAdminRoute) {
     return (
@@ -4792,11 +4909,11 @@ export default function App() {
               onAttack={handleAttackSelected}
               onBuild={handleBuildDistrict}
               onUnlock={handleOpenUnlock}
-              onClose={() =>
-                isDishGated ? triggerDishWrongTap() : setSelectedKey(null)
-              }
+              onClose={() => setSelectedKey(null)}
             />
           ) : null;
+        const cardAtBottom =
+          selectedHexCard !== null && (!isWideScreen || !floatingCardPos);
 
         return (
           <>
@@ -4817,7 +4934,16 @@ export default function App() {
               className="pointer-events-none fixed inset-x-0 bottom-0 z-20 px-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))]"
             >
               <div className="mx-auto flex w-full max-w-md flex-col gap-2">
-                {(!isWideScreen || !floatingCardPos) && selectedHexCard}
+                {/* A message goes above an open card: under it, it would push the button from under the thumb */}
+                {cardAtBottom && flashText !== null && !isRivalTurn && (
+                  <ReportStrip
+                    report={null}
+                    flash={flashText}
+                    rivalDef={rivalMoldDef}
+                    onVisit={handleVisitMark}
+                  />
+                )}
+                {cardAtBottom && selectedHexCard}
 
                 {spreadYeastMode ? (
                   <YeastHint
@@ -4826,12 +4952,11 @@ export default function App() {
                   />
                 ) : (
                   !isRivalTurn &&
-                  (flashText !== null ||
-                    ((isWideScreen || !selectedHexCard) &&
-                      activeNotice?.tone !== 'loss')) && (
+                  !cardAtBottom &&
+                  (flashText !== null || activeNotice?.tone !== 'loss') && (
                     <ReportStrip
                       report={turnReport}
-                      flash={selectedHexCard && !isWideScreen ? null : flashText}
+                      flash={flashText}
                       rivalDef={rivalMoldDef}
                       onVisit={handleVisitMark}
                     />
@@ -4938,8 +5063,8 @@ export default function App() {
         rivalHexes={habitableControl.rivalHabitable}
         totalHabitable={habitableControl.totalHabitable}
         dominationFraction={currentMapDominationFraction}
-        playerSpores={playerScoreBreakdown.spores}
-        rivalSpores={rivalScoreBreakdown.spores}
+        playerPoints={playerScoreBreakdown.total}
+        rivalPoints={rivalScoreBreakdown.total}
         turn={gameState.turn}
         onClose={() => setShowWinConditions(false)}
       />
@@ -4993,7 +5118,7 @@ export default function App() {
             accentContrastText={playerMoldDef.contrastText}
             onLoadState={handleLoadSavedState}
             onSavesChanged={() => setSavesVersion((n) => n + 1)}
-            onReturnToMenu={handleChangeMold}
+            onReturnToMenu={handleLeaveMatch}
             onOpenFeedback={() => setShowFeedback(true)}
             onOpenFieldGuide={
               CONFIG.playtestMinimal ? undefined : () => setShowFieldGuide(true)
@@ -5034,14 +5159,15 @@ export default function App() {
       )}
 
       {renderGameLogModal()}
-      {renderUploadToast()}
+      {!isEndScreen && renderUploadToast()}
 
       {/* Victory / Defeat Endgame Panel */}
       {gameState.isGameOver && dishStep !== null && (
         <FirstDishEndCard moldDef={playerMoldDef} onPlay={handleLeaveDish} />
       )}
-      {gameState.isGameOver && !isRivalTurn && dishStep === null && (
+      {isEndScreen && (
         <EndScreen
+          note={renderUploadToast()}
           victory={gameState.winner === 'player'}
           reason={gameState.gameOverReason}
           turn={gameState.turn}
@@ -5049,8 +5175,17 @@ export default function App() {
           rivalDef={rivalMoldDef}
           playerHexes={ownedCount}
           rivalHexes={rivalOwnedCount}
-          playerSpores={playerScoreBreakdown.spores}
-          rivalSpores={rivalScoreBreakdown.spores}
+          // Spent spores count for points; when points did not decide, show the stock the top bar shows
+          playerSpores={
+            gameState.gameOverReason === 'time_up'
+              ? playerScoreBreakdown.spores
+              : gameState.resources.spores
+          }
+          rivalSpores={
+            gameState.gameOverReason === 'time_up'
+              ? rivalScoreBreakdown.spores
+              : gameState.rival.resources.spores
+          }
           playerPoints={playerScoreBreakdown.total}
           rivalPoints={rivalScoreBreakdown.total}
           goalHexes={goalHexes}

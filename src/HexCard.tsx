@@ -14,9 +14,10 @@ import {
   formatYieldParts,
   getBacteriaAttackCostForColony,
   getClaimCostForHex,
+  getConquestCostForHex,
   getDistrictCost,
   getDistrictDefinition,
-  getDistrictYield,
+  getDistrictYieldOnHex,
   getHexWornLevel,
   getMoldDefinition,
   getNestAtKey,
@@ -280,6 +281,13 @@ export const HexCard: React.FC<HexCardProps> = ({
 
   const usedConquests = gameState.playerConquestsThisTurn;
   const maxConquests = getMaxConquestsPerTurn(gameState, 'player');
+  // The Capital is saved up for, so its price shows before it can be taken
+  const showPrice = conquest !== null && (conquest.missing === 0 || hex.isCapital);
+  // With this turn's conquests used up, the price that matters is next turn's, without the repeat markup
+  const conquestPrice =
+    block === 'limit'
+      ? getConquestCostForHex({ ...gameState, playerConquestsThisTurn: 0 }, 'player', hex.key)
+      : (conquest?.cost ?? 0);
 
   /* ---- chips: at most a few words each ---- */
   const chips: React.ReactNode[] = [];
@@ -316,7 +324,7 @@ export const HexCard: React.FC<HexCardProps> = ({
   if (canClaim && !isAdjacentToColony(gameState.hexes, hex, 'player')) {
     chips.push(<Chip key="jump" glyph="jump" text="Spore jump" tone="calm" />);
   }
-  if (theirs && conquest?.missing === 0 && usedConquests > 0 && usedConquests < maxConquests) {
+  if (showPrice && usedConquests > 0 && usedConquests < maxConquests) {
     chips.push(
       <Chip
         key="again"
@@ -361,11 +369,7 @@ export const HexCard: React.FC<HexCardProps> = ({
       <PrimaryAction
         label="CONQUER"
         tone="fight"
-        cost={
-          conquest.missing === 0
-            ? { id: 'sugar', value: conquest.cost, stock: sugar }
-            : undefined
-        }
+        cost={showPrice ? { id: 'sugar', value: conquestPrice, stock: sugar } : undefined}
         enabled={canAct && conquest.canConquer && sugar >= conquest.cost}
         onPress={onConquer}
       />
@@ -389,9 +393,7 @@ export const HexCard: React.FC<HexCardProps> = ({
 
   /* ---- what it gives ---- */
   let gives: React.ReactNode = null;
-  if (lockedFood && enzyme) {
-    gives = <RichText text={CONFIG.enzymes[enzyme].shortText.replace(/\.$/, '')} size={15} />;
-  } else if (bacteria && free) {
+  if (bacteria && free) {
     const reward = nest && !swarm ? CONFIG.nestDestroyReward : CONFIG.swarmDestroyReward;
     gives = (
       <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -401,6 +403,8 @@ export const HexCard: React.FC<HexCardProps> = ({
         </span>
       </span>
     );
+  } else if (lockedFood && enzyme) {
+    gives = <RichText text={CONFIG.enzymes[enzyme].shortText.replace(/\.$/, '')} size={15} />;
   } else if (hex.terrain === 'crust' && free) {
     gives = canClaim ? 'Turns into Crumb' : 'Nothing grows on it';
   } else if (hex.terrain === 'burnt_lands' && !habitable) {
@@ -556,7 +560,7 @@ const BuildRow: React.FC<{
         canAct &&
         !short &&
         canBuildSpecificDistrictForColony(gameState, 'player', hex.key, id);
-      const y = getDistrictYield(id, hex.terrain, gameState.playerTraits);
+      const y = getDistrictYieldOnHex(gameState.hexes, hex, id, gameState.playerTraits);
       const main = RESOURCE_ORDER.find((r) => y[r] > 0) ?? null;
       const loves = def.bonusTerrain === hex.terrain;
       return (
