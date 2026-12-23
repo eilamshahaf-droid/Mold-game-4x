@@ -33,7 +33,10 @@ npx vite build --config vite.playtest.config.ts && node inline.mjs
 python3 tools/browser/test_first_dish.py       # the whole tutorial
 python3 tools/browser/test_playtest_flow.py    # consent, survey, game over
 python3 tools/browser/play_full_game.py 420    # a bot plays a full Easy game; crash test
+python3 tools/browser/test_upload.py           # game + survey into a local Firestore emulator, and out through #admin
 ```
+
+`test_upload.py` makes its own build that can only talk to the emulator, loaded with the real `firestore.rules`. It needs Java 21+ and downloads the emulator once (about 120 MB). It does not prove the live project: that its rules are the ones in this repository, and that Google sign-in for `#admin` is allowed from the public address.
 
 `SHOTS=some/folder` keeps the screenshots there. Look at them: a passing test does not mean it looks right.
 If Chromium comes preinstalled, install the matching `playwright` version (`pip install playwright==X`) instead of downloading another browser.
