@@ -1687,6 +1687,9 @@ export default function App() {
     activePlaytestGameIdRef.current = ptGameId;
     finalizedPlaytestGameIdRef.current = null;
     surveyPlaytestGameIdRef.current = null;
+    // Upload from the start: whoever closes the tab before the first End Turn is a tester too
+    syncPlaytestAndRefresh(ptGameId);
+    setUploadToast(null);
     setShowPostGameSurvey(false);
     setShowEndTurnNudge(false);
     setNudgeHighlightActive(false);
@@ -1728,6 +1731,7 @@ export default function App() {
     tutorialEnabled,
     isFirstGame,
     triggerMatchBanner,
+    syncPlaytestAndRefresh,
   ]);
 
   const handleStartFromStartScreen = useCallback(() => {
@@ -1841,6 +1845,7 @@ export default function App() {
     turnActionsRef.current = createEmptyPlayerTurnActions();
     turnPlayerBacteriaRef.current = createEmptyBacteriaEvents();
     startPlaytestTutorialStep(ptGameId, `dish_${FIRST_DISH_STEPS[0].id}`);
+    syncPlaytestAndRefresh(ptGameId);
     dishBaseRef.current = state;
     setTutorial({ ...createInitialTutorialState(), skipped: true });
     setGameState(state);
@@ -1852,6 +1857,7 @@ export default function App() {
     cancelRivalPlayback,
     clearMatchBannerTimer,
     clearTurnReport,
+    syncPlaytestAndRefresh,
   ]);
 
   startDishRef.current = handleStartDish;
@@ -1894,12 +1900,13 @@ export default function App() {
     const entered = nextStep.enter ? nextStep.enter(gameState) : gameState;
     dishBaseRef.current = entered;
     startPlaytestTutorialStep(ptId, `dish_${nextStep.id}`);
+    syncPlaytestAndRefresh(ptId);
     setSelectedKey(null);
     setSpreadYeastMode(false);
     if (step.id === 'evolve') setShowEvolve(false);
     if (entered !== gameState) setGameState(entered);
     setDishStep(dishStep + 1);
-  }, [dishStep, gameState, isRivalTurn]);
+  }, [dishStep, gameState, isRivalTurn, syncPlaytestAndRefresh]);
 
   // A brand-new tester goes from consent straight into the dish
   useEffect(() => {
