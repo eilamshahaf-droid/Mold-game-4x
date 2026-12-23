@@ -85,6 +85,23 @@ const MOLD_DEFAULT_PATH: Record<MoldId, TraitPath> = {
   cladosporium: 'chemistry',
 };
 
+/** On Hard only the molds of the conquest path hunt the Capital; the others play for land and Spores. */
+const HARD_NON_HUNTER_CAPITAL_DRIVE = 0.2;
+const HARD_NON_HUNTER_CLAIM_WEIGHT = 0.85;
+
+function isCapitalHunter(state: GameState): boolean {
+  return (
+    state.difficulty !== 'hard' ||
+    MOLD_DEFAULT_PATH[state.rival.mold] === 'fermentation'
+  );
+}
+
+function getCapitalDrive(state: GameState): number {
+  return isCapitalHunter(state)
+    ? getDifficultyDefinition(state.difficulty).aiCapitalDrive
+    : HARD_NON_HUNTER_CAPITAL_DRIVE;
+}
+
 interface ResourceWeights {
   sugar: number;
   moisture: number;
@@ -444,7 +461,7 @@ function evaluatePlayerHexValueForRival(
   }
 
   // Capital Siege bonus: conquering hexes adjacent to the player's Capital collapses its defense!
-  const capitalDrive = getDifficultyDefinition(state.difficulty).aiCapitalDrive;
+  const capitalDrive = getCapitalDrive(state);
   const distToPlayerCap = hexDistance(hex, state.playerCapitalCoord);
   if (distToPlayerCap === 1) {
     value += 28 * capitalDrive;
@@ -778,7 +795,7 @@ function buildBoardContext(state: GameState): BoardContext {
     nestAware: diffDef.aiNestAware,
     sporeFarm: diffDef.aiSporeFarm,
     brushBias: diffDef.aiBrushBias,
-    capitalDrive: diffDef.aiCapitalDrive,
+    capitalDrive: getCapitalDrive(state),
     buildBias: diffDef.aiBuildBias,
     isNearPlayer,
     isTouchingPlayer,
@@ -1048,7 +1065,8 @@ function generateConquestCandidates(
         isGameWinning: hex.isCapital,
         apply: (s) => conquerHexForColony(s, 'rival', key),
       });
-    } else {
+    } else if (!hex.isCapital || isCapitalHunter(state)) {
+      // Only a hunter saves up for the Capital; the others take it when they happen to afford it
       unaffordable.push({ score, sugarCost: cost });
     }
   }
@@ -2356,7 +2374,7 @@ export function planRivalTurnActions(
               cand.score *= 1.07;
               break;
             case 'claim':
-              cand.score *= 0.6;
+              cand.score *= isCapitalHunter(current) ? 0.6 : HARD_NON_HUNTER_CLAIM_WEIGHT;
               break;
             case 'build':
               cand.score *= 1.1;

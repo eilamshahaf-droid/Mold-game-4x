@@ -87,13 +87,13 @@ Win rate of scripted players, not people. Mixed maps, fresh seeds, n=150.
 | Player | Easy | Normal | Hard |
 |---|---|---|---|
 | Novice | 73% +-7 | 31% +-7 | - |
-| Casual | 95% +-3 | 69% +-7 | 35% +-8 |
+| Casual | 95% +-3 | 69% +-7 | 41% +-7 (n=200) |
 | Rush to the Capital | - | 15% +-6 | - |
 
 ## Open
 
 - Bread Slice is harder than the other two maps.
-- On Hard, 28% of conquests are the same hexes going back and forth.
+- On Hard each rival mold plays its own way: Penicillium and Neurospora hunt the Capital, the other four play for land and points. the casual player still loses its Capital in 42% of games; 19% of conquests are the same hexes going back and forth.
 - Never tested on a real phone, only in a phone-sized browser. Nobody has listened to the sounds.
 - Firebase upload is tested only against a local emulator (`tools/browser/test_upload.py`), not from the public link. The other browser tests block it on purpose.
 - The playtest has no public link yet. Publishing it waits for the owner.

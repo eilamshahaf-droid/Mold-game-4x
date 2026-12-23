@@ -896,7 +896,7 @@ export const CONFIG = {
       aiClaimRestChance: 0,
       aiMaxConquestsPerTurn: Number.POSITIVE_INFINITY,
       aiConquestEvery: 1,
-      aiRetakeRest: 0,
+      aiRetakeRest: 3,
       aiFirstConquestTurn: 1,
       aiCapitalDrive: 1,
       aiUsesPressure: true,
