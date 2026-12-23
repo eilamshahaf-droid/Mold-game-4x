@@ -12,6 +12,11 @@ const PREVIEW_SEEDS: Record<MoldId, number> = {
 };
 const cache = new Map<string, HTMLCanvasElement>();
 
+/** Forgets the baked patches after the browser dropped canvas contents. */
+export function resetMoldPreviews(): void {
+  cache.clear();
+}
+
 function getPatch(mold: MoldId, width: number, height: number): HTMLCanvasElement {
   const key = `${mold}:${width}x${height}`;
   const hit = cache.get(key);

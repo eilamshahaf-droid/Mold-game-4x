@@ -56,6 +56,7 @@ import {
 } from './drawMoldAndBacteria';
 
 import { resetMoldSprites } from './moldBody';
+import { StructureSprites } from './structureSprites';
 import { HexChange, MoldLayer, MoldScene, growthDirection } from './moldLayer';
 import {
   BoardFx,
@@ -65,6 +66,7 @@ import {
   drawDanger,
   drawLock,
   drawLostScars,
+  traceRoundRect,
 } from './boardFx';
 import {
   ConquestMarks,
@@ -513,6 +515,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   if (moldLayerRef.current === null) moldLayerRef.current = new MoldLayer();
   const moldRebuildRef = useRef(true);
   const pendingChangesRef = useRef<HexChange[]>([]);
+  const spritesRef = useRef<StructureSprites | null>(null);
+  if (spritesRef.current === null) spritesRef.current = new StructureSprites();
   const prevMoldMetaRef = useRef<string>('');
   /** key -> owner plus what is built there, everything a hex change can alter in the mat. */
   const prevHexStateRef = useRef<Map<string, { owner: ColonyId; built: string }>>(new Map());
@@ -591,6 +595,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   useEffect(() => {
     const sig = computeTerrainSignature(hexes);
     let cancelIdleBuild: (() => void) | null = null;
+    const tilesBefore = terrainTilesRef.current;
 
     if (sig !== terrainSigRef.current || !terrainTilesRef.current) {
       terrainSigRef.current = sig;
@@ -660,7 +665,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
 
     const bakedPlayerTraits = playerTraits.filter((t) => BAKED_TRAITS.has(t));
     const bakedRivalTraits = rivalTraits.filter((t) => BAKED_TRAITS.has(t));
-    const metaSig = `${sig}|${playerMold}|${rivalMold}|${bakedPlayerTraits.join(',')}|${bakedRivalTraits.join(',')}`;
+    const metaSig = `${playerMold}|${rivalMold}|${bakedPlayerTraits.join(',')}|${bakedRivalTraits.join(',')}`;
     const scars = scarsRef.current;
     const fx = fxRef.current!;
 
@@ -675,7 +680,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       fx.clear();
     }
 
-    if (isFreshMap || metaSig !== prevMoldMetaRef.current) {
+    const isNewGround = terrainTilesRef.current !== tilesBefore;
+    if (isFreshMap || isNewGround || metaSig !== prevMoldMetaRef.current) {
       moldRebuildRef.current = true;
       pendingChangesRef.current = [];
     }
@@ -1040,8 +1046,13 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
 
       viewportRef.current = { width, height, dpr };
-      canvas.width = Math.round(width * dpr);
-      canvas.height = Math.round(height * dpr);
+      const pxWidth = Math.round(width * dpr);
+      const pxHeight = Math.round(height * dpr);
+      const resized = canvas.width !== pxWidth || canvas.height !== pxHeight;
+      if (resized) {
+        canvas.width = pxWidth;
+        canvas.height = pxHeight;
+      }
       if (
         !vignetteCanvasRef.current ||
         vignetteCanvasRef.current.width <= 0 ||
@@ -1071,6 +1082,13 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         cam.baseScale = newBaseScale;
         cam.scale = newBaseScale * relativeZoom;
         clampCamera(cam);
+        if (resized) {
+          // Resizing empties the canvas and the browser paints right after this: draw now, or
+          // every step of a rotation or of a hiding address bar flashes black
+          cancelScheduled();
+          render(performance.now());
+          return;
+        }
       }
       scheduleImmediateFrame();
     };
@@ -1099,8 +1117,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       scheduleImmediateFrame();
     };
 
-    const handleContextLost = (e: Event) => {
-      e.preventDefault();
+    const handleContextLost = () => {
+      // No preventDefault here: on a 2D canvas (unlike WebGL) it means "do not restore"
       cancelScheduled();
     };
 
@@ -1110,6 +1128,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       terrainStrategicCanvasRef.current = null;
       terrainSigRef.current = '';
       resetMoldSprites();
+      spritesRef.current?.clear();
       moldLayerRef.current?.release();
       moldRebuildRef.current = true;
       pendingChangesRef.current = [];
@@ -1458,6 +1477,15 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         if (hex.owner !== null) colonyHexList.push(hex);
       }
 
+      const sprites = spritesRef.current!;
+      sprites.begin(
+        cam.scale * dpr,
+        (width / 2 - cam.x * cam.scale) * dpr,
+        (height / 2 - cam.y * cam.scale) * dpr,
+        now
+      );
+      const lookSig = `${disableAmbient}|${isStrategicView}`;
+
       // Pass 4: 3D District structures for both colonies
       for (const hex of colonyHexList) {
         if (!hex.district || hex.owner === null) continue;
@@ -1465,18 +1493,28 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         if (pos.x < minX || pos.x > maxX || pos.y < minY || pos.y > maxY) continue;
         const ownerMold =
           hex.owner === 'player' ? currentPlayerMold : currentRivalMold;
-        drawDistrictStructure(
+        const { district, owner } = hex;
+        sprites.draw(
           ctx,
-          hex.district,
+          hex.key,
+          `${district}|${owner}|${ownerMold}|${lookSig}`,
           pos.x,
           pos.y,
-          size,
-          hex.owner,
-          ownerMold,
-          hex,
-          now,
-          disableAmbient,
-          isStrategicView
+          disableAmbient || isStrategicView ? 0 : 200,
+          (c) =>
+            drawDistrictStructure(
+              c,
+              district,
+              pos.x,
+              pos.y,
+              size,
+              owner,
+              ownerMold,
+              hex,
+              now,
+              disableAmbient,
+              isStrategicView
+            )
         );
       }
 
@@ -1500,16 +1538,26 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
             playerCapital.owner === 'player'
               ? currentPlayerMold
               : currentRivalMold;
-          drawCapitalDome(
+          const { owner } = playerCapital;
+          sprites.draw(
             ctx,
+            'playerCapital',
+            `${playerCapital.key}|${owner}|${capMold}|${lookSig}`,
             capPos.x,
             capPos.y,
-            size,
-            now,
-            disableAmbient,
-            playerCapital.owner,
-            capMold,
-            isStrategicView
+            disableAmbient || isStrategicView ? 0 : 150,
+            (c) =>
+              drawCapitalDome(
+                c,
+                capPos.x,
+                capPos.y,
+                size,
+                now,
+                disableAmbient,
+                owner,
+                capMold,
+                isStrategicView
+              )
           );
         }
       }
@@ -1533,16 +1581,26 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
             rivalCapital.owner === 'player'
               ? currentPlayerMold
               : currentRivalMold;
-          drawCapitalDome(
+          const { owner } = rivalCapital;
+          sprites.draw(
             ctx,
+            'rivalCapital',
+            `${rivalCapital.key}|${owner}|${capMold}|${lookSig}`,
             rCapPos.x,
             rCapPos.y,
-            size,
-            now,
-            disableAmbient,
-            rivalCapital.owner,
-            capMold,
-            isStrategicView
+            disableAmbient || isStrategicView ? 0 : 150,
+            (c) =>
+              drawCapitalDome(
+                c,
+                rCapPos.x,
+                rCapPos.y,
+                size,
+                now,
+                disableAmbient,
+                owner,
+                capMold,
+                isStrategicView
+              )
           );
         }
       }
@@ -1587,8 +1645,17 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         nestKeySet.add(nest.key);
         const pos = axialToPixel(nest.q, nest.r, size);
         if (pos.x < minX || pos.x > maxX || pos.y < minY || pos.y > maxY) continue;
-        drawSlimeNest(ctx, nest, pos.x, pos.y, size, now, disableAmbient);
+        sprites.draw(
+          ctx,
+          nest.id,
+          `${nest.key}|${nest.hp}|${nest.maxHp}|${nest.awake}|${lookSig}`,
+          pos.x,
+          pos.y,
+          disableAmbient ? 0 : nest.awake ? 60 : 200,
+          (c) => drawSlimeNest(c, nest, pos.x, pos.y, size, now, disableAmbient)
+        );
       }
+      sprites.end();
 
       // Pass 5b: Crawling glossy yellow-green Swarms (with 300ms move animation)
       const activeMoves = moveAnimsRef.current;
@@ -2060,7 +2127,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
             ctx.strokeStyle = pathColor;
             ctx.lineWidth = Math.max(1.2, 1.6 / cam.scale);
             ctx.beginPath();
-            ctx.roundRect(cx - w / 2, cy - h / 2, w, h, h * 0.4);
+            traceRoundRect(ctx, cx - w / 2, cy - h / 2, w, h, h * 0.4);
             ctx.fill();
             ctx.stroke();
             ctx.fillStyle = '#ecfdf5';
@@ -2281,12 +2348,11 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         evolutionPulsesRef.current.length > 0 ||
         alertPulseAnimRef.current !== null ||
         happyBurstAnimRef.current !== null ||
-        (currentTutHighlights !== undefined && currentTutHighlights.size > 0) ||
         pointersRef.current.size > 0;
 
       if (hasActiveTimedAnim) {
         scheduleImmediateFrame();
-      } else if (!currentIsGameOver && !disableAmbient) {
+      } else if (!sprites.sharp || (!currentIsGameOver && !disableAmbient)) {
         scheduleAmbientFrame();
       }
       } catch {
@@ -2319,6 +2385,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       moldLayerRef.current?.release();
       moldRebuildRef.current = true;
+      spritesRef.current?.clear();
       releaseCanvas(vignetteCanvasRef.current);
       vignetteCanvasRef.current = null;
     };

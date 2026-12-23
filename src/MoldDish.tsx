@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { drawMoldPatchPreview } from './drawMoldAndBacteria';
+import { resetMoldPreviews } from './moldPreview';
 import type { MoldId } from './rules';
 
 export const MoldPatchCanvas: React.FC<{
@@ -86,15 +87,22 @@ export const MoldPatchCanvas: React.FC<{
       }
     };
 
+    const handleRestored = () => {
+      resetMoldPreviews();
+      scheduleNow();
+    };
+
     resize();
     const ro = new ResizeObserver(resize);
     ro.observe(canvas);
+    canvas.addEventListener('contextrestored', handleRestored);
     document.addEventListener('visibilitychange', handleVisibility);
 
     return () => {
       isDestroyed = true;
       cancelScheduled();
       ro.disconnect();
+      canvas.removeEventListener('contextrestored', handleRestored);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [mold, isSelected, reduceEffects]);

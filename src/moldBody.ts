@@ -439,7 +439,8 @@ function softSprite(color: string): HTMLCanvasElement {
   const c = document.createElement('canvas');
   c.width = 48;
   c.height = 48;
-  const g = c.getContext('2d');
+  // On the CPU like the bake that stamps it, so no stamp has to be read back from the GPU
+  const g = c.getContext('2d', { willReadFrequently: true });
   if (g) {
     // A tinted disc whose alpha falls off smoothly; built from the solid colour + a mask
     g.fillStyle = color;
@@ -931,7 +932,7 @@ function getDrift(): HTMLCanvasElement {
   const c = document.createElement('canvas');
   c.width = px;
   c.height = px;
-  const g = c.getContext('2d');
+  const g = c.getContext('2d', { willReadFrequently: true });
   if (g) {
     g.scale(px / (DRIFT_HALF * 2), px / (DRIFT_HALF * 2));
     g.translate(DRIFT_HALF, DRIFT_HALF);

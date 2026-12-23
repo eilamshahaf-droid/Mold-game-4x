@@ -35,6 +35,35 @@ export function releaseCanvas(canvas: HTMLCanvasElement | null | undefined): voi
   }
 }
 
+/**
+ * Paints a big still picture on a CPU canvas, then copies it to a normal one. These pictures are
+ * thousands of tiny shapes, many under a clip: a GPU canvas redraws the whole clip shape for every
+ * one of them, and the board waits for all that before it shows.
+ */
+export function bakeCanvas(
+  width: number,
+  height: number,
+  paint: (ctx: CanvasRenderingContext2D) => void
+): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const out = canvas.getContext('2d');
+  if (!out) return canvas;
+  const work = document.createElement('canvas');
+  work.width = width;
+  work.height = height;
+  const ctx = work.getContext('2d', { willReadFrequently: true });
+  if (ctx) {
+    paint(ctx);
+    out.drawImage(work, 0, 0);
+    releaseCanvas(work);
+  } else {
+    paint(out);
+  }
+  return canvas;
+}
+
 // Unit pointy-top hex corners (angles -30, 30, 90, 150, 210, 270 deg)
 export const UNIT_CORNERS: ReadonlyArray<{ x: number; y: number }> = Array.from(
   { length: 6 },
@@ -106,8 +135,12 @@ function hashCoordPairSeed(
 
 export function computeTerrainSignature(hexes: Map<string, HexTile>): string {
   let acc = hexes.size.toString();
+  let onBread = true;
+  for (const hex of hexes.values()) if (hex.terrain === 'counter') onBread = false;
   for (const hex of hexes.values()) {
-    acc += `|${hex.key}:${hex.terrain}:${hex.etchedFromCrust ? 'E' : ''}:${Math.round(hex.shade * 1000)}`;
+    // Only a Morsel lying on bread is painted differently once it was eaten
+    const mark = hex.etchedFromCrust ? 'E' : onBread && hex.morselEaten ? 'M' : '';
+    acc += `|${hex.key}:${hex.terrain}:${mark}:${Math.round(hex.shade * 1000)}`;
   }
   return acc;
 }
@@ -1721,10 +1754,59 @@ export function getCachedTerrainCanvas(
   if (terrainCanvasCache.size > MAX_TERRAIN_CACHE_ENTRIES) {
     const oldestKey = terrainCanvasCache.keys().next().value;
     if (oldestKey !== undefined) {
+      // Phones count a forgotten canvas against the page's memory until it is collected
+      releaseCanvas(terrainCanvasCache.get(oldestKey));
       terrainCanvasCache.delete(oldestKey);
     }
   }
   return built;
+}
+
+/** World distance around an etched crust or an eaten Morsel where the ground can look different. */
+const REPAINT_REACH = CONFIG.hexSize * 2.4;
+const MAX_REPAINTED_HEXES = 4;
+
+/** Hexes that differ between two terrain signatures, or null when it is simply another map. */
+function changedGround(before: string, after: string): string[] | null {
+  const a = before.split('|');
+  const b = after.split('|');
+  if (a.length !== b.length) return null;
+  const keys: string[] = [];
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] === b[i]) continue;
+    const key = b[i].split(':')[0];
+    if (key !== a[i].split(':')[0] || keys.length === MAX_REPAINTED_HEXES) return null;
+    keys.push(key);
+  }
+  return keys;
+}
+
+function repaintGround(
+  tiles: readonly TerrainTile[],
+  hexes: Map<string, HexTile>,
+  keys: readonly string[]
+): void {
+  for (const key of keys) {
+    const hex = hexes.get(key);
+    if (!hex) continue;
+    const p = axialToPixel(hex.q, hex.r, CONFIG.hexSize);
+    for (const { canvas, padMinX, padMinY, pixelScale: s } of tiles) {
+      const x = Math.max(0, Math.floor((p.x - REPAINT_REACH - padMinX) * s));
+      const y = Math.max(0, Math.floor((p.y - REPAINT_REACH - padMinY) * s));
+      const w = Math.min(canvas.width, Math.ceil((p.x + REPAINT_REACH - padMinX) * s)) - x;
+      const h = Math.min(canvas.height, Math.ceil((p.y + REPAINT_REACH - padMinY) * s)) - y;
+      const ctx = canvas.getContext('2d');
+      if (w <= 0 || h <= 0 || !ctx) continue;
+      const minX = padMinX + x / s;
+      const minY = padMinY + y / s;
+      const patch = bakeCanvas(w, h, (c) =>
+        renderTerrainIntoContext(c, hexes, false, s, minX, minY, minX + w / s, minY + h / s)
+      );
+      ctx.clearRect(x, y, w, h);
+      ctx.drawImage(patch, x, y);
+      releaseCanvas(patch);
+    }
+  }
 }
 
 /**
@@ -1750,11 +1832,24 @@ export function getCachedTerrainTiles(
     terrainTilesCache.delete(cacheKey);
   }
 
+  // The same map with one crust etched or one Morsel eaten: repaint that spot, not the whole map
+  const [latestKey, latest] = [...terrainTilesCache].pop() ?? [];
+  if (latestKey && latest?.every((t) => t.canvas.width > 0)) {
+    const changed = changedGround(latestKey, cacheKey);
+    if (changed) {
+      repaintGround(latest, hexes, changed);
+      terrainTilesCache.delete(latestKey);
+      terrainTilesCache.set(cacheKey, latest);
+      return latest;
+    }
+  }
+
   const built = renderStaticTerrainTiles(hexes);
   terrainTilesCache.set(cacheKey, built);
   if (terrainTilesCache.size > MAX_TERRAIN_CACHE_ENTRIES) {
     const oldestKey = terrainTilesCache.keys().next().value;
     if (oldestKey !== undefined) {
+      for (const t of terrainTilesCache.get(oldestKey)!) releaseCanvas(t.canvas);
       terrainTilesCache.delete(oldestKey);
     }
   }
@@ -2126,11 +2221,7 @@ export function renderStaticTerrainTiles(
     const padMaxX = padMinX + canvasW / pixelScale;
     const padMaxY = padMinY + canvasH / pixelScale;
 
-    const canvas = document.createElement('canvas');
-    canvas.width = canvasW;
-    canvas.height = canvasH;
-    const ctx = canvas.getContext('2d');
-    if (ctx) {
+    const canvas = bakeCanvas(canvasW, canvasH, (ctx) =>
       renderTerrainIntoContext(
         ctx,
         hexes,
@@ -2140,8 +2231,8 @@ export function renderStaticTerrainTiles(
         padMinY,
         padMaxX,
         padMaxY
-      );
-    }
+      )
+    );
 
     tiles.push({
       canvas,
@@ -2170,23 +2261,18 @@ export function renderStaticTerrainCanvas(
   const lowDetail = options.lowDetail ?? false;
   const pixelScale = lowDetail ? STRATEGIC_TERRAIN_PIXEL_SCALE : TERRAIN_PIXEL_SCALE;
   const canvasSize = lowDetail ? STRATEGIC_TERRAIN_CANVAS_SIZE : TERRAIN_CANVAS_SIZE;
-  const canvas = document.createElement('canvas');
-  canvas.width = canvasSize;
-  canvas.height = canvasSize;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return canvas;
-
-  renderTerrainIntoContext(
-    ctx,
-    hexes,
-    lowDetail,
-    pixelScale,
-    -TERRAIN_WORLD_HALF,
-    -TERRAIN_WORLD_HALF,
-    TERRAIN_WORLD_HALF,
-    TERRAIN_WORLD_HALF
+  return bakeCanvas(canvasSize, canvasSize, (ctx) =>
+    renderTerrainIntoContext(
+      ctx,
+      hexes,
+      lowDetail,
+      pixelScale,
+      -TERRAIN_WORLD_HALF,
+      -TERRAIN_WORLD_HALF,
+      TERRAIN_WORLD_HALF,
+      TERRAIN_WORLD_HALF
+    )
   );
-  return canvas;
 }
 
 /**

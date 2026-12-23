@@ -11,6 +11,7 @@ import {
   TERRAIN_PIXEL_SCALE,
   TERRAIN_WORLD_HALF,
   axialToPixel,
+  bakeCanvas,
   createFeatureRng,
   hashHexSeed,
   releaseCanvas,
@@ -117,21 +118,17 @@ export class MoldLayer {
 
   rebuild(scene: MoldScene): void {
     this.dropPatches();
-    if (!this.usable) this.canvas = makeCanvas(TERRAIN_CANVAS_SIZE, TERRAIN_CANVAS_SIZE);
-    const ctx = this.canvas!.getContext('2d');
-    if (!ctx) return;
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, TERRAIN_CANVAS_SIZE, TERRAIN_CANVAS_SIZE);
-    ctx.save();
-    ctx.scale(TERRAIN_PIXEL_SCALE, TERRAIN_PIXEL_SCALE);
-    ctx.translate(TERRAIN_WORLD_HALF, TERRAIN_WORLD_HALF);
-    bakeRect(ctx, scene, {
-      minX: -TERRAIN_WORLD_HALF,
-      minY: -TERRAIN_WORLD_HALF,
-      maxX: TERRAIN_WORLD_HALF,
-      maxY: TERRAIN_WORLD_HALF,
+    releaseCanvas(this.canvas);
+    this.canvas = bakeCanvas(TERRAIN_CANVAS_SIZE, TERRAIN_CANVAS_SIZE, (ctx) => {
+      ctx.scale(TERRAIN_PIXEL_SCALE, TERRAIN_PIXEL_SCALE);
+      ctx.translate(TERRAIN_WORLD_HALF, TERRAIN_WORLD_HALF);
+      bakeRect(ctx, scene, {
+        minX: -TERRAIN_WORLD_HALF,
+        minY: -TERRAIN_WORLD_HALF,
+        maxX: TERRAIN_WORLD_HALF,
+        maxY: TERRAIN_WORLD_HALF,
+      });
     });
-    ctx.restore();
     this.cordSig = this.cordSignature(scene);
     this.refreshHalo();
   }
@@ -235,17 +232,16 @@ export class MoldLayer {
     const main = this.canvas!.getContext('2d');
     if (!main) return;
 
-    const after = makeCanvas(w, h);
-    const ctx = after.getContext('2d');
-    if (!ctx) return;
-    ctx.translate(-px, -py);
-    ctx.scale(s, s);
-    ctx.translate(half, half);
-    bakeRect(ctx, scene, {
-      minX: px / s - half,
-      minY: py / s - half,
-      maxX: (px + w) / s - half,
-      maxY: (py + h) / s - half,
+    const after = bakeCanvas(w, h, (ctx) => {
+      ctx.translate(-px, -py);
+      ctx.scale(s, s);
+      ctx.translate(half, half);
+      bakeRect(ctx, scene, {
+        minX: px / s - half,
+        minY: py / s - half,
+        maxX: (px + w) / s - half,
+        maxY: (py + h) / s - half,
+      });
     });
 
     if (!animate) {
