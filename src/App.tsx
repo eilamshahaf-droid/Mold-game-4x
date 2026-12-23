@@ -1214,6 +1214,9 @@ export default function App() {
         markPlaytestSurveyCompleted();
       }
       if (response.endedBy === 'end_test') {
+        // Also after a reload, when the tutorial they left is no longer on screen: never start it again
+        markTutorialCompletedOnce();
+        setIsFirstGame(false);
         setReturnToMenuAfterSurvey(true);
       }
     },
@@ -1858,6 +1861,7 @@ export default function App() {
     setSelectedKey(null);
     setHoveredHexInfo(null);
     setLogHistory([]);
+    setUploadToast(null);
     const state = createFirstDishState();
     // Logged as a tutorial record of its own, so it never mixes with full games
     const ptGameId = startPlaytestGame(state, true, true);
@@ -1950,6 +1954,12 @@ export default function App() {
     setDishStep(dishStep + 1);
   }, [dishStep, gameState, isRivalTurn, syncPlaytestAndRefresh]);
 
+  // Won counts as done, also for whoever reloads on the end card instead of pressing its button
+  const dishOver = dishStep !== null && gameState.isGameOver;
+  useEffect(() => {
+    if (dishOver) markTutorialCompletedOnce();
+  }, [dishOver]);
+
   // A brand-new tester goes from consent straight into the dish
   useEffect(() => {
     if (!CONFIG.playtestMinimal || !playtestConsented || !isFirstGame) return;
@@ -1995,6 +2005,7 @@ export default function App() {
         setShowEvolve(false);
       setShowSaves(false);
       setShowFeedback(false);
+      setUploadToast(null);
       lastRecordedLogKeyRef.current = '';
       rivalCloseToDomAlertedRef.current = isRivalCloseToDomination(loaded);
       activeGameLogIdRef.current = null;
@@ -3642,13 +3653,13 @@ export default function App() {
 
   // Music: the electrodes sit in the player's colony, so the board plays it
   useEffect(() => {
-    if (screen === 'start') setMusicPulse(getSetupPulse(selectedPlayerMold));
-    else if (gameState.isGameOver) setMusicPulse(null);
+    if (isAdminRoute || (screen !== 'start' && gameState.isGameOver)) setMusicPulse(null);
+    else if (screen === 'start') setMusicPulse(getSetupPulse(selectedPlayerMold));
     else {
       const landToWin = habitableControl.totalHabitable * currentMapDominationFraction;
       setMusicPulse(getColonyPulse(gameState, habitableControl.playerHabitable / Math.max(1, landToWin)));
     }
-  }, [screen, selectedPlayerMold, gameState, habitableControl, currentMapDominationFraction]);
+  }, [isAdminRoute, screen, selectedPlayerMold, gameState, habitableControl, currentMapDominationFraction]);
 
   // Contextual tutorial tips (never during First Dish)
   useEffect(() => {

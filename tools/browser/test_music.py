@@ -28,7 +28,14 @@ try:
     page.get_by_role('button', name='START', exact=True).click(); p.wait(4500)
     assert grew(9000) > 0, 'no music in the match'
     hide(True); assert state() == 'suspended' and grew(3000) == 0, 'music went on in the background'
+    # Stands in for a rival that finishes its turn while the phone is in a pocket. Not a tap: a tap may wake the audio
+    a = notes(); page.get_by_role('button', name=re.compile('^END TURN')).first.evaluate('b => b.click()'); p.wait(2500)
+    assert state() == 'suspended' and notes() == a, 'a move woke the audio in the background'
     hide(False); assert state() == 'running', 'audio did not come back'
+    # A phone call: the audio stops and will not resume. Moves must not pile up and burst out together after it
+    page.evaluate("() => { window.resume0 = ac.resume; ac.resume = () => Promise.resolve(); return ac.suspend(); }")
+    a = notes(); p.end_turn(2500); p.end_turn(2500); assert notes() == a, 'moves piled up during a phone call'
+    page.evaluate("() => { ac.resume = window.resume0; return ac.resume(); }"); assert grew(9000) > 0, 'no music after the call'
     page.get_by_role('button', name='Menu', exact=True).click(); p.wait(500); p.shot('music_menu')
     row = lambda n: page.get_by_role('switch', name=n)
     row('Music').click(); p.wait(600); assert grew() == 0, 'Music: off still plays'

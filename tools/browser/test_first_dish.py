@@ -40,6 +40,8 @@ try:
         if won(): break
         p.end_turn(1500)
     p.wait(600); step('won'); assert won(), 'the tutorial was not won in 14 turns'
+    # Whoever reloads on this card instead of pressing its button must not get the tutorial again
+    assert p.page.evaluate("localStorage.getItem('mold_city_tutorial_completed_v1')") == '1'
     p.button('Play a full game', 900); step('setup')
     assert not p.errors, p.errors
     print(f'PASS  won on free turn {turn + 1}. Screenshots: {SHOTS}')

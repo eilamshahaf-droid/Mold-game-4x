@@ -116,7 +116,8 @@ function tick(): void {
 }
 
 export function playSound(name: Stimulus): void {
-  if (!soundOn) return;
+  // The rival may finish its turn while the phone is in a pocket: that must not wake the music
+  if (!soundOn || document.hidden) return;
   const pattern = HAPTICS[name];
   if (pattern !== undefined) {
     try {
@@ -127,6 +128,8 @@ export function playSound(name: Stimulus): void {
   }
   unlockSound();
   if (!live) return;
+  // During a phone call the clock stands still: notes queued now would all burst out together after it
+  if (live.ac.state !== 'running' && live.ac.currentTime > 0) return;
   const now = performance.now();
   if (now - (lastPlayed.get(name) ?? -1000) < 50) return;
   lastPlayed.set(name, now);
