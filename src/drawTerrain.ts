@@ -135,8 +135,12 @@ function hashCoordPairSeed(
 
 export function computeTerrainSignature(hexes: Map<string, HexTile>): string {
   let acc = hexes.size.toString();
+  let onBread = true;
+  for (const hex of hexes.values()) if (hex.terrain === 'counter') onBread = false;
   for (const hex of hexes.values()) {
-    acc += `|${hex.key}:${hex.terrain}:${hex.etchedFromCrust ? 'E' : ''}:${Math.round(hex.shade * 1000)}`;
+    // Only a Morsel lying on bread is painted differently once it was eaten
+    const mark = hex.etchedFromCrust ? 'E' : onBread && hex.morselEaten ? 'M' : '';
+    acc += `|${hex.key}:${hex.terrain}:${mark}:${Math.round(hex.shade * 1000)}`;
   }
   return acc;
 }
@@ -1756,6 +1760,53 @@ export function getCachedTerrainCanvas(
   return built;
 }
 
+/** World distance around an etched crust or an eaten Morsel where the ground can look different. */
+const REPAINT_REACH = CONFIG.hexSize * 2.4;
+const MAX_REPAINTED_HEXES = 4;
+
+/** Hexes that differ between two terrain signatures, or null when it is simply another map. */
+function changedGround(before: string, after: string): string[] | null {
+  const a = before.split('|');
+  const b = after.split('|');
+  if (a.length !== b.length) return null;
+  const keys: string[] = [];
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] === b[i]) continue;
+    const key = b[i].split(':')[0];
+    if (key !== a[i].split(':')[0] || keys.length === MAX_REPAINTED_HEXES) return null;
+    keys.push(key);
+  }
+  return keys;
+}
+
+function repaintGround(
+  tiles: readonly TerrainTile[],
+  hexes: Map<string, HexTile>,
+  keys: readonly string[]
+): void {
+  for (const key of keys) {
+    const hex = hexes.get(key);
+    if (!hex) continue;
+    const p = axialToPixel(hex.q, hex.r, CONFIG.hexSize);
+    for (const { canvas, padMinX, padMinY, pixelScale: s } of tiles) {
+      const x = Math.max(0, Math.floor((p.x - REPAINT_REACH - padMinX) * s));
+      const y = Math.max(0, Math.floor((p.y - REPAINT_REACH - padMinY) * s));
+      const w = Math.min(canvas.width, Math.ceil((p.x + REPAINT_REACH - padMinX) * s)) - x;
+      const h = Math.min(canvas.height, Math.ceil((p.y + REPAINT_REACH - padMinY) * s)) - y;
+      const ctx = canvas.getContext('2d');
+      if (w <= 0 || h <= 0 || !ctx) continue;
+      const minX = padMinX + x / s;
+      const minY = padMinY + y / s;
+      const patch = bakeCanvas(w, h, (c) =>
+        renderTerrainIntoContext(c, hexes, false, s, minX, minY, minX + w / s, minY + h / s)
+      );
+      ctx.clearRect(x, y, w, h);
+      ctx.drawImage(patch, x, y);
+      releaseCanvas(patch);
+    }
+  }
+}
+
 /**
  * Returns a 2x2 grid of sub-1024px full-detail terrain tiles so mobile & desktop GPUs
  * never exceed texture/clip-mask limits or drop close-up blits when zoomed in.
@@ -1777,6 +1828,18 @@ export function getCachedTerrainTiles(
   if (existing) {
     for (const t of existing) releaseCanvas(t.canvas);
     terrainTilesCache.delete(cacheKey);
+  }
+
+  // The same map with one crust etched or one Morsel eaten: repaint that spot, not the whole map
+  const [latestKey, latest] = [...terrainTilesCache].pop() ?? [];
+  if (latestKey && latest?.every((t) => t.canvas.width > 0)) {
+    const changed = changedGround(latestKey, cacheKey);
+    if (changed) {
+      repaintGround(latest, hexes, changed);
+      terrainTilesCache.delete(latestKey);
+      terrainTilesCache.set(cacheKey, latest);
+      return latest;
+    }
   }
 
   const built = renderStaticTerrainTiles(hexes);

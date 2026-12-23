@@ -592,6 +592,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   useEffect(() => {
     const sig = computeTerrainSignature(hexes);
     let cancelIdleBuild: (() => void) | null = null;
+    const tilesBefore = terrainTilesRef.current;
 
     if (sig !== terrainSigRef.current || !terrainTilesRef.current) {
       terrainSigRef.current = sig;
@@ -661,7 +662,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
 
     const bakedPlayerTraits = playerTraits.filter((t) => BAKED_TRAITS.has(t));
     const bakedRivalTraits = rivalTraits.filter((t) => BAKED_TRAITS.has(t));
-    const metaSig = `${sig}|${playerMold}|${rivalMold}|${bakedPlayerTraits.join(',')}|${bakedRivalTraits.join(',')}`;
+    const metaSig = `${playerMold}|${rivalMold}|${bakedPlayerTraits.join(',')}|${bakedRivalTraits.join(',')}`;
     const scars = scarsRef.current;
     const fx = fxRef.current!;
 
@@ -676,7 +677,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       fx.clear();
     }
 
-    if (isFreshMap || metaSig !== prevMoldMetaRef.current) {
+    const isNewGround = terrainTilesRef.current !== tilesBefore;
+    if (isFreshMap || isNewGround || metaSig !== prevMoldMetaRef.current) {
       moldRebuildRef.current = true;
       pendingChangesRef.current = [];
     }
