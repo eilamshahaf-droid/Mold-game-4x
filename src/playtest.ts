@@ -2405,26 +2405,43 @@ export function serializePlaytestPayloadJson(
 }
 
 const activeSyncPromises = new Map<string, Promise<boolean>>();
+const queuedSyncPromises = new Map<string, Promise<boolean>>();
 let lastPlaytestSyncError: string | null = null;
 
 export function getLastPlaytestSyncError(): string | null {
   return lastPlaytestSyncError;
 }
 
-export async function syncPlaytestGameToFirestore(
+/**
+ * Resolves true once the game as it is now has reached the database, false if it was refused.
+ * With no connection it stays pending: Firestore sends the write when the phone is back online.
+ */
+export function syncPlaytestGameToFirestore(
   gameId: string | null
 ): Promise<boolean> {
-  if (!gameId || !hasPlaytestConsent()) return false;
+  if (!gameId || !hasPlaytestConsent()) return Promise.resolve(false);
 
-  const existing = activeSyncPromises.get(gameId);
-  if (existing) {
-    await existing;
+  const active = activeSyncPromises.get(gameId);
+  if (!active) return uploadPlaytestGame(gameId);
+  // Each upload carries the whole record, so one more after this one covers every change made meanwhile
+  let queued = queuedSyncPromises.get(gameId);
+  if (!queued) {
+    const next = () => {
+      queuedSyncPromises.delete(gameId);
+      return uploadPlaytestGame(gameId);
+    };
+    queued = active.then(next, next);
+    queuedSyncPromises.set(gameId, queued);
   }
+  return queued;
+}
 
+function uploadPlaytestGame(gameId: string): Promise<boolean> {
   const run = async (): Promise<boolean> => {
     const games = loadStoredGames();
     const wrapper = games.find((g) => g.gameId === gameId);
     if (!wrapper) return false;
+    if (wrapper.syncedRevision >= wrapper.localRevision) return true;
 
     const targetRevision = wrapper.localRevision;
     const { record, writeKey } = wrapper;
@@ -2484,15 +2501,9 @@ export async function syncPlaytestGameToFirestore(
     }
   };
 
-  const promise = run();
+  const promise = run().finally(() => activeSyncPromises.delete(gameId));
   activeSyncPromises.set(gameId, promise);
-  try {
-    return await promise;
-  } finally {
-    if (activeSyncPromises.get(gameId) === promise) {
-      activeSyncPromises.delete(gameId);
-    }
-  }
+  return promise;
 }
 
 export async function retryPendingPlaytestSaves(): Promise<{
