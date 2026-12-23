@@ -43,7 +43,7 @@ import type {
 import {
   collection,
   doc,
-  getDocs,
+  getDocsFromServer,
   serverTimestamp,
   setDoc,
 } from 'firebase/firestore';
@@ -2642,7 +2642,8 @@ export async function fetchAllPlaytestGamesForAdmin(): Promise<
   }
   const path = PLAYTEST_COLLECTION;
   try {
-    const snap = await getDocs(collection(db, path));
+    // Not getDocs: with no connection that answers "0 games" from an empty cache
+    const snap = await getDocsFromServer(collection(db, path));
     const results: AdminExportDocument[] = [];
     snap.forEach((docSnap) => {
       const raw = docSnap.data() as Record<string, unknown>;
@@ -2703,6 +2704,8 @@ export function triggerAdminExportDownload(
 
 const SURVEY_CSV_COLUMNS = [
   'testerCode',
+  'record',
+  'survey',
   'gameId',
   'buildVersion',
   'playerMold',
@@ -2714,6 +2717,11 @@ const SURVEY_CSV_COLUMNS = [
   'reason',
   'endTurn',
   'totalMinutes',
+  'hexesPlayer',
+  'hexesRival',
+  'lastTutorialStep',
+  'startedAt',
+  'lastActiveAt',
   'endedBy',
   'answeredCount',
   'enjoy_1to7',
@@ -2748,13 +2756,18 @@ function csvCell(value: unknown): string {
   return `"${text.replace(/"/g, '""')}"`;
 }
 
-/** One CSV row per game that has a survey (v2 answers; v1 answers map where they can). */
+function describeSurvey(sv: PlaytestSurveyResponse | undefined): string {
+  if (!sv) return 'none';
+  if (sv.unfinishedAt !== undefined) return `stopped at question ${sv.unfinishedAt}`;
+  return sv.skipped ? 'skipped' : 'done';
+}
+
+/** One CSV row per record, with or without a survey (v2 answers; v1 answers map where they can). */
 export function buildSurveyCsv(docs: readonly AdminExportDocument[]): string {
   const rows: string[] = [SURVEY_CSV_COLUMNS.join(',')];
   for (const doc of docs) {
-    const rec = doc.data as Partial<PlaytestGameRecord> | null;
-    const sv = rec?.survey;
-    if (!rec || !sv) continue;
+    const rec = (doc.data ?? {}) as Partial<PlaytestGameRecord>;
+    const sv: Partial<PlaytestSurveyResponse> = rec.survey ?? {};
     const result =
       rec.winner === 'player'
         ? 'win'
@@ -2763,10 +2776,14 @@ export function buildSurveyCsv(docs: readonly AdminExportDocument[]): string {
           : rec.winner === 'draw'
             ? 'draw'
             : '';
+    // A tab that was killed leaves no closing facts: read them off the last recorded turn
+    const lastTurn = rec.turns?.[rec.turns.length - 1];
     const clarity = sv.clarity ?? {};
     const cells: unknown[] = [
-      rec.testerCode,
-      rec.gameId,
+      doc.testerCode,
+      rec.tutorialEnabled ? 'tutorial' : 'game',
+      describeSurvey(rec.survey),
+      doc.gameId,
       rec.buildVersion,
       rec.playerMold,
       rec.rivalMold,
@@ -2775,8 +2792,15 @@ export function buildSurveyCsv(docs: readonly AdminExportDocument[]): string {
       rec.status,
       result,
       rec.reason,
-      rec.endTurn,
-      rec.totalMinutes,
+      Math.max(rec.endTurn ?? 0, lastTurn?.turn ?? 0),
+      rec.finished
+        ? rec.totalMinutes
+        : computeTotalMinutes(rec.startedAt ?? '', rec.lastActiveAt ?? ''),
+      rec.finalHexes?.player ?? lastTurn?.player.hexes,
+      rec.finalHexes?.rival ?? lastTurn?.rival.hexes,
+      rec.tutorialSteps?.[rec.tutorialSteps.length - 1]?.stepId,
+      rec.startedAt,
+      rec.lastActiveAt,
       sv.endedBy,
       sv.answeredCount,
       sv.enjoy,
@@ -2809,10 +2833,9 @@ export function buildSurveyCsv(docs: readonly AdminExportDocument[]): string {
 
 export function triggerAdminSurveyCsvDownload(
   docs: readonly AdminExportDocument[]
-): number {
-  if (typeof document === 'undefined' || typeof Blob === 'undefined') return 0;
+): void {
+  if (typeof document === 'undefined' || typeof Blob === 'undefined') return;
   const csv = buildSurveyCsv(docs);
-  const rowCount = csv.split('\r\n').length - 1;
   const dateStr = new Date().toISOString().slice(0, 10);
   // BOM so Excel and Google Sheets read UTF-8 answers correctly
   const blob = new Blob(['\ufeff', csv], { type: 'text/csv;charset=utf-8' });
@@ -2824,5 +2847,4 @@ export function triggerAdminSurveyCsvDownload(
   a.click();
   document.body.removeChild(a);
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  return rowCount;
 }
