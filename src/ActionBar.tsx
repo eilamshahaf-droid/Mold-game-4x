@@ -73,8 +73,8 @@ export const ActionBar: React.FC<ActionBarProps> = (p) => {
           ref={p.yeastBtnRef}
           type="button"
           onClick={p.onYeast}
-          disabled={!yeastLocked && (p.isRivalTurn || (!p.yeastMode && !p.yeastEnabled))}
-          aria-disabled={yeastLocked || undefined}
+          disabled={!yeastLocked && p.isRivalTurn}
+          aria-disabled={yeastLocked || (!p.yeastMode && !p.yeastEnabled) || undefined}
           aria-pressed={p.yeastMode}
           aria-label={p.yeastMode ? 'Cancel' : `Yeast ${p.yeastCount}/${p.yeastMax}`}
           className={`${SIDE} w-[74px] ${
@@ -121,8 +121,8 @@ export const ActionBar: React.FC<ActionBarProps> = (p) => {
         <button
           type="button"
           onClick={p.onFerment}
-          disabled={!p.locked && (p.isRivalTurn || !p.canFerment)}
-          aria-disabled={p.locked || undefined}
+          disabled={!p.locked && p.isRivalTurn}
+          aria-disabled={p.locked || !p.canFerment || undefined}
           aria-label={`Ferment ${CONFIG.fermentSugarCost} Sugar into ${CONFIG.fermentSporeGain} Spores`}
           className={`${SIDE} w-[58px] ${off || !p.canFerment ? sideOff : ''}`}
           style={

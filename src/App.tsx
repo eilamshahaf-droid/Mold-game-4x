@@ -2878,6 +2878,20 @@ export default function App() {
     if (isRivalTurn || gameStateRef.current.isGameOver) return;
     if (!allowInDish('yeast')) return;
     notePlayerActivity();
+    const current = gameStateRef.current;
+    if (!spreadYeastMode && getSpreadableYeastHexKeys(current).size === 0) {
+      const max = getMaxYeastAlive(current.playerTraits);
+      flash(
+        current.playerYeastSpreadThisTurn >= CONFIG.yeastPerTurn
+          ? 'Yeast: one a turn'
+          : countColonyYeastCells(current.yeastCells, 'player') >= max
+            ? `All ${max} yeast are out`
+            : current.resources.sugar < CONFIG.yeastSpreadCost
+              ? `Yeast costs ${CONFIG.yeastSpreadCost} Sugar`
+              : 'No free border hex for yeast'
+      );
+      return;
+    }
     setSpreadYeastMode((prev) => {
       const next = !prev;
       if (next) {
@@ -2891,7 +2905,7 @@ export default function App() {
       }
       return next;
     });
-  }, [isRivalTurn, notePlayerActivity, triggerDishWrongTap]);
+  }, [isRivalTurn, spreadYeastMode, flash, notePlayerActivity, triggerDishWrongTap]);
 
   const handleSelectHex = useCallback(
     (key: string | null) => {
@@ -3134,7 +3148,14 @@ export default function App() {
     notePlayerActivity();
     const current = gameStateRef.current;
     const next = ferment(current);
-    if (next === current) return;
+    if (next === current) {
+      flash(
+        current.playerFermentedThisTurn
+          ? 'Once a turn'
+          : `Needs ${CONFIG.fermentSugarCost} Sugar`
+      );
+      return;
+    }
     const msSinceTurnStart = Math.max(
       0,
       Math.round(Date.now() - turnStartTimeRef.current)
@@ -3157,7 +3178,7 @@ export default function App() {
     });
     setGameState(next);
     playSound('evolve');
-  }, [isRivalTurn, recordPlayerAction, notePlayerActivity, triggerDishWrongTap]);
+  }, [isRivalTurn, recordPlayerAction, notePlayerActivity, triggerDishWrongTap, flash]);
 
   const executeEndTurn = useCallback(() => {
     const current = gameStateRef.current;
