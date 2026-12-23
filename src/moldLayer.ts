@@ -14,6 +14,7 @@ import {
   bakeCanvas,
   createFeatureRng,
   hashHexSeed,
+  paintOnCpu,
   releaseCanvas,
 } from './drawTerrain';
 import { LeechWound, WorldRect, cordEdges, paintColonies } from './moldBody';
@@ -232,7 +233,7 @@ export class MoldLayer {
     const main = this.canvas!.getContext('2d');
     if (!main) return;
 
-    const after = bakeCanvas(w, h, (ctx) => {
+    const after = paintOnCpu(w, h, (ctx) => {
       ctx.translate(-px, -py);
       ctx.scale(s, s);
       ctx.translate(half, half);

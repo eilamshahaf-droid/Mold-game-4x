@@ -36,10 +36,24 @@ export function releaseCanvas(canvas: HTMLCanvasElement | null | undefined): voi
 }
 
 /**
- * Paints a big still picture on a CPU canvas, then copies it to a normal one. These pictures are
- * thousands of tiny shapes, many under a clip: a GPU canvas redraws the whole clip shape for every
- * one of them, and the board waits for all that before it shows.
+ * Paints a still picture on a CPU canvas. The ground and the mats are thousands of tiny shapes,
+ * many under a clip: a GPU canvas redraws the whole clip shape for every one of them, and the
+ * board waits for all that before it shows.
  */
+export function paintOnCpu(
+  width: number,
+  height: number,
+  paint: (ctx: CanvasRenderingContext2D) => void
+): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (ctx) paint(ctx);
+  return canvas;
+}
+
+/** The same for a picture that stays and is drawn every frame: ends up on a normal canvas. */
 export function bakeCanvas(
   width: number,
   height: number,
@@ -48,19 +62,11 @@ export function bakeCanvas(
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
-  const out = canvas.getContext('2d');
-  if (!out) return canvas;
-  const work = document.createElement('canvas');
-  work.width = width;
-  work.height = height;
-  const ctx = work.getContext('2d', { willReadFrequently: true });
-  if (ctx) {
-    paint(ctx);
-    out.drawImage(work, 0, 0);
-    releaseCanvas(work);
-  } else {
-    paint(out);
-  }
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return canvas;
+  const work = paintOnCpu(width, height, paint);
+  ctx.drawImage(work, 0, 0);
+  releaseCanvas(work);
   return canvas;
 }
 
@@ -1799,7 +1805,7 @@ function repaintGround(
       if (w <= 0 || h <= 0 || !ctx) continue;
       const minX = padMinX + x / s;
       const minY = padMinY + y / s;
-      const patch = bakeCanvas(w, h, (c) =>
+      const patch = paintOnCpu(w, h, (c) =>
         renderTerrainIntoContext(c, hexes, false, s, minX, minY, minX + w / s, minY + h / s)
       );
       ctx.clearRect(x, y, w, h);
