@@ -279,6 +279,13 @@ const EMPTY_KEY_SET = new Set<string>();
 
 /** Taps this soon after a claim or conquest are the same thumb still landing, not a new choice. */
 const DOUBLE_TAP_GUARD_MS = 650;
+/** Nobody reacts this fast to END TURN lighting up again: a tap this early was meant for something else. */
+const BLIND_TAP_MS = 300;
+
+/** When the finger landed, not when a busy phone got round to it: a slow frame must not outlive the guard. */
+function tapTime(): number {
+  return window.event?.timeStamp || performance.now();
+}
 
 let nextAlertSeq = 1;
 let nextLogSeq = 1;
@@ -965,7 +972,11 @@ export default function App() {
     createEmptyBacteriaEvents()
   );
   const turnLoggedForGameOverRef = useRef<boolean>(false);
-  const lastBoardActionAtRef = useRef<number>(0);
+  const lastBoardActionAtRef = useRef<number>(-Infinity);
+  /** The last attack or conquest: its button turns into another choice, or another price, under the thumb. */
+  const lastHitRef = useRef<{ key: string; at: number } | null>(null);
+  /** END TURN ignores taps that landed before this moment. */
+  const endTurnFromRef = useRef<number>(0);
   const startDishRef = useRef<() => void>(() => {});
   const dishStepRef = useRef<number | null>(dishStep);
   dishStepRef.current = dishStep;
@@ -1827,6 +1838,15 @@ export default function App() {
 
   startDishRef.current = handleStartDish;
 
+  useEffect(() => {
+    if (screen !== 'playing') return;
+    endTurnFromRef.current = performance.now() + DOUBLE_TAP_GUARD_MS;
+  }, [screen, resetViewToken]);
+  useEffect(() => {
+    if (isRivalTurn) return;
+    endTurnFromRef.current = Math.max(endTurnFromRef.current, performance.now() + BLIND_TAP_MS);
+  }, [isRivalTurn]);
+
   /** Skip, or the end card: either way the tutorial is behind us and mold choice comes next. */
   const handleLeaveDish = useCallback(() => {
     if (!gameStateRef.current.isGameOver) {
@@ -2645,10 +2665,15 @@ export default function App() {
     }));
   }, []);
 
+  /** A second tap on a hex that was hit a moment ago, before its new button could be read. */
+  const isStrayHit = (key: string) =>
+    lastHitRef.current?.key === key &&
+    tapTime() - lastHitRef.current.at < DOUBLE_TAP_GUARD_MS;
+
   const handleClaimSelected = useCallback(() => {
-    if (!selectedKey || isRivalTurn) return;
+    if (!selectedKey || isRivalTurn || isStrayHit(selectedKey)) return;
     if (!allowInDish('claim', selectedKey)) return;
-    lastBoardActionAtRef.current = Date.now();
+    lastBoardActionAtRef.current = performance.now();
     notePlayerActivity();
     const current = gameStateRef.current;
     const next = claimHex(current, selectedKey);
@@ -2698,9 +2723,9 @@ export default function App() {
   ]);
 
   const handleConquerSelected = useCallback(() => {
-    if (!selectedKey || isRivalTurn) return;
+    if (!selectedKey || isRivalTurn || isStrayHit(selectedKey)) return;
     if (!allowInDish('conquer', selectedKey)) return;
-    lastBoardActionAtRef.current = Date.now();
+    lastBoardActionAtRef.current = performance.now();
     notePlayerActivity();
     const current = gameStateRef.current;
     const next = conquerHex(current, selectedKey);
@@ -2729,6 +2754,7 @@ export default function App() {
       ),
       sporeCost: 0,
     });
+    lastHitRef.current = { key: selectedKey, at: performance.now() };
     setGameState(next);
     playSound('conquer');
   }, [
@@ -2743,7 +2769,7 @@ export default function App() {
     (district: DistrictType) => {
       if (!selectedKey || isRivalTurn) return;
       // The build row opens right under the thumb that just claimed or conquered
-      if (Date.now() - lastBoardActionAtRef.current < DOUBLE_TAP_GUARD_MS) return;
+      if (tapTime() - lastBoardActionAtRef.current < DOUBLE_TAP_GUARD_MS) return;
       if (!allowInDish('build', selectedKey)) return;
       notePlayerActivity();
       const current = gameStateRef.current;
@@ -2835,6 +2861,7 @@ export default function App() {
       moistureCost: 0,
       sporeCost: 0,
     });
+    lastHitRef.current = { key: selectedKey, at: performance.now() };
     setGameState(next);
     playSound('hit');
     if (next.resources.spores > current.resources.spores) flash(next.lastEvent);
@@ -3142,6 +3169,7 @@ export default function App() {
       prev.activeTip === 5 ? activateFromQueue(prev, current.turn) : prev
     );
 
+    endTurnFromRef.current = performance.now() + DOUBLE_TAP_GUARD_MS;
     const completedTurn = current.turn;
     const playerTurnSeconds = (Date.now() - turnStartTimeRef.current) / 1000;
     const actionsSnapshot: PlayerTurnActions = { ...turnActionsRef.current };
@@ -3404,6 +3432,8 @@ export default function App() {
 
   const handleEndTurn = useCallback(() => {
     if (gameStateRef.current.isGameOver || isRivalTurn) return;
+    // The second half of a double tap on START or on END TURN itself would throw a whole turn away
+    if (tapTime() < endTurnFromRef.current) return;
     if (!allowInDish('end_turn')) return;
     if (dishStepRef.current !== null) {
       executeEndTurn();
