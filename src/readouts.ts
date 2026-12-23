@@ -9,6 +9,7 @@ import * as Rules from './rules';
 import {
   CONFIG,
   ColonyId,
+  DistrictType,
   ENZYME_ORDER,
   EnzymeId,
   GameState,
@@ -37,6 +38,8 @@ import {
   getTerrainYieldForColony,
   getTraitStatusInfo,
   getYeastAtIncome,
+  getYeastAtKey,
+  isAdjacentToColony,
   hasColonyEnzyme,
   getEnzymeCost,
 } from './rules';
@@ -55,6 +58,8 @@ export interface ConquestReadout {
   canConquer: boolean;
   cost: number;
   reasons: ConquestReason[];
+  /** What adds up to `need`. */
+  needReasons?: ConquestReason[];
 }
 
 export interface MoistureForecast {
@@ -125,6 +130,96 @@ export function readConquestBlock(
   if (code === 'biofilm') return 'biofilm';
   if (code === 'limit') return 'limit';
   return null;
+}
+
+/**
+ * How close the player's Capital is to falling, at the start of the player's turn.
+ * 'reached': rival hexes touch it. 'falling': one more conquest beside it, or none, and it can go.
+ * A Leech or Siege with no rival hex touching the Capital cannot take it, so it says nothing.
+ */
+export function readCapitalDanger(
+  state: GameState
+): { level: 'reached' | 'falling'; push: number; need: number; missing: number } | null {
+  const key = state.playerCapitalKey;
+  if (state.isGameOver || state.hexes.get(key)?.owner !== 'player') return null;
+  if (!getConquestBreakdown(state, 'rival', key).touching) return null;
+  const siege = readConquest(state, key, 'rival');
+  if (!siege) return null;
+  const { push, need, missing } = siege;
+  return { level: missing <= CAPITAL_FALLING_AT ? 'falling' : 'reached', push, need, missing };
+}
+
+/** Taking one more hex beside the Capital adds one to the push and takes one from the need. */
+const CAPITAL_FALLING_AT = 2;
+
+/* ---------------------------------------------------------------------- land */
+
+/** Bridges over the Counter and dissolved Crust are yours, but they are not land in the race. */
+export function countsAsLand(hex: Pick<HexTile, 'terrain' | 'etchedFromCrust'>): boolean {
+  return !hex.etchedFromCrust && hex.terrain !== 'crust' && hex.terrain !== 'counter';
+}
+
+/** Hexes a side holds that the race for land does not count. The Score does count them. */
+export function countNotLand(state: Pick<GameState, 'hexes'>, side: ColonyId): number {
+  let n = 0;
+  for (const hex of state.hexes.values()) {
+    if (hex.owner === side && !countsAsLand(hex)) n += 1;
+  }
+  return n;
+}
+
+/* ------------------------------------------------------------------- building */
+
+/**
+ * What a building would really add to the player's next income: an enemy Leech beside the hex
+ * eats its part, and a neighbour of the same kind gets its bonus too.
+ */
+export function readBuildGain(
+  state: GameState,
+  key: string,
+  district: DistrictType
+): ResourceYield {
+  const hex = state.hexes.get(key);
+  if (!hex) return { sugar: 0, moisture: 0, spores: 0 };
+  const hexes = new Map(state.hexes);
+  hexes.set(key, { ...hex, district });
+  const yeast = getYeastAtIncome(state.yeastCells, 'player');
+  const now = grossIncome(state, 'player', yeast);
+  const then = grossIncome({ ...state, hexes }, 'player', yeast);
+  return {
+    sugar: then.sugar - now.sugar,
+    moisture: then.moisture - now.moisture,
+    spores: then.spores - now.spores,
+  };
+}
+
+/* --------------------------------------------------------------------- yeast */
+
+/** Why a yeast cannot go on this hex, or null when nothing about the hex forbids it. */
+export function readYeastRefusal(state: GameState, key: string): string | null {
+  const hex = state.hexes.get(key);
+  if (!hex) return null;
+  const there = getYeastAtKey(state.yeastCells, key);
+  if (there) {
+    return there.owner === 'player'
+      ? 'Your yeast is already on that hex'
+      : 'Their yeast is on that hex. Try one beside it';
+  }
+  if (hex.owner === null) return 'Yeast needs land that somebody holds';
+  if (hex.owner === 'player') {
+    if (hex.isCapital) return 'No Biofilm on a Capital';
+    return isAdjacentToColony(state.hexes, hex, 'rival')
+      ? null
+      : 'A Biofilm goes on your hexes that touch the rival';
+  }
+  return isAdjacentToColony(state.hexes, hex, 'player')
+    ? null
+    : 'A Leech goes on rival hexes that touch yours';
+}
+
+/** How much of the food around it an enemy Leech eats. */
+export function leechBite(state: GameState): string {
+  return state.rival.traits.includes('osmotic_yeast') ? 'most of' : 'half';
 }
 
 /* -------------------------------------------------------------------- income */
@@ -207,13 +302,17 @@ export function readBreakdown(
     'player',
     getYeastAtIncome(state.yeastCells, 'player')
   )[id];
+  const notLand = countNotLand(state, 'player');
   const thirst = id === 'moisture' ? -getNextUpkeep(owned) : 0;
   const lines: BreakdownLine[] = [
     { label: 'Land', amount: land },
     { label: 'Buildings', amount: buildings },
     { label: 'Capital', amount: capital },
     { label: 'Evolution', amount: unleeched - land - buildings - capital },
-    { label: `${owned} hexes drink`, amount: thirst },
+    {
+      label: notLand > 0 ? `${owned} hexes drink, ${owned - notLand} are land` : `${owned} hexes drink`,
+      amount: thirst,
+    },
     { label: 'Your yeast', amount: net - leeched - thirst },
     { label: 'Enemy Leech', amount: leeched - unleeched },
   ];
