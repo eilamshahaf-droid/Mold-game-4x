@@ -2294,7 +2294,6 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         evolutionPulsesRef.current.length > 0 ||
         alertPulseAnimRef.current !== null ||
         happyBurstAnimRef.current !== null ||
-        (currentTutHighlights !== undefined && currentTutHighlights.size > 0) ||
         pointersRef.current.size > 0;
 
       if (hasActiveTimedAnim) {
