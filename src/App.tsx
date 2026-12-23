@@ -4767,6 +4767,8 @@ export default function App() {
               onClose={() => setSelectedKey(null)}
             />
           ) : null;
+        const cardAtBottom =
+          selectedHexCard !== null && (!isWideScreen || !floatingCardPos);
 
         return (
           <>
@@ -4787,7 +4789,16 @@ export default function App() {
               className="pointer-events-none fixed inset-x-0 bottom-0 z-20 px-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))]"
             >
               <div className="mx-auto flex w-full max-w-md flex-col gap-2">
-                {(!isWideScreen || !floatingCardPos) && selectedHexCard}
+                {/* A message goes above an open card: under it, it would push the button from under the thumb */}
+                {cardAtBottom && flashText !== null && !isRivalTurn && (
+                  <ReportStrip
+                    report={null}
+                    flash={flashText}
+                    rivalDef={rivalMoldDef}
+                    onVisit={handleVisitMark}
+                  />
+                )}
+                {cardAtBottom && selectedHexCard}
 
                 {spreadYeastMode ? (
                   <YeastHint
@@ -4796,12 +4807,11 @@ export default function App() {
                   />
                 ) : (
                   !isRivalTurn &&
-                  (flashText !== null ||
-                    ((isWideScreen || !selectedHexCard) &&
-                      activeNotice?.tone !== 'loss')) && (
+                  !cardAtBottom &&
+                  (flashText !== null || activeNotice?.tone !== 'loss') && (
                     <ReportStrip
                       report={turnReport}
-                      flash={selectedHexCard && !isWideScreen ? null : flashText}
+                      flash={flashText}
                       rivalDef={rivalMoldDef}
                       onVisit={handleVisitMark}
                     />
