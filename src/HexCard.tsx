@@ -16,7 +16,7 @@ import {
   getClaimCostForHex,
   getDistrictCost,
   getDistrictDefinition,
-  getDistrictYield,
+  getDistrictYieldOnHex,
   getHexWornLevel,
   getMoldDefinition,
   getNestAtKey,
@@ -556,7 +556,7 @@ const BuildRow: React.FC<{
         canAct &&
         !short &&
         canBuildSpecificDistrictForColony(gameState, 'player', hex.key, id);
-      const y = getDistrictYield(id, hex.terrain, gameState.playerTraits);
+      const y = getDistrictYieldOnHex(gameState.hexes, hex, id, gameState.playerTraits);
       const main = RESOURCE_ORDER.find((r) => y[r] > 0) ?? null;
       const loves = def.bonusTerrain === hex.terrain;
       return (
