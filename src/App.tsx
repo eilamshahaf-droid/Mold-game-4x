@@ -1859,6 +1859,12 @@ export default function App() {
     setStartView('setup');
   }, [handleChangeMold]);
 
+  /** Leaving from the menu. In the tutorial that is a Skip, or a new tester would land in step one again. */
+  const handleLeaveMatch = useCallback(() => {
+    if (dishStepRef.current !== null) handleLeaveDish();
+    else handleChangeMold();
+  }, [handleLeaveDish, handleChangeMold]);
+
   // The whole dish fits the screen: once the board is up, look at its middle, not at the Capital
   const dishOpening = dishStep === 0 && screen === 'playing';
   useEffect(() => {
@@ -1917,8 +1923,8 @@ export default function App() {
   useEffect(() => {
     if (!returnToMenuAfterSurvey) return;
     setReturnToMenuAfterSurvey(false);
-    handleChangeMold();
-  }, [returnToMenuAfterSurvey, handleChangeMold]);
+    handleLeaveMatch();
+  }, [returnToMenuAfterSurvey, handleLeaveMatch]);
 
   const handleLoadSavedState = useCallback(
     (loaded: GameState, label: string) => {
@@ -5048,7 +5054,7 @@ export default function App() {
             accentContrastText={playerMoldDef.contrastText}
             onLoadState={handleLoadSavedState}
             onSavesChanged={() => setSavesVersion((n) => n + 1)}
-            onReturnToMenu={handleChangeMold}
+            onReturnToMenu={handleLeaveMatch}
             onOpenFeedback={() => setShowFeedback(true)}
             onOpenFieldGuide={
               CONFIG.playtestMinimal ? undefined : () => setShowFieldGuide(true)
