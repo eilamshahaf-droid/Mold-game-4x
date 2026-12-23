@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { FIRST_DISH_CHAPTERS, type DishStep } from './firstDish';
 import type { MoldDefinition } from './rules';
+import { RichText } from './icons';
 
 interface FirstDishOverlayProps {
   step: DishStep;
@@ -11,6 +12,8 @@ interface FirstDishOverlayProps {
   headerRef: React.RefObject<HTMLElement | null>;
   /** The button the current goal points at, if any. */
   targetRef: React.RefObject<HTMLElement | null> | null;
+  /** One more line, only while it matters. */
+  note?: string | null;
   onSkip: () => void;
 }
 
@@ -22,6 +25,7 @@ export const FirstDishOverlay: React.FC<FirstDishOverlayProps> = ({
   shakeToken,
   headerRef,
   targetRef,
+  note = null,
   onSkip,
 }) => {
   const [top, setTop] = useState<number>(104);
@@ -126,6 +130,14 @@ export const FirstDishOverlay: React.FC<FirstDishOverlayProps> = ({
               </span>
             )}
           </p>
+          {note && (
+            <p
+              data-dish-note=""
+              className="mt-1 pr-2 text-[13px] font-semibold leading-snug text-[color:var(--warn)]"
+            >
+              <RichText text={note} size={13} />
+            </p>
+          )}
         </div>
       </div>
     </>

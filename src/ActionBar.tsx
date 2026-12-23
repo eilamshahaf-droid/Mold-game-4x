@@ -228,14 +228,16 @@ export const ActionBar: React.FC<ActionBarProps> = (p) => {
 };
 
 /** The whole yeast lesson: which side of the border you tap decides what it becomes. */
-export const YeastHint: React.FC<{ canLeech: boolean; canBiofilm: boolean }> = ({
-  canLeech,
-  canBiofilm,
-}) => (
+export const YeastHint: React.FC<{
+  canLeech: boolean;
+  canBiofilm: boolean;
+  /** Why the hex the player was looking at cannot take a yeast. */
+  why?: string | null;
+}> = ({ canLeech, canBiofilm, why = null }) => (
   <div
     role="status"
     data-yeast-hint=""
-    className="agar rise-in pointer-events-none flex items-center justify-center gap-4 px-3 py-2.5 text-[13px] font-bold"
+    className="agar rise-in pointer-events-none flex flex-wrap items-center justify-center gap-x-4 gap-y-1 px-3 py-2.5 text-[13px] font-bold"
   >
     <span className={`flex items-center gap-1.5 ${canLeech ? '' : 'opacity-45'}`}>
       <Glyph id="leech" size={18} className="text-[#ff8f84]" />
@@ -245,5 +247,16 @@ export const YeastHint: React.FC<{ canLeech: boolean; canBiofilm: boolean }> = (
       <Glyph id="biofilm" size={18} className="text-[#5fe3d0]" />
       Biofilm on yours
     </span>
+    {(why || !canLeech || !canBiofilm) && (
+      <span
+        data-yeast-why=""
+        className="w-full text-center font-semibold leading-snug text-[color:var(--ink-soft)]"
+      >
+        {why ??
+          (canLeech
+            ? 'No free hex of yours touches the rival'
+            : 'No free rival hex touches yours')}
+      </span>
+    )}
   </div>
 );

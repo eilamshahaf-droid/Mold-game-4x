@@ -45,6 +45,8 @@ interface StartScreenProps {
   onContinue: () => void;
   onOpenSaves: () => void;
   onOpenTestPanel?: () => void;
+  /** A quiet line under START, for example while answers wait for a connection. */
+  note?: React.ReactNode;
   onStart: () => void;
 }
 
@@ -228,6 +230,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
   onOpenSaves,
   onOpenTestPanel,
   onStart,
+  note,
 }) => {
   const [devToast, setDevToast] = useState<string | null>(null);
   const versionTapCountRef = useRef<number>(0);
@@ -558,6 +561,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
           }
           onOpenTestPanel={onOpenTestPanel}
           onVersionTap={handleVersionTap}
+          note={note}
           onContinue={onContinue}
           onStart={onStart}
         />

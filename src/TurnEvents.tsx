@@ -51,6 +51,37 @@ export const NoticeBanner: React.FC<{
   );
 };
 
+/** Once per player, in the first turns: buildings exist, and this is where they go. */
+export const FirstBuildingHint: React.FC<{
+  onShow: () => void;
+  onDismiss: () => void;
+}> = ({ onShow, onDismiss }) => (
+  <div className="flex justify-center">
+    <div
+      role="status"
+      data-hint="first-building"
+      className="agar rise-in pointer-events-auto flex items-center pl-1"
+    >
+      <button
+        type="button"
+        onClick={onShow}
+        className="press flex min-h-[44px] items-center gap-2 py-1.5 pl-2.5 pr-1 text-left text-[13px] font-bold leading-snug"
+      >
+        You can afford a building. See where.
+        <Glyph id="jump" size={16} className="shrink-0 opacity-80" />
+      </button>
+      <button
+        type="button"
+        onClick={onDismiss}
+        aria-label="Close this hint"
+        className="press flex h-11 w-11 shrink-0 items-center justify-center text-[color:var(--ink-dim)]"
+      >
+        <Glyph id="close" size={15} />
+      </button>
+    </div>
+  </div>
+);
+
 /** One quiet line over the action bar. Tapping walks the camera through what happened. */
 export const ReportStrip: React.FC<{
   report: TurnReport | null;

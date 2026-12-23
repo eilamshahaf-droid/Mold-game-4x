@@ -74,6 +74,7 @@ interface SetupViewProps {
   onOpenTestPanel?: () => void;
   onVersionTap: () => void;
   onContinue: () => void;
+  note?: React.ReactNode;
   onStart: () => void;
 }
 
@@ -389,6 +390,7 @@ export const SetupView: React.FC<SetupViewProps> = (p) => {
             )}
           </button>
         </div>
+        {p.note}
         <button
           type="button"
           onClick={p.onVersionTap}

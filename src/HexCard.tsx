@@ -17,7 +17,6 @@ import {
   getConquestCostForHex,
   getDistrictCost,
   getDistrictDefinition,
-  getDistrictYieldOnHex,
   getHexWornLevel,
   getMoldDefinition,
   getNestAtKey,
@@ -31,6 +30,7 @@ import {
   isHexExemptFromWorn,
   isHexLeechedByEnemy,
   isHexSettlingAgainst,
+  isYeastBlocked,
   getEnzymeCost,
   getMaxConquestsPerTurn,
 } from './rules';
@@ -46,7 +46,15 @@ import {
   ResourceId,
   RichText,
 } from './icons';
-import { ConquestReadout, readConquest, readConquestBlock } from './readouts';
+import {
+  ConquestReadout,
+  countsAsLand,
+  leechBite,
+  readBuildGain,
+  readCapitalDanger,
+  readConquest,
+  readConquestBlock,
+} from './readouts';
 
 interface HexCardProps {
   gameState: GameState;
@@ -153,10 +161,15 @@ const ConquestPips: React.FC<{
   color: string;
   /** Enough mold around it, but this turn's conquests are used up. */
   nextTurn: boolean;
-}> = ({ readout, color, nextTurn }) => {
+  /** The Capital is the prize: what it takes is spelled out without a tap. */
+  isCapital: boolean;
+}> = ({ readout, color, nextTurn, isCapital }) => {
   const readyText = nextTurn ? 'Ready next turn' : 'Ready to take';
   const [open, setOpen] = useState(false);
-  const { push, need, missing, reasons } = readout;
+  const { push, need, missing, reasons, needReasons = [] } = readout;
+  const needText = needReasons
+    .map((r) => (r.label === 'Enemy hexes' ? `${r.amount} its hexes` : `${r.amount} ${r.label}`))
+    .join(' + ');
   const size = need > 9 ? 13 : need > 7 ? 16 : 19;
   return (
     <div>
@@ -189,6 +202,14 @@ const ConquestPips: React.FC<{
           className={`ml-auto text-[color:var(--ink-dim)] transition-transform ${open ? 'rotate-180' : ''}`}
         />
       </button>
+      {(open || isCapital) && needReasons.length > 0 && (
+        <p
+          data-conquest="need"
+          className="mb-2 text-[13px] leading-snug text-[color:var(--ink-soft)]"
+        >
+          <span className="font-extrabold text-white">Needs {need}</span>: {needText}
+        </p>
+      )}
       {open && (
         <ul className="mb-2 grid gap-1">
           {reasons.map((r) => (
@@ -298,6 +319,26 @@ export const HexCard: React.FC<HexCardProps> = ({
     chips.push(
       <Chip key="leech" glyph="leech" text={mine ? 'Leech! A Biofilm beside it stops it' : 'Your Leech feeds'} tone={mine ? 'danger' : 'calm'} />
     );
+  }
+  if (mine && hex.isCapital) {
+    const siege = readCapitalDanger(gameState);
+    if (siege) {
+      chips.push(
+        <Chip
+          key="siege"
+          glyph="hits"
+          text={
+            siege.missing === 0
+              ? 'The rival has enough to take it'
+              : `The rival has ${siege.push} of the ${siege.need} it needs`
+          }
+          tone={siege.level === 'falling' ? 'danger' : 'warn'}
+        />
+      );
+    }
+  }
+  if (hex.terrain === 'counter' || hex.etchedFromCrust || (canClaim && !countsAsLand(hex))) {
+    chips.push(<Chip key="notland" glyph="land" text="Does not count as land" tone="calm" />);
   }
   if (mine && isHexDamagedBy(gameState, hex, 'rival')) {
     chips.push(<Chip key="cracked" glyph="cracked" text="One more hit and it falls" tone="danger" />);
@@ -465,10 +506,18 @@ export const HexCard: React.FC<HexCardProps> = ({
         <ConquestPips key={hex.key} readout={conquest}
           color={playerDef.color}
           nextTurn={block === 'limit'}
+          isCapital={hex.isCapital}
         />
       )}
 
       {yeast && <YeastLine yeast={yeast} playerDef={playerDef} rivalDef={rivalDef} />}
+      {mine && enemyYeast?.strain === 'leech' && (
+        <p data-yeast="enemy-leech" className="mb-2 text-[13px] leading-snug text-[color:var(--ink-soft)]">
+          {isYeastBlocked(gameState.yeastCells, enemyYeast)
+            ? 'Your Biofilm stops it.'
+            : `It eats ${leechBite(gameState)} the food around it. Your Biofilm beside it stops it.`}
+        </p>
+      )}
 
       {chips.length > 0 && <div className="mb-2 flex flex-wrap gap-1.5">{chips}</div>}
       {action && buildRow && <div className="mb-2">{buildRow}</div>}
@@ -539,7 +588,7 @@ const YeastLine: React.FC<{
       <HpPips hp={yeast.hp} max={yeast.maxHp} color={color} />
       <span className="ml-auto inline-flex items-center gap-1 text-[color:var(--ink-soft)]">
         <Glyph id="timer" size={14} />
-        {yeast.turnsLeft}
+        leaves in {yeast.turnsLeft}
       </span>
     </div>
   );
@@ -552,6 +601,7 @@ const BuildRow: React.FC<{
   gridRef: React.RefObject<HTMLDivElement | null>;
   onBuild: (district: DistrictType) => void;
 }> = ({ gameState, hex, canAct, gridRef, onBuild }) => (
+  <>
   <div ref={gridRef} className="mt-1.5 grid grid-cols-4 gap-1.5" data-build="grid">
     {DISTRICT_ORDER.map((id) => {
       const def = getDistrictDefinition(id);
@@ -561,8 +611,8 @@ const BuildRow: React.FC<{
         canAct &&
         !short &&
         canBuildSpecificDistrictForColony(gameState, 'player', hex.key, id);
-      const y = getDistrictYieldOnHex(gameState.hexes, hex, id, gameState.playerTraits);
-      const main = RESOURCE_ORDER.find((r) => y[r] > 0) ?? null;
+      const main = RESOURCE_ORDER.find((r) => def.baseYield[r] > 0) ?? null;
+      const y = readBuildGain(gameState, hex.key, id);
       const loves = def.bonusTerrain === hex.terrain;
       return (
         <button
@@ -611,4 +661,10 @@ const BuildRow: React.FC<{
       );
     })}
   </div>
+  {isHexLeechedByEnemy(gameState.yeastCells, 'player', hex) && (
+    <p className="mt-1.5 text-[12px] font-semibold leading-snug text-[color:var(--warn)]">
+      The Leech eats part of this until it leaves.
+    </p>
+  )}
+  </>
 );

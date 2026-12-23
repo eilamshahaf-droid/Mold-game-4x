@@ -74,6 +74,8 @@ interface EvolutionModalProps {
   onBuyTrait: (trait: TraitId) => void;
   onBuyEnzyme: (enzyme: EnzymeId) => void;
   onBuyMutation: (path: MutationPath) => void;
+  /** Said once: why the other prices went up. */
+  note?: string | null;
   onClose: () => void;
 }
 
@@ -280,6 +282,7 @@ export const EvolutionModal: React.FC<EvolutionModalProps> = ({
   onBuyTrait,
   onBuyEnzyme,
   onBuyMutation,
+  note = null,
   onClose,
 }) => {
   const [item, setItem] = useState<EvolutionItem | null>(initialItem);
@@ -530,6 +533,15 @@ export const EvolutionModal: React.FC<EvolutionModalProps> = ({
         </div>
       </div>
 
+      {note && (
+        <p
+          role="status"
+          data-evolve-note=""
+          className="rise-in mx-auto w-full max-w-2xl shrink-0 px-5 py-2 text-center text-[13px] font-semibold leading-snug text-[color:var(--ink)]"
+        >
+          <RichText text={note} size={13} />
+        </p>
+      )}
       {item && (
         <DetailSheet
           key={`${item.kind}:${item.id}`}
