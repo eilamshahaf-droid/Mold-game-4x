@@ -74,7 +74,8 @@ export function unlockSound(): void {
       ctx = new Ctor();
       master = connectMaster(ctx);
     }
-    if (ctx.state === 'suspended') void ctx.resume();
+    // Not only 'suspended': iOS parks the context in 'interrupted' after a phone call or a lock screen
+    if (ctx.state !== 'running') void ctx.resume().catch(() => undefined);
   } catch {
     ctx = null;
     master = null;
@@ -272,6 +273,9 @@ export function scheduleSound(
 
 if (typeof window !== 'undefined') {
   const onGesture = () => unlockSound();
+  // A finger going down does not count as a gesture for audio on phones; lifting it does
   window.addEventListener('pointerdown', onGesture, { passive: true });
+  window.addEventListener('pointerup', onGesture, { passive: true });
+  window.addEventListener('touchend', onGesture, { passive: true });
   window.addEventListener('keydown', onGesture);
 }
