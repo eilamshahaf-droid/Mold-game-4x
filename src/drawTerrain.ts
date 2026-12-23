@@ -35,6 +35,35 @@ export function releaseCanvas(canvas: HTMLCanvasElement | null | undefined): voi
   }
 }
 
+/**
+ * Paints a big still picture on a CPU canvas, then copies it to a normal one. These pictures are
+ * thousands of tiny shapes, many under a clip: a GPU canvas redraws the whole clip shape for every
+ * one of them, and the board waits for all that before it shows.
+ */
+export function bakeCanvas(
+  width: number,
+  height: number,
+  paint: (ctx: CanvasRenderingContext2D) => void
+): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const out = canvas.getContext('2d');
+  if (!out) return canvas;
+  const work = document.createElement('canvas');
+  work.width = width;
+  work.height = height;
+  const ctx = work.getContext('2d', { willReadFrequently: true });
+  if (ctx) {
+    paint(ctx);
+    out.drawImage(work, 0, 0);
+    releaseCanvas(work);
+  } else {
+    paint(out);
+  }
+  return canvas;
+}
+
 // Unit pointy-top hex corners (angles -30, 30, 90, 150, 210, 270 deg)
 export const UNIT_CORNERS: ReadonlyArray<{ x: number; y: number }> = Array.from(
   { length: 6 },
@@ -2126,11 +2155,7 @@ export function renderStaticTerrainTiles(
     const padMaxX = padMinX + canvasW / pixelScale;
     const padMaxY = padMinY + canvasH / pixelScale;
 
-    const canvas = document.createElement('canvas');
-    canvas.width = canvasW;
-    canvas.height = canvasH;
-    const ctx = canvas.getContext('2d');
-    if (ctx) {
+    const canvas = bakeCanvas(canvasW, canvasH, (ctx) =>
       renderTerrainIntoContext(
         ctx,
         hexes,
@@ -2140,8 +2165,8 @@ export function renderStaticTerrainTiles(
         padMinY,
         padMaxX,
         padMaxY
-      );
-    }
+      )
+    );
 
     tiles.push({
       canvas,
@@ -2170,23 +2195,18 @@ export function renderStaticTerrainCanvas(
   const lowDetail = options.lowDetail ?? false;
   const pixelScale = lowDetail ? STRATEGIC_TERRAIN_PIXEL_SCALE : TERRAIN_PIXEL_SCALE;
   const canvasSize = lowDetail ? STRATEGIC_TERRAIN_CANVAS_SIZE : TERRAIN_CANVAS_SIZE;
-  const canvas = document.createElement('canvas');
-  canvas.width = canvasSize;
-  canvas.height = canvasSize;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return canvas;
-
-  renderTerrainIntoContext(
-    ctx,
-    hexes,
-    lowDetail,
-    pixelScale,
-    -TERRAIN_WORLD_HALF,
-    -TERRAIN_WORLD_HALF,
-    TERRAIN_WORLD_HALF,
-    TERRAIN_WORLD_HALF
+  return bakeCanvas(canvasSize, canvasSize, (ctx) =>
+    renderTerrainIntoContext(
+      ctx,
+      hexes,
+      lowDetail,
+      pixelScale,
+      -TERRAIN_WORLD_HALF,
+      -TERRAIN_WORLD_HALF,
+      TERRAIN_WORLD_HALF,
+      TERRAIN_WORLD_HALF
+    )
   );
-  return canvas;
 }
 
 /**
